@@ -7,7 +7,7 @@ This manifest separates the LFM2-VL mod overlay from the integrated Candle fork.
 - Model and compatibility baseline: Candle 0.11.0 at `31f35b147389700ed2a178ee66a91c3cc25cc80d`.
 - Live overlay baseline: Hugging Face `9c1fcffaf956fcfd629fdddc9fc25adefb95c052` after the November 29 upstream sync. Frozen release expectations retain `c68b2499`. Historical unshipped August candidate inputs used `6f74e7c390c717f8fd34f23ce02aceb058173370`.
 - Historical mod checkpoint: `c9b60f0b906fa8fe70423295e2e1164648a8fa53` on `feat/lfm2-vl-mmproj`; that branch is retained as evidence, not used as a second publication line.
-- Current local LFM2-VL overlay: 215 paths, exactly 20 fork-origin modifications and 195 mod-owned additions. The repository-wide overlay registry owns union completeness; this manifest remains specific to LFM2-VL. Historical receipts retain their original inventory; the current five-overlay release contract supersedes the unshipped August candidate.
+- Current local LFM2-VL overlay: 216 paths, exactly 20 fork-origin modifications and 196 mod-owned additions. The repository-wide overlay registry owns union completeness; this manifest remains specific to LFM2-VL. Historical receipts retain their original inventory; the current five-overlay release contract supersedes the unshipped August candidate.
 - A **fork-origin modification** is a path that exists in the current publication baseline and is intentionally changed by this mod.
 - A **mod-owned addition** is a path absent from the current publication baseline and created for this project.
 - “Mod-owned” describes repository provenance, not third-party authorship. External source and license provenance remains authoritative in `SOURCES.md` and `LICENSE_NOTES.md`.
