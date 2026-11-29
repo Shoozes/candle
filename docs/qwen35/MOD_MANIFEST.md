@@ -4,8 +4,9 @@ This overlay owns Candle-side Qwen3.5-family GGUF text and the pinned
 Qwen3.8 image path. The maintained Q8 product default and EdgeSymbio adoption
 are tracked separately.
 
-It also owns the Bonsai 2/2.5 transform-aware CPU text path described in
-[the Bonsai CPU contract](../fork-compat/BONSAI_CPU.md).
+It owns the Bonsai 2/2.5 transform-aware CPU text path and the tied-head
+PTQ1_0 CUDA text path. See [the Bonsai CPU contract](../fork-compat/BONSAI_CPU.md)
+and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 
 ## Owned additions
 
@@ -30,6 +31,7 @@ It also owns the Bonsai 2/2.5 transform-aware CPU text path described in
 - `candle-transformers/src/models/qwen35/cpu/hadamard_tests.rs`
 - `candle-transformers/src/models/qwen35/cpu/recovery_tests.rs`
 - `candle-transformers/src/models/qwen35/cpu/projection_tests.rs`
+- `candle-transformers/src/models/qwen35/cpu/ptq1_cuda_tests.rs`
 - `candle-transformers/src/models/qwen35/qwen38_parity.rs`
 - `candle-transformers/src/models/qwen35/qwen38_vision_parity.rs`
 - `candle-transformers/src/models/qwen35/vision.rs`
@@ -72,3 +74,4 @@ The Qwen example uses the Pillow RGB resizer from `candle-vlm::image`.
 
 ---
 AI-edited: 2026-10-12 | agent=Codex/root | model=unknown | effort=unknown | task=maintained-models | change=implemented and verified scoped model improvements
+AI-edited: 2026-11-29 | agent=Codex/root | task=bonsai2-2b-cuda | change=register the packed CUDA text proof

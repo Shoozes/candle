@@ -85,11 +85,10 @@
       ]
     },
     "feature__qwen35_gguf": {
-      "description": "Bounded Qwen3.5-family GGUF text loading, cache recovery, CUDA projection modes, and separate exact-artifact Qwen3.5 Q8 and Qwen3.8 Q4_K_M parity evidence. For the historical 4B consumer handoff, see docs/qwen35/INTEGRATION.md.",
+      "description": "Bounded Qwen3.5-family GGUF text loading, cache recovery, CUDA projections, and Qwen3.5 Q8 and Qwen3.8 Q4_K_M parity. STATUS.md links the performance guide. The historical 4B handoff is in docs/qwen35/INTEGRATION.md.",
       "status": "active",
       "paths": [
         "docs/qwen35/STATUS.md",
-        "docs/qwen35/PERFORMANCE.md",
         "docs/qwen35/DECISIONS.md",
         "docs/qwen35/SOURCES.md",
         "docs/qwen35/MOD_MANIFEST.md",
@@ -139,15 +138,17 @@
       ]
     },
     "feature__bonsai_hybrid_text": {
-      "description": "Bonsai 2/2.5 Hadamard metadata admission, CPU forward and inverse transforms, shared latent heads, grouped recurrent output, and directory and miniature text proofs.",
+      "description": "Bonsai 2/2.5 Hadamard admission and shared latent heads, with CPU and packed PTQ1_0 CUDA qualification and model-free device-admission checks.",
       "status": "active",
       "paths": [
         "docs/fork-compat/BONSAI_CPU.md",
+        "docs/qwen35/STATUS.md",
         "candle-transformers/src/models/qwen35/hadamard.rs",
         "candle-transformers/src/models/qwen35/hadamard_directory_tests.rs",
         "candle-transformers/src/models/qwen35/admission.rs",
         "candle-transformers/src/models/qwen35/cpu.rs",
-        "candle-transformers/src/models/qwen35/cpu/hadamard_tests.rs"
+        "candle-transformers/src/models/qwen35/cpu/hadamard_tests.rs",
+        "candle-transformers/src/models/qwen35/cpu/ptq1_cuda_tests.rs"
       ]
     },
     "feature__qwen35_q8_core": {

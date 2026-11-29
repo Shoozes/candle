@@ -2,6 +2,40 @@
 
 ## Scope and current state
 
+### Bonsai 2 2B PTQ1_0 CUDA
+
+The pinned Bonsai 2 checkpoint passed the Windows CPU comparison before the
+RTX 4090 run. The existing `HybridGpuModel` keeps its Hadamard transforms and
+recurrent and attention state on the host. PTQ1_0 token-row lookup and packed
+dot products run on CUDA. This profile uses the version 2 tied head.
+[Pinned artifact and CPU proof](../fork-compat/BONSAI_CPU.md#bonsai-2-2b-ptq1_0-windows-cpu-qualification).
+
+On the RTX 4090, all 248,320 logits matched the retained CPU row bit-for-bit
+at the four-token prefill and at both fixed cached decode steps. The reset
+replay reproduced all three rows exactly under the same 32-position ceiling.
+All 151 live PTQ1_0 buffers matched their original GGUF payloads after replay
+and totaled 411,271,168 bytes (392.2 MiB). The output head shared its packed
+allocation with the embedding. Free VRAM decreased by 416 MiB at load and
+returned to the measured pre-load value after the model was dropped.
+
+The model-free CUDA check covered row lookup, invalid indices, and batched
+matmul with both activation rounding modes. The qualified profile is text
+on the pinned checkpoint. Vision remains held.
+[Native CUDA qualification receipt](D:/Compact_Evidence/candle/runs/bonsai2-2b-cuda-20261129/summary.json).
+
+The follow-up device check rejects CPU weights with CUDA input and rejects
+weights and input from different CUDA contexts before kernel dispatch. The
+RTX 4090 component check passed those cases alongside valid packed lookup
+and matmul. The production receipt above remains bound to its original
+runtime source.
+[Device admission recheck](D:/Compact_Evidence/candle/runs/bonsai2-review-cleanup-20261129/summary.json).
+
+One Windows release executable passed the scoped CPU and RTX 4090
+model replays and the CUDA component regression. Its fresh CPU logit
+file matched the retained CPU bytes. CUDA matched every logit and the reset
+and packed VRAM readback checks passed.
+[Supplier candidate and proof](D:/Compact_Evidence/candle/runs/bonsai2-supplier-candidate-20261129/summary.json).
+
 ### Qwen3.8-27B Windows production qualification (2026-11-29)
 
 Published runtime `e1a3cf34` passed both production CPU gates before the
@@ -74,7 +108,7 @@ the available prefix once, returns the original error and re-runs no kernels.
 CPU regression tests pass nine/four ignores; bounded CUDA twelve/ten ignores,
 with exact recovery, successful observer order and failure-prefix controls.
 Frozen authored replay remains exact and faster in 97/100 recurrent and
-93/100 FFN pairs; current medians are in `PERFORMANCE.md`. Original model
+93/100 FFN pairs. The [performance guide](PERFORMANCE.md) lists current medians. Original model
 receipts are unchanged and no new production qualification is claimed.
 The repaired source also passes the complete native Candle gate, including
 strict CPU Clippy and the maintained library/example matrix. Strict affected
@@ -328,3 +362,6 @@ source checkpoint remains local until its secure publication route is available.
 
 ---
 AI-edited: 2026-10-12 | agent=Codex/root | model=unknown | effort=unknown | task=maintained-models-publish | change=closed out verified scoped progress while retaining numerical qualification gates
+AI-edited: 2026-11-29 | agent=Codex/root | task=bonsai2-2b-cuda | change=record pinned CPU parity and packed VRAM proof
+AI-edited: 2026-11-29 | agent=Codex/root | task=bonsai2-review-cleanup | change=bind the device admission regression to its own proof
+AI-edited: 2026-11-29 | agent=Codex/root | task=bonsai2-supplier-candidate | change=record the exact clean-source proof and route guarded delivery

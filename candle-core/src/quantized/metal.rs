@@ -14,7 +14,7 @@ pub struct QMetalStorage {
 
 impl QMetalStorage {
     pub fn zeros(device: &MetalDevice, elem_count: usize, dtype: GgmlDType) -> Result<Self> {
-        if dtype.is_cpu_only() {
+        if dtype.is_bonsai_low_bit() {
             crate::bail!("{dtype:?} requires CPU storage")
         }
         let size = elem_count * dtype.type_size() / dtype.block_size();
@@ -467,7 +467,7 @@ pub fn load_quantized<T: super::GgmlType + Send + Sync + 'static>(
     device: &MetalDevice,
     data: &[T],
 ) -> Result<QStorage> {
-    if T::DTYPE.is_cpu_only() {
+    if T::DTYPE.is_bonsai_low_bit() {
         crate::bail!("{:?} requires CPU storage", T::DTYPE)
     }
     let buffer = device

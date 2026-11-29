@@ -628,7 +628,7 @@ impl QCudaStorage {
     }
 
     pub fn zeros(device: &CudaDevice, el_count: usize, dtype: GgmlDType) -> Result<Self> {
-        if dtype.is_cpu_only() {
+        if dtype.is_bonsai_low_bit() && dtype != GgmlDType::PTQ1_0 {
             crate::bail!("{dtype:?} requires CPU storage")
         }
         let size_in_bytes = ceil_div(el_count, dtype.block_size()) * dtype.type_size();
@@ -700,7 +700,8 @@ impl QCudaStorage {
             GgmlDType::Q5K => deq::<crate::quantized::BlockQ5K>(&buffer, block_len, &mut out),
             GgmlDType::Q6K => deq::<crate::quantized::BlockQ6K>(&buffer, block_len, &mut out),
             GgmlDType::Q8K => deq::<crate::quantized::BlockQ8K>(&buffer, block_len, &mut out),
-            GgmlDType::Q1_0 | GgmlDType::Q2_0 | GgmlDType::PQ2_0 | GgmlDType::PTQ1_0 => {
+            GgmlDType::PTQ1_0 => deq::<super::BlockPTQ1_0>(&buffer, block_len, &mut out),
+            GgmlDType::Q1_0 | GgmlDType::Q2_0 | GgmlDType::PQ2_0 => {
                 crate::bail!("{:?} requires CPU storage", self.dtype)
             }
         }
@@ -837,7 +838,10 @@ impl QCudaStorage {
                 self.dtype.block_size()
             )
         }
-        let expected_size = rows * hidden * self.dtype.type_size() / self.dtype.block_size();
+        let expected_size = rows
+            .checked_mul(hidden / self.dtype.block_size())
+            .and_then(|blocks| blocks.checked_mul(self.dtype.type_size()))
+            .ok_or_else(|| crate::Error::Msg("quantized embedding size overflow".into()))?;
         if self.storage_size_in_bytes() != expected_size {
             crate::bail!(
                 "quantized tensor has {} bytes, expected {expected_size}",
@@ -852,7 +856,11 @@ impl QCudaStorage {
             }
             .bt())?,
         };
-        get_rows(&self.data, self.dtype, hidden, &ids, self.device())
+        if self.dtype == GgmlDType::PTQ1_0 {
+            self.ptq1_embedding(rows, hidden, &ids)
+        } else {
+            get_rows(&self.data, self.dtype, hidden, &ids, self.device())
+        }
     }
 
     pub fn fwd(
@@ -871,6 +879,9 @@ impl QCudaStorage {
             let result = self.native_f32_q8(self_shape, storage, layout)?;
             super::native_q8::record(4)?;
             return Ok(result);
+        }
+        if self.dtype == GgmlDType::PTQ1_0 {
+            return self.ptq1_matmul(self_shape, storage, layout);
         }
         if self.dtype == GgmlDType::Q8_0
             && super::k_quants::ggml_q8_0_activation()
@@ -934,6 +945,117 @@ impl QCudaStorage {
 }
 
 impl QCudaStorage {
+    fn ptq1_embedding(
+        &self,
+        rows: usize,
+        width: usize,
+        ids: &CudaView<u32>,
+    ) -> Result<CudaStorage> {
+        if self
+            .device
+            .clone_dtoh(ids)?
+            .iter()
+            .any(|&id| id as usize >= rows)
+        {
+            crate::bail!("PTQ1_0 CUDA embedding index is out of bounds")
+        }
+        let cells = ids
+            .len()
+            .checked_mul(width)
+            .ok_or_else(|| crate::Error::Msg("PTQ1_0 CUDA embedding size overflow".into()))?;
+        let mut output = self.device.alloc_zeros::<f32>(cells)?;
+        if cells > 0 {
+            let function = self
+                .device
+                .get_or_load_func("ptq1_get_rows", &candle_kernels::QUANTIZED)?;
+            let mut builder = function.builder();
+            builder.arg(&self.data.inner);
+            builder.arg(ids);
+            builder.arg(&mut output);
+            barg!(builder, width as u64, cells as u64);
+            let config = cudarc::driver::LaunchConfig {
+                grid_dim: (ptq1_grid(cells.div_ceil(128))?, 1, 1),
+                block_dim: (128, 1, 1),
+                shared_mem_bytes: 0,
+            };
+            unsafe { builder.launch(config) }.w()?;
+        }
+        Ok(CudaStorage::wrap_cuda_slice(output, self.device.clone()))
+    }
+
+    fn ptq1_matmul(
+        &self,
+        shape: &crate::Shape,
+        storage: &CudaStorage,
+        layout: &crate::Layout,
+    ) -> Result<(CudaStorage, crate::Shape)> {
+        let (columns, width) = shape.dims2()?;
+        let Some((&input_width, leading)) = layout.shape().dims().split_last() else {
+            crate::bail!("PTQ1_0 CUDA requires a projection input with a last dimension")
+        };
+        if width == 0 || input_width != width || !width.is_multiple_of(super::QK_PTQ1_0) {
+            crate::bail!("PTQ1_0 CUDA projection width or alignment differs")
+        }
+        let blocks = width / super::QK_PTQ1_0;
+        if columns
+            .checked_mul(blocks)
+            .and_then(|blocks| blocks.checked_mul(self.dtype.type_size()))
+            != Some(self.data.len)
+        {
+            crate::bail!("PTQ1_0 CUDA projection storage length differs")
+        }
+        let (start, end) = layout
+            .contiguous_offsets()
+            .ok_or_else(|| crate::Error::RequiresContiguous { op: "ptq1-matmul" }.bt())?;
+        let input = storage.as_cuda_slice::<f32>()?.slice(start..end);
+        let cells = (input.len() / width)
+            .checked_mul(columns)
+            .ok_or_else(|| crate::Error::Msg("PTQ1_0 CUDA projection size overflow".into()))?;
+        let mut output = self.device.alloc_zeros::<f32>(cells)?;
+        if cells > 0 {
+            let groups = input.len() / 32;
+            let mut codes = self.device.alloc_zeros::<i8>(input.len())?;
+            let mut scales = self.device.alloc_zeros::<f32>(groups)?;
+            let quantize = self
+                .device
+                .get_or_load_func("ptq1_quantize_activation", &candle_kernels::QUANTIZED)?;
+            {
+                let mut builder = quantize.builder();
+                builder.arg(&input);
+                builder.arg(&mut codes);
+                builder.arg(&mut scales);
+                barg!(builder, i32::from(super::k_quants::ggml_q8_0_activation()));
+                let config = cudarc::driver::LaunchConfig {
+                    grid_dim: (ptq1_grid(groups)?, 1, 1),
+                    block_dim: (32, 1, 1),
+                    shared_mem_bytes: 0,
+                };
+                unsafe { builder.launch(config) }.w()?;
+            }
+            let mul = self
+                .device
+                .get_or_load_func("ptq1_matmul", &candle_kernels::QUANTIZED)?;
+            let mut builder = mul.builder();
+            builder.arg(&self.data.inner);
+            builder.arg(&codes);
+            builder.arg(&scales);
+            builder.arg(&mut output);
+            barg!(builder, columns as u64, blocks as u64, cells as u64);
+            let config = cudarc::driver::LaunchConfig {
+                grid_dim: (ptq1_grid(cells.div_ceil(4))?, 1, 1),
+                block_dim: (32, 4, 1),
+                shared_mem_bytes: 0,
+            };
+            unsafe { builder.launch(config) }.w()?;
+        }
+        let mut output_shape = leading.to_vec();
+        output_shape.push(columns);
+        Ok((
+            CudaStorage::wrap_cuda_slice(output, self.device.clone()),
+            output_shape.into(),
+        ))
+    }
+
     pub(crate) fn matmul_with_q8k(
         &self,
         shape: &crate::Shape,
@@ -1236,18 +1358,28 @@ impl QCudaStorage {
     }
 }
 
+fn ptq1_grid(blocks: usize) -> Result<u32> {
+    i32::try_from(blocks)
+        .map(|blocks| blocks as u32)
+        .map_err(|_| crate::Error::Msg("PTQ1_0 CUDA grid exceeds its limit".into()))
+}
+
 pub fn load_quantized<T: super::GgmlType + Send + Sync + 'static>(
     device: &CudaDevice,
     data: &[T],
 ) -> Result<super::QStorage> {
     let dtype = T::DTYPE;
-    if dtype.is_cpu_only() {
+    if dtype.is_bonsai_low_bit() && dtype != GgmlDType::PTQ1_0 {
         crate::bail!("{dtype:?} requires CPU storage")
     }
     let data = unsafe {
         std::slice::from_raw_parts(data.as_ptr() as *const u8, core::mem::size_of_val(data))
     };
-    let padded_len = data.len() + MATRIX_ROW_PADDING * dtype.type_size() / dtype.block_size();
+    let padded_len = if dtype == GgmlDType::PTQ1_0 {
+        data.len()
+    } else {
+        data.len() + MATRIX_ROW_PADDING * dtype.type_size() / dtype.block_size()
+    };
     let mut inner = device.alloc_zeros::<u8>(padded_len)?;
     device.memcpy_htod(data, &mut inner.slice_mut(..data.len()))?;
     Ok(QStorage::Cuda(QCudaStorage {

@@ -192,7 +192,7 @@ fn validate_low_bit_spans(
     let mut ordered: Vec<_> = infos.iter().collect();
     ordered.sort_unstable_by_key(|(_, info)| info.offset);
     for (idx, (name, info)) in ordered.iter().enumerate() {
-        if !info.ggml_dtype.is_cpu_only() {
+        if !info.ggml_dtype.is_bonsai_low_bit() {
             continue;
         }
         if !info.offset.is_multiple_of(alignment) {
@@ -715,7 +715,7 @@ impl Content {
         }
         if tensor_infos
             .values()
-            .any(|info| info.ggml_dtype.is_cpu_only())
+            .any(|info| info.ggml_dtype.is_bonsai_low_bit())
         {
             let data_size = file_size
                 .checked_sub(tensor_data_offset)

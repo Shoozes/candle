@@ -20,8 +20,10 @@ bytes for the final eight trits, then its FP16 scale. The scalar order is
 five trits across 16 lanes, five across eight lanes, then four across two
 lanes. PTQ1_0 uses this order for both row decoding and integer dot products.
 The reference-based float encoders serve deterministic fixtures and tensor
-tooling. Importance matrices and accelerator storage return errors for all
-four dtypes.
+tooling. Importance-matrix quantization returns an error for all four
+dtypes. PTQ1_0 also has CUDA packed lookup and matmul for the
+[qualified Bonsai 2 tied-head path](../qwen35/STATUS.md#bonsai-2-2b-ptq1_0-cuda).
+Q1_0, group-64 Q2_0 and PQ2_0 use CPU storage.
 
 ## GGUF admission
 
@@ -142,9 +144,29 @@ Windows MSVC passed 23 tests, including the separate two-header replay.
 Maintained CPU library checks and strict Transformers Clippy passed.
 [Hybrid CPU verification receipt](D:/Compact_Evidence/candle/runs/bonsai-hadamard-qwen35-20261129/summary.json).
 
-Production checkpoints, accelerator kernels and vision require their own
-qualification.
-[Bonsai queue](../lfm2-vl/TODO.md#bonsai-packed-cpu-follow-ups).
+### Bonsai 2 2B PTQ1_0 Windows CPU qualification
+
+The pinned 429,183,456-byte GGUF matched SHA-256
+`36061ad406df8a4903a6db005be350c50fabfaf717f9ef0acf4b76adcd9929fa`.
+Native Windows MSVC passed the fixed four-token prefill and two forced
+cached decode steps against the pinned Prism llama.cpp CPU source with
+one-token prefill microbatches. Both engines produced greedy IDs
+`369, 198, 16`. Maximum absolute log-probability errors over Prism's
+top ten were 0.015041, 0.048403 and 0.027514 under the 0.05 limit.
+Both engines reproduced all three full logit rows bit-for-bit after reset.
+
+After replay, all 151 live CPU PTQ1_0 allocations still matched their GGUF
+payloads byte-for-byte. They occupied 411,271,168 bytes (392.2 MiB), with one
+shared packed allocation for the embedding and output head. The same
+weights expanded to F32 would occupy 7,520,387,072 bytes.
+
+Prism's batched prefill differed from its tokenwise schedule by 0.054093
+at the first cached step. Candle's batch-reference comparison reached
+0.061589 at that step. This qualification covers the matching tokenwise
+CPU schedule and the tested 32-position configuration. The retained CPU
+logits are the reference for the [RTX 4090 qualification](../qwen35/STATUS.md#bonsai-2-2b-ptq1_0-cuda).
+[Qualification receipt](D:/Compact_Evidence/candle/runs/bonsai2-2b-cpu-20261129/summary.json).
+[Bonsai queue](../lfm2-vl/TODO.md#bonsai-packed-text-follow-ups).
 
 ---
 AI-edited: 2026-11-29 | agent=Codex/root | task=bonsai-cpu-codecs | change=record the first packed CPU format contract
@@ -152,3 +174,5 @@ AI-edited: 2026-11-29 | agent=Codex/root | task=bonsai-prism-codecs | change=rec
 AI-edited: 2026-11-29 | agent=Codex/root | task=bonsai-gguf-cleanup | change=record writer alignment and low-bit shape verification
 AI-edited: 2026-11-29 | agent=Codex/root | task=bonsai-qwen3-loader | change=record the original packed Qwen3 CPU path
 AI-edited: 2026-11-29 | agent=Codex/root | task=bonsai-hadamard-qwen35 | change=record the folded hybrid CPU text contract
+AI-edited: 2026-11-29 | agent=Codex/root | task=bonsai2-2b-cpu | change=record pinned checkpoint parity, reset and packed residency
+AI-edited: 2026-11-29 | agent=Codex/root | task=bonsai2-review-cleanup | change=route the CPU contract to the qualified packed CUDA path

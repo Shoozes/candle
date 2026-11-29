@@ -141,7 +141,7 @@ pub fn qtensor_from_ggml(
     dims: Vec<usize>,
     device: &Device,
 ) -> Result<super::QTensor> {
-    if ggml_dtype.is_cpu_only() {
+    if ggml_dtype.is_bonsai_low_bit() {
         let shape = crate::Shape::from(dims);
         let expected = super::packed_size(&shape, ggml_dtype)?;
         if raw_data.len() != expected {
@@ -210,7 +210,7 @@ fn read_one_tensor<R: std::io::Seek + std::io::Read>(
     let name_len = reader.read_u32::<LittleEndian>()?;
     let ggml_dtype = reader.read_u32::<LittleEndian>()?;
     let ggml_dtype = GgmlDType::from_u32(ggml_dtype)?;
-    if ggml_dtype.is_cpu_only() {
+    if ggml_dtype.is_bonsai_low_bit() {
         crate::bail!("{ggml_dtype:?} requires a GGUF tensor directory")
     }
     let mut dims = vec![0u32; n_dims as usize];

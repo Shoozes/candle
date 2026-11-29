@@ -4,6 +4,99 @@
 #include "cuda_bf16.h"
 #include<stdint.h>
 
+// Prism PTQ1_0 stores 128 trits in 26 bytes followed by an FP16 scale.
+struct Ptq1Block {
+    uint8_t codes[26];
+    half scale;
+};
+static_assert(sizeof(Ptq1Block) == 28, "wrong PTQ1_0 block size");
+
+static __device__ int ptq1_trit(const Ptq1Block &block, int index) {
+    int byte;
+    int digit;
+    if (index < 80) {
+        byte = index % 16;
+        digit = index / 16;
+    } else if (index < 120) {
+        byte = 16 + (index - 80) % 8;
+        digit = (index - 80) / 8;
+    } else {
+        byte = 24 + (index - 120) % 2;
+        digit = (index - 120) / 2;
+    }
+    constexpr int powers[] = {1, 3, 9, 27, 81};
+    const auto scaled = static_cast<uint8_t>(block.codes[byte] * powers[digit]);
+    return ((3 * scaled) >> 8) - 1;
+}
+
+extern "C" __global__ void ptq1_quantize_activation(
+    const float *input, int8_t *codes, float *scales, int ggml_rounding) {
+    const int lane = threadIdx.x;
+    const uint64_t group = blockIdx.x;
+    const uint64_t index = 32 * group + lane;
+    const float x = input[index];
+    float amax = fmaxf(0.0f, fabsf(x));
+    for (int stride = 16; stride > 0; stride >>= 1) {
+        amax = fmaxf(amax, __shfl_xor_sync(0xffffffff, amax, stride));
+    }
+    const float d = __fdiv_rn(amax, 127.0f);
+    const float inv = amax == 0.0f ? 0.0f :
+        (ggml_rounding ? __fdiv_rn(127.0f, amax) : __fdiv_rn(1.0f, d));
+    const float q = __fmul_rn(x, inv);
+    const float rounded = ggml_rounding ? rintf(q) : roundf(q);
+    codes[index] = isnan(rounded) ? 0 : static_cast<int8_t>(fmaxf(-128.0f, fminf(127.0f, rounded)));
+    if (lane == 0) {
+        scales[group] = __half2float(__float2half_rn(d));
+    }
+}
+
+extern "C" __global__ void ptq1_matmul(
+    const Ptq1Block *weights, const int8_t *codes, const float *scales, float *output,
+    uint64_t columns, uint64_t blocks, uint64_t cells) {
+    const int lane = threadIdx.x;
+    const uint64_t cell = static_cast<uint64_t>(blockIdx.x) * blockDim.y + threadIdx.y;
+    if (cell >= cells) {
+        return;
+    }
+    const Ptq1Block *row = weights + (cell % columns) * blocks;
+    const uint64_t input_offset = (cell / columns) * blocks * 128;
+    float result = 0.0f;
+    for (uint64_t block = 0; block < blocks; ++block) {
+        float block_sum = 0.0f;
+        for (int group = 0; group < 4; ++group) {
+            const uint64_t offset = input_offset + block * 128 + group * 32;
+            int dot = ptq1_trit(row[block], group * 32 + lane) * codes[offset + lane];
+#if __CUDA_ARCH__ >= 800
+            dot = __reduce_add_sync(0xffffffff, dot);
+#else
+            for (int stride = 16; stride > 0; stride >>= 1) {
+                dot += __shfl_xor_sync(0xffffffff, dot, stride);
+            }
+#endif
+            if (lane == 0) {
+                block_sum = __fadd_rn(block_sum, __fmul_rn(scales[offset / 32], static_cast<float>(dot)));
+            }
+        }
+        if (lane == 0) {
+            result = __fadd_rn(result, __fmul_rn(__half2float(row[block].scale), block_sum));
+        }
+    }
+    if (lane == 0) {
+        output[cell] = result;
+    }
+}
+
+extern "C" __global__ void ptq1_get_rows(
+    const Ptq1Block *weights, const uint32_t *ids, float *output, uint64_t width, uint64_t cells) {
+    const uint64_t index = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (index < cells) {
+        const uint64_t column = index % width;
+        const uint64_t row = ids[index / width];
+        const Ptq1Block &block = weights[(row * width + column) / 128];
+        output[index] = __fmul_rn(__half2float(block.scale), static_cast<float>(ptq1_trit(block, column % 128)));
+    }
+}
+
 #define GGML_UNUSED(x) (void)(x)
 #define GGML_CUDA_ASSUME(x)
 

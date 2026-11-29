@@ -14,21 +14,18 @@ were verified. Completed release proof is in
 
 ## Current maintenance
 
-### Bonsai packed CPU follow-ups
+### Bonsai packed text follow-ups
 
-Packed CPU Q1_0, group-64 Q2_0, PQ2_0 and PTQ1_0 have codec fixture proof.
-Original Qwen3 packed Q1_0 and Q2_0 also have miniature text parity.
-Bonsai 2/2.5 has hybrid CPU transform fixture proof and two pinned directory
-admissions.
-[CPU format and loader proof](../fork-compat/BONSAI_CPU.md).
+The pinned Bonsai 2 2B PTQ1_0 passed local Windows CPU and RTX 4090
+qualification for the fixed 32-position text profile. The proof and its
+limits live in the [CPU format record](../fork-compat/BONSAI_CPU.md)
+and [CUDA status](../qwen35/STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 
-1. Qualify the pinned Bonsai 2 2B PTQ1_0 text checkpoint on Windows CPU.
-   Done when fixed-token prefill, cached decode and reset match the
-   hash-pinned reference within recorded tolerances and the memory receipt
-   confirms packed weight residency.
-2. After the CPU checkpoint gate, qualify packed CUDA decode, prefill
-   and lookup on the RTX 4090. Gate 27B, vision and consumer adoption on
-   their own artifact and memory evidence.
+The next Bonsai gate belongs to the first consumer that selects this
+supplier scope. Done when the consumer pins the exact Candle commit and
+replays its locked Windows CPU and CUDA text paths with the pinned checkpoint
+and 32-position profile. Broader context, 27B and vision have separate
+qualification lanes.
 
 ### Qwen3.8-27B first maintained Windows profile
 
@@ -544,3 +541,5 @@ AI-edited: 2026-11-15 | agent=Codex/root | task=moe-swiglu-cross | change=point 
 AI-edited: 2026-11-15 | agent=Codex/root | task=moe-down-cross | change=point to the inert SwiGLU and down successor
 AI-edited: 2026-11-15 | agent=Codex/root | task=moe-connected-down-seal | change=point to review of the sealed SwiGLU and down successor
 AI-edited: 2026-11-15 | agent=Codex/root | task=moe-down-seal-review | change=route held execution of the exact reviewed successor
+AI-edited: 2026-11-29 | agent=Codex/root | task=bonsai2-review-cleanup | change=retire completed Bonsai gates and select the scoped delivery review
+AI-edited: 2026-11-29 | agent=Codex/root | task=bonsai2-supplier-candidate | change=record the exact clean-source proof and route guarded delivery

@@ -22,6 +22,10 @@ mod hadamard_tests;
 #[path = "cpu/projection_tests.rs"]
 mod projection_tests;
 
+#[cfg(all(test, feature = "cuda"))]
+#[path = "cpu/ptq1_cuda_tests.rs"]
+mod ptq1_cuda_tests;
+
 type ModelObserver<'a> = &'a mut dyn FnMut(usize, &str, &[f32]);
 type ComponentObserver<'a> = &'a mut dyn FnMut(&str, &[f32]);
 
@@ -341,8 +345,8 @@ fn project_tensor(projection: &Projection, input: &Tensor) -> Result<Tensor> {
     let transformed;
     let input = if let Some(transform) = &projection.transform {
         let (rows, width) = input.dims2()?;
-        if rows != 1 || !input.device().is_cpu() {
-            bail!("qwen35: folded projections require one host activation row")
+        if rows != 1 {
+            bail!("qwen35: folded projections require one activation row")
         }
         let values = input.flatten_all()?.to_vec1::<f32>()?;
         transformed = Tensor::from_vec(transform.forward(&values)?, (rows, width), &Device::Cpu)?;
@@ -350,6 +354,7 @@ fn project_tensor(projection: &Projection, input: &Tensor) -> Result<Tensor> {
     } else {
         input
     };
+    let input = &input.to_device(&projection_device(projection))?;
     if let QMatMul::QTensor(tensor) = weight {
         #[cfg(feature = "cuda")]
         if input.device().is_cuda() {
@@ -372,7 +377,11 @@ fn project_tensor(projection: &Projection, input: &Tensor) -> Result<Tensor> {
 fn projection(weight: &Projection, input: &[f32]) -> Result<Vec<f32>> {
     #[cfg(test)]
     let started = std::time::Instant::now();
-    let device = projection_device(weight);
+    let device = if weight.transform.is_some() {
+        Device::Cpu
+    } else {
+        projection_device(weight)
+    };
     let x = Tensor::from_slice(input, (1, input.len()), &Device::Cpu)?.to_device(&device)?;
     #[cfg(test)]
     let h2d_done = std::time::Instant::now();
@@ -427,7 +436,13 @@ fn projections<const N: usize>(
         {
             bail!("qwen35: projection group devices differ")
         }
-        let x = Tensor::from_slice(input, (1, input.len()), &Device::Cpu)?.to_device(&device)?;
+        let input_device = if weights.iter().any(|weight| weight.transform.is_some()) {
+            &Device::Cpu
+        } else {
+            &device
+        };
+        let x =
+            Tensor::from_slice(input, (1, input.len()), &Device::Cpu)?.to_device(input_device)?;
         let tensors = weights
             .iter()
             .map(|weight| project_tensor(weight, &x))
@@ -495,7 +510,13 @@ fn observed_projections<const N: usize>(
         {
             bail!("qwen35: projection group devices differ")
         }
-        let x = Tensor::from_slice(input, (1, input.len()), &Device::Cpu)?.to_device(&device)?;
+        let input_device = if weights.iter().any(|weight| weight.transform.is_some()) {
+            &Device::Cpu
+        } else {
+            &device
+        };
+        let x =
+            Tensor::from_slice(input, (1, input.len()), &Device::Cpu)?.to_device(input_device)?;
         let mut tensors = Vec::with_capacity(N);
         for weight in weights {
             match project_tensor(weight, &x) {
@@ -728,8 +749,21 @@ impl CpuModel {
         projection_device: &Device,
     ) -> Result<Self> {
         let folded_text = artifact.hadamard.is_some();
-        if folded_text && !projection_device.is_cpu() {
-            bail!("qwen35: Prism Hadamard text requires CPU projections")
+        if let Some(plan) = &artifact.hadamard {
+            if !projection_device.is_cpu()
+                && (!projection_device.is_cuda()
+                    || !plan.tied_output
+                    || !artifact
+                        .tensors
+                        .get(hadamard::EMBEDDING)
+                        .is_some_and(|info| info.dtype == GgmlDType::PTQ1_0)
+                    || artifact
+                        .tensors
+                        .values()
+                        .any(|info| !matches!(info.dtype, GgmlDType::F32 | GgmlDType::PTQ1_0)))
+            {
+                bail!("qwen35: CUDA Prism text requires a PTQ1_0 tied head and F32/PTQ1_0 weights")
+            }
         }
         let config = artifact.config.clone();
         if max_positions == 0 || max_positions > config.context_length {

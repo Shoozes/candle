@@ -11,15 +11,16 @@ No native verification or model execution is claimed by this record.
 
 ## Current phase and baseline
 
-On published Candle base `9b5d9166`, the local Bonsai batches add CPU-native
-Q1_0, group-64 Q2_0, PQ2_0 and PTQ1_0 storage, lookup and matmul. The
-[core format record](../fork-compat/BONSAI_CPU.md) owns the proof, including
-the original Qwen3 packed lookup and tied-head fixture parity and example
-smoke test and the Bonsai 2/2.5 hybrid CPU transform fixtures. The pinned
-2B tied and 27B explicit headers passed admission without weight payloads.
-The [Bonsai queue](TODO.md#bonsai-packed-cpu-follow-ups) starts with small
-checkpoint CPU qualification. The focused Windows GGUF cleanup verified
-alignment-aware writing and rejection of empty low-bit shapes.
+Published Candle `b6ebaad7` includes the four [packed CPU formats](../fork-compat/BONSAI_CPU.md),
+original Qwen3 packed text fixtures and the Bonsai hybrid CPU transform
+tests. The local pinned 2B PTQ1_0 follow-up passed
+[Windows CPU parity](../fork-compat/BONSAI_CPU.md#bonsai-2-2b-ptq1_0-windows-cpu-qualification)
+and [RTX 4090 parity and packed residency](../qwen35/STATUS.md#bonsai-2-2b-ptq1_0-cuda)
+on the [exact scoped delivery candidate](D:/Compact_Evidence/candle/runs/bonsai2-supplier-candidate-20261129/summary.json).
+The same Windows release executable passed both model replays and the
+CUDA device-admission regression. The
+[Bonsai queue](TODO.md#bonsai-packed-text-follow-ups) holds consumer
+qualification. The 27B proof covers header admission.
 
 The accepted November 10 [LFM2-MoE implementation](../lfm2-moe/STATUS.md) is the
 active capability batch. It is independent from completed D1 and earlier audio
@@ -561,3 +562,5 @@ AI-edited: 2026-11-15 | agent=Codex/root | task=moe-swiglu-cross | change=route 
 AI-edited: 2026-11-15 | agent=Codex/root | task=moe-down-cross | change=route both layer-2 controls to successor preparation
 AI-edited: 2026-11-15 | agent=Codex/root | task=moe-connected-down-seal | change=route the sealed SwiGLU and down successor to review
 AI-edited: 2026-11-15 | agent=Codex/root | task=moe-down-seal-review | change=route the reviewed packet to the held connected attempt
+AI-edited: 2026-11-29 | agent=Codex/root | task=bonsai2-review-cleanup | change=surface the exact CPU and CUDA proofs and route delivery review
+AI-edited: 2026-11-29 | agent=Codex/root | task=bonsai2-supplier-candidate | change=record the exact clean-source proof and route guarded delivery

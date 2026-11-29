@@ -99,7 +99,7 @@ pub enum QStorage {
 impl QStorage {
     pub fn from_data(data: Cow<'_, [u8]>, device: &Device, dtype: GgmlDType) -> Result<Self> {
         let data: &[u8] = &data;
-        if dtype.is_cpu_only() && !data.len().is_multiple_of(dtype.type_size()) {
+        if dtype.is_bonsai_low_bit() && !data.len().is_multiple_of(dtype.type_size()) {
             crate::bail!("invalid {dtype:?} storage length {}", data.len())
         }
         match device {
@@ -140,7 +140,8 @@ impl QStorage {
                 GgmlDType::Q6K => cuda::load_quantized(d, as_t_slice::<BlockQ6K>(data)),
                 GgmlDType::Q8K => cuda::load_quantized(d, as_t_slice::<BlockQ8K>(data)),
                 GgmlDType::BF16 => cuda::load_quantized(d, as_t_slice::<bf16>(data)),
-                GgmlDType::Q1_0 | GgmlDType::Q2_0 | GgmlDType::PQ2_0 | GgmlDType::PTQ1_0 => {
+                GgmlDType::PTQ1_0 => cuda::load_quantized(d, as_t_slice::<BlockPTQ1_0>(data)),
+                GgmlDType::Q1_0 | GgmlDType::Q2_0 | GgmlDType::PQ2_0 => {
                     crate::bail!("{dtype:?} requires CPU storage")
                 }
             },
@@ -316,12 +317,12 @@ pub enum GgmlDType {
 }
 
 impl GgmlDType {
-    pub(crate) fn is_cpu_only(self) -> bool {
+    pub(crate) fn is_bonsai_low_bit(self) -> bool {
         matches!(self, Self::Q1_0 | Self::Q2_0 | Self::PQ2_0 | Self::PTQ1_0)
     }
 
     fn require_imatrix(self) -> Result<()> {
-        if self.is_cpu_only() {
+        if self.is_bonsai_low_bit() {
             crate::bail!("importance matrix quantization is unavailable for {self:?}")
         }
         Ok(())
@@ -585,7 +586,7 @@ fn check_shape(shape: &Shape, block_size: usize) -> Result<()> {
 
 fn quantized_elem_count(shape: &Shape, dtype: GgmlDType) -> Result<usize> {
     check_shape(shape, dtype.block_size())?;
-    if dtype.is_cpu_only() && shape.dims().contains(&0) {
+    if dtype.is_bonsai_low_bit() && shape.dims().contains(&0) {
         crate::bail!("{dtype:?} requires nonzero dimensions, got {shape:?}")
     }
     shape
@@ -607,7 +608,7 @@ impl QTensor {
         let shape = shape.into();
         check_shape(&shape, storage.block_size())?;
         let dtype = storage.dtype();
-        if dtype.is_cpu_only() && packed_size(&shape, dtype)? != storage.size_in_bytes() {
+        if dtype.is_bonsai_low_bit() && packed_size(&shape, dtype)? != storage.size_in_bytes() {
             crate::bail!("{dtype:?} shape {shape:?} does not match packed storage")
         }
         Ok(Self {
@@ -1007,7 +1008,7 @@ impl QMatMul {
         ))
     }
 
-    /// Uses ggml's x86 Q8_0 activation quantization for this CPU call only.
+    /// Uses ggml's x86-style Q8_0 activation quantization for this projection.
     pub fn forward_ggml_q8_0(&self, xs: &Tensor) -> Result<Tensor> {
         k_quants::with_ggml_q8_0_activation(|| crate::Module::forward(self, xs))
     }
@@ -1502,10 +1503,16 @@ impl crate::CustomOp1 for QTensor {
         storage: &crate::CudaStorage,
         layout: &crate::Layout,
     ) -> Result<(crate::CudaStorage, Shape)> {
-        let self_storage = match &self.storage {
-            QStorage::Cuda(cuda) => cuda,
-            _ => unreachable!("Cannot call cuda matmul on non cuda QTensor"),
+        use crate::backend::BackendDevice;
+
+        let QStorage::Cuda(self_storage) = &self.storage else {
+            crate::bail!("quantized matmul with CUDA activations requires CUDA weights")
         };
+        if !self_storage.device().same_device(storage.device()) {
+            crate::bail!(
+                "quantized matmul requires weights and activations on the same CUDA device"
+            )
+        }
         self_storage.fwd(&self.shape, storage, layout)
     }
 }
