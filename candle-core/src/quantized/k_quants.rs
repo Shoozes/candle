@@ -2399,6 +2399,7 @@ impl GgmlType for BlockQ8K {
             k.is_multiple_of(QK_K),
             "quantize_row_q8k: {k} is not divisible by {QK_K}"
         );
+        let ggml_activation = ggml_q8_0_activation();
         for (i, y) in ys.iter_mut().enumerate() {
             let mut max = 0f32;
             let mut amax = 0f32;
@@ -2416,8 +2417,13 @@ impl GgmlType for BlockQ8K {
             } else {
                 let iscale = -127f32 / max;
                 for (j, q) in y.qs.iter_mut().enumerate() {
-                    let v = (iscale * xs[j]).round();
-                    *q = v.clamp(-128., 127.) as i8
+                    let v = iscale * xs[j];
+                    let rounded = if ggml_activation {
+                        v.round_ties_even()
+                    } else {
+                        v.round()
+                    };
+                    *q = rounded.clamp(-128., 127.) as i8
                 }
                 for j in 0..QK_K / 16 {
                     let mut sum = 0i32;
@@ -2620,7 +2626,14 @@ pub fn matmul<T: GgmlType>(
             if cfg!(target_arch = "x86_64") && T::DTYPE == GgmlDType::Q6K {
                 // Compact Q6K GEMV has equal-sized dot products; static ranges
                 // avoid the shared cursor overhead on this short decode path.
-                pool.execute_static(quads_total, dot_range);
+                if ggml_q8_0_activation() {
+                    // CPU quantization and output dots run on different threads.
+                    pool.execute_static(quads_total, |range| {
+                        with_ggml_q8_0_activation(|| dot_range(range))
+                    });
+                } else {
+                    pool.execute_static(quads_total, dot_range);
+                }
             } else {
                 pool.execute_chunked(quads_total, dot_range);
             }
@@ -2986,6 +2999,24 @@ mod ggml_q8_activation_tests {
 
         let mut after = [BlockQ8_0::zeros()];
         BlockQ8_0::from_float(&input, &mut after);
+        assert_eq!(after, baseline);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn scoped_q8k_uses_nearest_even_and_preserves_default_rounding() {
+        let mut input = [0.0; QK_K];
+        input[..3].copy_from_slice(&[-127.0, 2.5, -2.5]);
+        let mut baseline = [BlockQ8K::zeros()];
+        BlockQ8K::from_float(&input, &mut baseline);
+        assert_eq!(&baseline[0].qs[..3], &[-127, 3, -3]);
+
+        let mut compatible = [BlockQ8K::zeros()];
+        with_ggml_q8_0_activation(|| BlockQ8K::from_float(&input, &mut compatible));
+        assert_eq!(&compatible[0].qs[..3], &[-127, 2, -2]);
+
+        let mut after = [BlockQ8K::zeros()];
+        BlockQ8K::from_float(&input, &mut after);
         assert_eq!(after, baseline);
     }
 }

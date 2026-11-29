@@ -870,6 +870,7 @@ thread_local! {
 #[derive(Clone, Copy)]
 pub(crate) enum Q8KProjection {
     Standard,
+    GgmlQ4KRow,
     DenseQ6K,
     Indexed,
 }
@@ -881,6 +882,12 @@ impl QMatMul {
     #[cfg(feature = "cuda")]
     pub fn forward_cuda_q4k_q8k(&self, xs: &Tensor) -> Result<Tensor> {
         self.forward_cuda_with_q8k(xs, Some(GgmlDType::Q4K), Q8KProjection::Standard)
+    }
+
+    /// Projects one F32 row with Q4_K weights in GGML x86 dot-product order.
+    #[cfg(feature = "cuda")]
+    pub fn forward_cuda_q4k_q8k_ggml_row(&self, xs: &Tensor) -> Result<Tensor> {
+        self.forward_cuda_with_q8k(xs, Some(GgmlDType::Q4K), Q8KProjection::GgmlQ4KRow)
     }
 
     /// Projects F32 CUDA inputs with Q6_K weights and Q8_K activations

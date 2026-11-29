@@ -961,12 +961,17 @@ impl QCudaStorage {
         if total_rows == 0 {
             crate::bail!("empty Q8_K CUDA activation")
         }
+        let ggml_q4k_row = matches!(projection, super::Q8KProjection::GgmlQ4KRow);
+        if ggml_q4k_row && total_rows != 1 {
+            crate::bail!("GGML Q4_K CUDA projection requires one input row")
+        }
         let plain_q6k = match projection {
-            super::Q8KProjection::Standard => false,
+            super::Q8KProjection::Standard | super::Q8KProjection::GgmlQ4KRow => false,
             super::Q8KProjection::DenseQ6K => total_rows == 1,
             super::Q8KProjection::Indexed => total_rows < 8,
         };
         let kernel = match self.dtype {
+            GgmlDType::Q4K if ggml_q4k_row => "matmul_q4_k_q8_k_ggml_row",
             GgmlDType::Q4K => "matmul_q4_k_q8_k_activation",
             GgmlDType::Q6K if plain_q6k => "matmul_q6_k_q8_k_plain_activation",
             GgmlDType::Q6K => "matmul_q6_k_q8_k_activation",
@@ -1021,7 +1026,7 @@ impl QCudaStorage {
         let mut dot = dot.builder();
         dot.arg(&self.data.inner).arg(&activations).arg(&mut result);
         barg!(dot, cell_count, columns_arg, width_arg);
-        if self.dtype == GgmlDType::Q4K {
+        if self.dtype == GgmlDType::Q4K && !ggml_q4k_row {
             dot.arg(&rows_arg);
         }
         unsafe {

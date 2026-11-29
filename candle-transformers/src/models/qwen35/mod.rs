@@ -2,3 +2,12 @@
 
 pub mod admission;
 pub mod cpu;
+pub mod vision;
+#[cfg(target_arch = "x86_64")]
+pub(crate) mod vision_math;
+
+#[cfg(test)]
+mod qwen38_parity;
+
+#[cfg(test)]
+mod qwen38_vision_parity;

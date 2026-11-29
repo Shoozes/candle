@@ -2,6 +2,57 @@
 
 ## Scope and current state
 
+### Qwen3.8-27B Windows image qualification (2026-11-29)
+
+The hardened source passed CPU parity and then the hybrid RTX 4090 replay
+with the pinned Q4_K_M backbone and BF16 image projector. Both runs use the
+AVX-512 BF16 CPU encoder and matched the projected embeddings, conditioned
+scores and reset replays in both fixtures. [Vision proof and API](VISION.md).
+
+### Qwen3.8-27B Windows text qualification (2026-11-29)
+
+The dense text loader now admits Q4_K and Q6_K matrices with a whole number
+of quantization blocks per row. Existing F32-only roles and the MTP rejection
+still apply. The five native admission tests passed. A separate header-only
+probe accepted all 851 tensors across 64 decoder blocks in the pinned
+[Qwen3.8-27B Q4_K_M text candidate](https://huggingface.co/qtum/Qwen3.8-27B-GGUF/blob/43b96c5f2827ac714f5ef9deb8f26d7cca7b283d/Qwen3.8-27B-Q4_K_M.gguf).
+The complete 17,743,780,512-byte GGUF is retained in `D:\Models` and matches
+SHA-256 `770b1b9c876ef68c8feb267156598fe185a6fb413d132eb2c459715dd99dc63c`.
+Moving the SHA-256 buffer off the stack also allowed the complete artifact
+to open in a native Windows executable with its default main-thread stack.
+The release CPU harness compares two prompts of 16 and 31 tokens against
+llama.cpp b11765 (`9df0b73c7`) with a 128-token context and single-token
+microbatches. The public CPU path streams the K-quant weights with
+`GenericRowwise` projections. CPU passed before the RTX 4090 replay on the
+same final candidate. Both backends matched all six greedy tokens and both
+exact reset replays. Both recorded the same six raw log-probability errors,
+with a maximum of 0.000996759 against the 0.05 limit. Their bounded native Jobs
+exited zero and the owned processes were absent after cleanup. CUDA used
+18,093 MiB of total device memory at its sampled peak, up from 882 MiB before
+the run. The release binary also passed 15 focused model-free tests covering
+Qwen and the two neighboring CUDA K-quant dispatches. The locked/offline CPU
+library check passed for `candle-core`, `candle-nn`, `candle-transformers`,
+and `candle-vlm`.
+
+The scoped x86 Q6_K correction groups the zero-point correction in the same
+accumulation lanes as the reference and uses nearest-even Q8_K activation
+rounding. On a matched first-token layer-zero QKV input, all 10,240 output
+values were bit-identical. F32 recurrent alpha/beta projections use the
+existing GGML-order dot product on the host. The two F32 coefficient matrices
+were the first mismatch on bit-identical inputs. That change made all 64
+first-token decoder block outputs bit-identical and eliminated the subsequent
+Q8_K half-step crossing. The hybrid CUDA path reuses the dense Q6_K Q8_K
+activation kernel and selects a separate single-row Q4_K fold with the CPU
+accumulation order. All 61,440 sampled projection values matched the CPU
+bit-for-bit. State and F32 coefficient computation remain on the host. This
+qualification covers the pinned text GGUF, native Windows x64 and the two
+token-ID prompts in a 128-token context.
+
+[CPU parity evidence](D:/Compact_Evidence/candle/runs/qwen38-27b-text-preflight-20261127/cpu-parity-result.json) ·
+[CUDA parity evidence](D:/Compact_Evidence/candle/runs/qwen38-27b-text-preflight-20261127/cuda-parity-result.json).
+
+### Qualified 4B path
+
 Source closeout (2026-10-12): the owner authorized guarded publication of
 recovery, opt-in grouped projections and the reviewed failure diagnostics.
 The exact source/tree and final native gate are identified by Candle's

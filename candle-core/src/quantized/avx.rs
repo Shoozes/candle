@@ -145,7 +145,8 @@ pub(crate) fn vec_dot_q6k_q8k(n: usize, xs: &[BlockQ6K], ys: &[BlockQ8K]) -> f32
     unsafe {
         let m4 = _mm256_set1_epi8(0xF);
         let m2 = _mm256_set1_epi8(3);
-        let m32s = _mm256_set1_epi8(32);
+        let ggml_activation = super::k_quants::ggml_q8_0_activation();
+        let m32s = _mm256_set1_epi8(if ggml_activation { 0 } else { 32 });
         let mut acc = _mm256_setzero_ps();
         for (x, y) in xs.iter().zip(ys.iter()) {
             let d = y.d * x.d.to_f32();
@@ -216,6 +217,13 @@ pub(crate) fn vec_dot_q6k_q8k(n: usize, xs: &[BlockQ6K], ys: &[BlockQ8K]) -> f32
 
                 sumi = _mm256_add_epi32(sumi, _mm256_add_epi32(p16_0, p16_1));
                 sumi = _mm256_add_epi32(sumi, _mm256_add_epi32(p16_2, p16_3));
+            }
+            if ggml_activation {
+                // GGML groups the zero-point correction by pairs of Q8_K sums before FMA.
+                let sums = _mm256_loadu_si256(y.bsums.as_ptr() as *const __m256i);
+                let correction =
+                    _mm256_slli_epi32(_mm256_madd_epi16(sums, _mm256_cvtepi8_epi16(scales)), 5);
+                sumi = _mm256_sub_epi32(sumi, correction);
             }
             acc = _mm256_fmadd_ps(_mm256_broadcast_ss(&d), _mm256_cvtepi32_ps(sumi), acc);
         }

@@ -73,12 +73,11 @@
       ]
     },
     "feature__qwen35_gguf": {
-      "description": "Bounded Qwen3.5 Q8/F32 admission, token/context and cache recovery, default Sequential and opt-in Grouped CUDA projections, and diagnostic observer contracts; production qualification stays source-bound.",
+      "description": "Bounded Qwen3.5-family GGUF text loading, cache recovery, CUDA projection modes, and separate exact-artifact Qwen3.5 Q8 and Qwen3.8 Q4_K_M parity evidence. For the historical 4B consumer handoff, see docs/qwen35/INTEGRATION.md.",
       "status": "active",
       "paths": [
         "docs/qwen35/STATUS.md",
         "docs/qwen35/PERFORMANCE.md",
-        "docs/qwen35/HISTORY.md",
         "docs/qwen35/DECISIONS.md",
         "docs/qwen35/SOURCES.md",
         "docs/qwen35/MOD_MANIFEST.md",
@@ -94,7 +93,22 @@
         "tests/fixtures/qwen35_codename_b/README.md",
         "candle-transformers/src/models/qwen35/cpu/recovery_tests.rs",
         "candle-transformers/src/models/qwen35/cpu/projection_tests.rs",
-        "docs/qwen35/INTEGRATION.md"
+        "candle-transformers/src/models/qwen35/qwen38_parity.rs"
+      ]
+    },
+    "feature__qwen38_vision": {
+      "description": "Pinned Qwen3.8 BF16 GGUF image projector, AVX-512 host arithmetic, image-position prefill, cancellation and recovery controls, and CPU/RTX 4090 parity.",
+      "status": "active",
+      "paths": [
+        "docs/qwen35/VISION.md",
+        "docs/qwen35/SOURCES.md",
+        "candle-transformers/src/models/qwen35/vision.rs",
+        "candle-transformers/src/models/qwen35/vision_math.rs",
+        "candle-transformers/src/models/qwen35/qwen38_vision_parity.rs",
+        "candle-transformers/src/models/qwen35/cpu.rs",
+        "candle-transformers/src/models/qwen35/cpu/recovery_tests.rs",
+        "candle-transformers/src/models/qwen3_vl/vision.rs",
+        "candle-transformers/src/models/qwen3_vl/conv3d_temporal_2.rs"
       ]
     },
     "feature__qwen35_q8_core": {

@@ -1,0 +1,77 @@
+# Qwen3.8-27B GGUF image parity
+
+The BF16 projector was added at publisher revision
+`7af3b8fef254c9246345e0aa6dfc5ea8b5c45f02`. The revision lists the identical
+Q4_K_M backbone SHA-256 used for the earlier text qualification. Candle
+verified the 931,146,016-byte projector against its published SHA-256.
+The exact artifacts and upstream references are listed in [SOURCES.md](SOURCES.md).
+
+## Runtime interface
+
+`qwen35::vision::ImageProjector::load` takes the projector path, expected
+SHA-256, hidden size of the admitted text model, patch ceiling and CPU device.
+`encode_rgb8` takes one pre-sized RGB8 image. Width and height must be
+multiples of the patch size times the spatial merge size. `CpuModel::prefill_image`
+and `HybridGpuModel::prefill_image` take the token prefix, projected image,
+and token suffix. The supplied sequences include the vision boundary tokens.
+The text model places image embeddings using interleaved M-RoPE and tracks the
+rotary position separately from the cache length.
+
+For host-managed cancellation, both models expose `prefill_image_with_cancel`.
+It polls before each text token and projected image row. Admission errors
+preserve state. Cancellation clears the KV and recurrent caches and resets
+both positions. This API starts after image projection.
+
+The GGUF encoder uses AVX-512 BF16 on the host. The hybrid path feeds those
+embeddings to the CUDA-resident text projections. It shares the model graph
+with the existing Qwen3-VL encoder through an explicit GGUF arithmetic path.
+The GGUF arithmetic follows the reference's F16 patch operands, BF16 linear
+operands, F16 GELU table rounding, and separate reductions for strided
+attention scores and contiguous attention values. The two 256 × 256 proof
+images exercise the single-image path in a 128-token context.
+
+## Verification
+
+- CPU passed the two-image prefill, cached decode and exact reset replay gate
+  against llama.cpp b11765. The RTX 4090 then passed the same gate with the CPU
+  projector and the CUDA decoder in the same session.
+- Both backends measured zero projector RMS error and zero maximum
+  log-probability error at nine decimal places. All four greedy tokens and
+  both reset replays matched on each backend. The two images produced distinct
+  prefill answer tokens.
+- An independent component capture matched all 27 CPU encoder block outputs
+  and all 327,680 projected values bit-for-bit for the first image.
+- The hybrid run sampled 17,984 MiB peak total dedicated GPU memory. Both
+  owned inference processes exited cleanly and released their resources.
+
+[Artifact and reference receipt](D:/Compact_Evidence/candle/runs/qwen38-27b-vision-20261129/artifact-and-reference.json) ·
+[CPU parity](D:/Compact_Evidence/candle/runs/qwen38-27b-vision-20261129/cpu-vision-green.json) ·
+[RTX 4090 parity](D:/Compact_Evidence/candle/runs/qwen38-27b-vision-20261129/cuda-vision-green.json)
+
+## Admission cleanup
+
+The later cleanup checks the expected tensor inventory, shape, dtype, alignment,
+file extent and disjoint byte ranges before allocating projector weights. It
+rejects non-finite normalization epsilon and verifies CPU capabilities at the
+reference arithmetic entry points. Eleven focused native tests passed, and
+the exact publisher projector loaded with zero forwards. [Cleanup receipt](D:/Compact_Evidence/candle/runs/qwen38-vision-review-20261129/cleanup.json).
+
+The hardened candidate then passed both existing image cases against the
+same llama.cpp oracle on CPU, followed by the RTX 4090 decoder with the host
+encoder. On each run, all four greedy tokens matched, both resets were exact,
+and the maximum projector and log-probability errors were zero to nine decimal
+places. Both Jobs released their resources. The hybrid run peaked at
+18,139 MiB of total dedicated GPU memory. [Hardened-source receipt](D:/Compact_Evidence/candle/runs/qwen38-vision-requalification-20261129/qualification-final.json).
+
+## Publication readiness
+
+The Qwen-only candidate on `28fb09e4` resolves three projector lints through
+type annotations. The same pinned Windows toolchain produced identical BF16
+tail and F16 projection values before and after the change. All 12 focused
+tests and strict Clippy passed with seven model or device cases ignored.
+Production CPU and hybrid RTX 4090 qualification remains bound to the earlier
+source. [Candidate and native proof](D:/Compact_Evidence/candle/runs/snac-qwen-moe-20261129/qwen/qualification.json).
+
+The model-free cancellation follow-up verified reset and exact replay at the
+prefix, image and suffix boundaries. The no-cancel prefill and cached-decode
+control logits matched the prior source bit for bit. [Cancellation proof](D:/Compact_Evidence/candle/runs/qwen38-vision-cancellation-20261129/qualification.json).

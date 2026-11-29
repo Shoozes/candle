@@ -1,5 +1,12 @@
 # Qwen3.5 Compatibility History
 
+## 2026-11-29 Qwen3.8 vision admission requalification
+
+The hardened projector admission candidate passed the same two image cases
+on native Windows CPU and then with the RTX 4090 decoder. Both runs matched
+all four greedy tokens and both exact reset replays. The CPU and CUDA Jobs
+exited cleanly. [Hardened-source scope and receipt](VISION.md#admission-cleanup).
+
 ## 2026-10-12: Recovery and opt-in shared projection transfers
 
 Admitted execution failures and token-boundary cancellation clear every cache;

@@ -223,6 +223,7 @@ must pass both affected focused gates plus the repository-wide overlay gate.
 - `CHANGELOG.md`
 - `candle-kernels/build.rs`
 - `candle-kernels/src/ffi.rs`
+- `candle-kernels/src/quantized.cu`
 - `candle-examples/Cargo.toml`
 - `candle-transformers/Cargo.toml`
 - `candle-transformers/src/models/mod.rs`
@@ -272,6 +273,11 @@ Q4_K DS4 launcher and dispatch in `mmq_quantize.cu`, `ffi.rs`, and
 LFM2-MoE also owns the explicit CUDA Q8_K projection entry points for
 Q4_K and dense Q6_K in `quantized/mod.rs` and their shared dispatch in
 `quantized/cuda.rs`.
+
+The Qwen overlay owns the opt-in single-row GGML-order Q4_K CUDA fold in
+`candle-kernels/src/quantized.cu` and its scoped dispatch in
+`quantized/cuda.rs` and `quantized/mod.rs`. LFM2-MoE owns the existing
+Q4_K and Q6_K activation kernels and the default dispatch.
 
 The LFM2-VL overlay owns d1's call-scoped native-Q8 admission and dispatch
 accounting hunks in `quantized/mod.rs` and `quantized/cuda.rs`. Qwen3.5 retains

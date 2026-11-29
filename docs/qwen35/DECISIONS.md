@@ -147,5 +147,28 @@ their existing behavior. The exact 49-token reference and the sealed
 Measured improvement and remaining application gate ownership are in
 `PERFORMANCE.md` and `INTEGRATION.md`.
 
+## 2026-11-29 Qwen3.8 K-quant text projections
+
+The pinned Qwen3.8-27B GGUF fits the existing dense hybrid text graph and uses
+Q4_K/Q6_K matrices and F32 recurrent alpha/beta coefficients. Candle reuses
+the rowwise CPU kernels for single-token K-quant projections. This avoids a
+packed duplicate of the weights and matches the selected llama.cpp reference
+with repacking disabled. The Q8_K activation rounding and the x86 Q6_K
+zero-point fold are scoped to the model's GGML-compatible projection call.
+The F32 recurrent coefficients use the same reduction order as the other
+host-side dots. The existing quantized coefficient group retains its CUDA
+transfer behavior. Qwen selects the existing dense CUDA Q6_K projection and
+an explicit Q4_K single-row projection with the x86 scale and minimum fold.
+The existing CUDA K-quant entry points retain their kernels and batching
+rules. Text proof covers the pinned GGUF, selected token-ID traces, and their
+bounded context. See `STATUS.md` for the measured scope.
+
+## 2026-11-29 Qwen3.8 image execution boundary
+
+The exact GGUF image path uses the existing Qwen vision graph with scoped CPU
+arithmetic for the pinned BF16 projector. The hybrid decoder keeps CUDA text
+projections and consumes the same host image embeddings. The API and measured
+scope are in [VISION.md](VISION.md).
+
 ---
 AI-edited: 2026-10-12 | agent=Codex/root | model=unknown | effort=unknown | task=maintained-model-review | change=rechecked and repaired scoped observations, receipt counts and handoff

@@ -65,6 +65,31 @@ impl Conv3dNoBias {
             conv2d_2: Conv2d::new(w2.contiguous()?, None, cfg),
         })
     }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) fn forward_gguf(&self, input: &Tensor) -> Result<Tensor> {
+        use crate::models::qwen35::vision_math::project;
+
+        let first = input.i((.., .., 0, .., ..))?;
+        let second = input.i((.., .., 1, .., ..))?;
+        let (rows, channels, height, width) = first.dims4()?;
+        let inner = channels * height * width;
+        let weight0 = self.conv2d_1.weight();
+        let weight1 = self.conv2d_2.weight();
+        let out = weight0.dim(0)?;
+        // GGML's im2col uses F16 operands and F32 accumulation.
+        let left = project(
+            &first.reshape((rows, inner))?,
+            &weight0.reshape((out, inner))?,
+            candle::DType::F16,
+        )?;
+        let right = project(
+            &second.reshape((rows, inner))?,
+            &weight1.reshape((out, inner))?,
+            candle::DType::F16,
+        )?;
+        (left + right)?.reshape((rows, out, 1, 1, 1))
+    }
 }
 
 impl Module for Conv3dNoBias {

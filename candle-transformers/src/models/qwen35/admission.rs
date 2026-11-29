@@ -1,4 +1,4 @@
-//! Bounded GGUF admission for the Qwen3.5 Q8_0/F32 text trunk.
+//! Bounded GGUF admission for the dense Qwen3.5-family text trunk.
 
 use candle::quantized::{gguf_file, GgmlDType};
 use candle::{bail, Result};
@@ -93,7 +93,7 @@ impl Artifact {
             bail!("qwen35: file is not regular or exceeds caller byte limit")
         }
         let mut hasher = Sha256::new();
-        let mut chunk = [0u8; 1024 * 1024];
+        let mut chunk = vec![0u8; 1024 * 1024];
         loop {
             let count = file.read(&mut chunk)?;
             if count == 0 {
@@ -435,7 +435,10 @@ fn validate(
         }
         match (kind, info.ggml_dtype) {
             (TensorKind::Dense, GgmlDType::F32)
-            | (TensorKind::Matrix, GgmlDType::F32 | GgmlDType::Q8_0) => (),
+            | (
+                TensorKind::Matrix,
+                GgmlDType::F32 | GgmlDType::Q8_0 | GgmlDType::Q4K | GgmlDType::Q6K,
+            ) => (),
             _ => bail!(
                 "qwen35: tensor {name} has unsupported dtype {:?}",
                 info.ggml_dtype
@@ -449,7 +452,15 @@ fn validate(
                     .and_then(|d| n.checked_mul(d))
             })
             .ok_or_else(|| candle::Error::Msg(format!("qwen35: tensor {name} size overflow")))?;
-        let block = info.ggml_dtype.block_size() as u64;
+        let block_size = info.ggml_dtype.block_size();
+        if kind == TensorKind::Matrix
+            && shape
+                .last()
+                .is_none_or(|width| !width.is_multiple_of(block_size))
+        {
+            bail!("qwen35: tensor {name} row width does not align to its quantization block")
+        }
+        let block = block_size as u64;
         if element_count == 0 || element_count % block != 0 {
             bail!("qwen35: tensor {name} has invalid element/block count")
         }
@@ -656,6 +667,10 @@ mod tests {
     }
 
     fn synthetic_content() -> Content {
+        synthetic_content_with_hidden_size(32)
+    }
+
+    fn synthetic_content_with_hidden_size(hidden_size: u32) -> Content {
         let mut metadata = HashMap::new();
         for (key, value) in [
             ("general.architecture", Value::String("qwen35".into())),
@@ -663,7 +678,7 @@ mod tests {
             ("tokenizer.ggml.pre", Value::String("qwen35".into())),
             ("qwen35.context_length", Value::U32(128)),
             ("qwen35.block_count", Value::U32(2)),
-            ("qwen35.embedding_length", Value::U32(32)),
+            ("qwen35.embedding_length", Value::U32(hidden_size)),
             ("qwen35.feed_forward_length", Value::U32(64)),
             ("qwen35.attention.head_count", Value::U32(2)),
             ("qwen35.attention.head_count_kv", Value::U32(1)),
@@ -722,6 +737,34 @@ mod tests {
         let content = synthetic_content();
         let (_, tensors) = validate(&content, 1_000_000, &limits())?;
         assert_eq!(tensors.len(), content.tensor_infos.len());
+        Ok(())
+    }
+
+    #[test]
+    fn admits_k_quant_matrices_with_aligned_rows() -> Result<()> {
+        let mut content = synthetic_content_with_hidden_size(256);
+        for (name, dtype) in [
+            ("blk.0.ffn_gate.weight", GgmlDType::Q4K),
+            ("token_embd.weight", GgmlDType::Q6K),
+        ] {
+            content
+                .tensor_infos
+                .get_mut(name)
+                .expect("fixture tensor")
+                .ggml_dtype = dtype;
+        }
+        let (_, tensors) = validate(&content, 1_000_000, &limits())?;
+        assert_eq!(tensors["blk.0.ffn_gate.weight"].dtype, GgmlDType::Q4K);
+        assert_eq!(tensors["token_embd.weight"].dtype, GgmlDType::Q6K);
+
+        let mut content = synthetic_content();
+        content
+            .tensor_infos
+            .get_mut("token_embd.weight")
+            .expect("fixture tensor")
+            .ggml_dtype = GgmlDType::Q6K;
+        let error = validate(&content, 1_000_000, &limits()).unwrap_err();
+        assert!(error.to_string().contains("row width does not align"));
         Ok(())
     }
 

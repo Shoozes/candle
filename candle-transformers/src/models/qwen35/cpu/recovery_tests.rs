@@ -42,8 +42,8 @@ pub(super) fn tiny(device: &Device) -> Result<CpuModel> {
             Mixer::Recurrent(Recurrent {
                 qkv: matrix(128, 32, 2, device)?,
                 z: matrix(64, 32, 3, device)?,
-                alpha: matrix(4, 32, 4, device)?,
-                beta: matrix(4, 32, 5, device)?,
+                alpha: CoefficientProjection::Packed(matrix(4, 32, 4, device)?),
+                beta: CoefficientProjection::Packed(matrix(4, 32, 5, device)?),
                 out: matrix(32, 64, 6, device)?,
                 conv: vec![0.2; 128 * 4],
                 a: vec![-0.1; 4],
@@ -74,6 +74,7 @@ pub(super) fn tiny(device: &Device) -> Result<CpuModel> {
         config,
         max_positions: 4,
         position: 0,
+        rotary_position: 0,
         embedding,
         output_norm: vec![1.0; 32],
         output,
@@ -106,6 +107,76 @@ fn snapshot(model: &CpuModel) -> Vec<u32> {
         }
     }
     bits
+}
+
+fn tiny_image_session() -> Result<(CpuModel, ImageEmbeddings)> {
+    let mut model = tiny(&Device::Cpu)?;
+    model.max_positions = 10;
+    model.config.rope_sections = [3, 3, 2, 0];
+    let values = (0..128).map(|i| (i % 13) as f32 / 13.).collect::<Vec<_>>();
+    let image = ImageEmbeddings {
+        values: Tensor::from_vec(values, (4, 32), &Device::Cpu)?,
+        height: 2,
+        width: 2,
+    };
+    Ok((model, image))
+}
+
+#[test]
+fn cpu_image_prefill_control() -> Result<()> {
+    let (mut model, image) = tiny_image_session()?;
+    let logits = model.prefill_image(&[1, 2], &image, &[3, 4])?;
+    assert_eq!(model.position(), 8);
+    assert_eq!(model.rotary_position, 6);
+    assert_eq!(logits.len(), model.config.vocab_size);
+    assert!(logits.iter().all(|value| value.is_finite()));
+    println!(
+        "image prefill control logits: {:?}",
+        logits.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+    );
+    let follow_up = model.decode(5)?;
+    println!(
+        "image cached decode control logits: {:?}",
+        follow_up.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+#[test]
+fn cpu_image_prefill_cancellation_and_replay() -> Result<()> {
+    let (mut model, image) = tiny_image_session()?;
+    let empty = snapshot(&model);
+    let prefix = &[1, 2];
+    let suffix = &[3, 4];
+    let expected = model.prefill_image(prefix, &image, suffix)?;
+    let expected_next = model.decode(5)?;
+    let occupied = snapshot(&model);
+    let rotary = model.rotary_position;
+    assert!(model
+        .prefill_image_with_cancel(prefix, &image, suffix, &mut || {
+            panic!("admission precedes cancellation")
+        })
+        .is_err());
+    assert_eq!(snapshot(&model), occupied);
+    assert_eq!(model.rotary_position, rotary);
+
+    for stop in [1, 2, 4, 7, 8] {
+        model.reset();
+        let mut polls = 0;
+        let error = model
+            .prefill_image_with_cancel(prefix, &image, suffix, &mut || {
+                polls += 1;
+                polls == stop
+            })
+            .unwrap_err();
+        assert!(error.to_string().contains("image prefill cancelled"));
+        assert_eq!(polls, stop);
+        assert_eq!(snapshot(&model), empty);
+        assert_eq!(model.rotary_position, 0);
+        assert_eq!(model.prefill_image(prefix, &image, suffix)?, expected);
+        assert_eq!(model.decode(5)?, expected_next);
+    }
+    Ok(())
 }
 
 #[test]

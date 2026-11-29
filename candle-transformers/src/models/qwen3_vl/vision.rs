@@ -5,10 +5,62 @@ use candle_nn::{
     embedding, layer_norm, linear, Activation, Embedding, LayerNorm, LayerNormConfig, Linear,
     Module, VarBuilder,
 };
+use half::f16;
+use rayon::prelude::*;
 
 use crate::models::qwen3_vl::conv3d_temporal_2::{Conv3dConfig, Conv3dNoBias};
 
 use super::config::VisionConfig;
+
+fn project(linear: &Linear, input: &Tensor, bf16_inputs: bool) -> Result<Tensor> {
+    if bf16_inputs {
+        #[cfg(target_arch = "x86_64")]
+        {
+            let output =
+                crate::models::qwen35::vision_math::project(input, linear.weight(), DType::BF16)?;
+            return match linear.bias() {
+                Some(bias) => output.broadcast_add(bias),
+                None => Ok(output),
+            };
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        candle::bail!("GGUF vision requires an AVX-512 BF16 CPU")
+    }
+    linear.forward(input)
+}
+
+fn normalize(norm: &LayerNorm, input: &Tensor, gguf: bool) -> Result<Tensor> {
+    if gguf {
+        #[cfg(target_arch = "x86_64")]
+        return crate::models::qwen35::vision_math::norm(input, norm);
+        #[cfg(not(target_arch = "x86_64"))]
+        candle::bail!("GGUF vision requires an AVX-512 BF16 CPU")
+    }
+    norm.forward(input)
+}
+
+fn gguf_gelu(input: &Tensor) -> Result<Tensor> {
+    let values = input
+        .to_device(&Device::Cpu)?
+        .flatten_all()?
+        .to_vec1::<f32>()?;
+    let values: Vec<_> = values
+        .into_par_iter()
+        .map(|value| {
+            if value <= -10.0 {
+                return 0.0;
+            }
+            if value >= 10.0 {
+                return value;
+            }
+            // Match the CPU GGML GELU table's F16 input and output rounding.
+            let x = f16::from_f32(value).to_f32();
+            let argument = 0.797_884_6_f32 * x * (0.044715f32 * x).mul_add(x, 1.0);
+            f16::from_f32(0.5 * x * (1.0 + argument.tanh())).to_f32()
+        })
+        .collect();
+    Tensor::from_vec(values, input.shape(), &Device::Cpu)?.to_device(input.device())
+}
 
 struct PatchEmbed {
     proj: Conv3dNoBias,
@@ -43,7 +95,7 @@ impl PatchEmbed {
         })
     }
 
-    fn forward(&self, xs: &Tensor) -> Result<Tensor> {
+    fn forward(&self, xs: &Tensor, gguf: bool) -> Result<Tensor> {
         let xs = xs.reshape((
             (),
             self.in_channels,
@@ -51,7 +103,16 @@ impl PatchEmbed {
             self.patch_size,
             self.patch_size,
         ))?;
-        let xs = self.proj.forward(&xs)?;
+        let xs = if gguf {
+            #[cfg(target_arch = "x86_64")]
+            {
+                self.proj.forward_gguf(&xs)?
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            candle::bail!("GGUF vision requires an AVX-512 BF16 CPU")
+        } else {
+            self.proj.forward(&xs)?
+        };
         let xs = xs.reshape(((), self.hidden_size))?;
         let bias = self.bias.unsqueeze(0)?;
         xs.broadcast_add(&bias)
@@ -73,10 +134,14 @@ impl VisionMlp {
         })
     }
 
-    fn forward(&self, xs: &Tensor) -> Result<Tensor> {
-        let xs = self.fc1.forward(xs)?;
-        let xs = xs.apply(&self.act)?;
-        self.fc2.forward(&xs)
+    fn forward(&self, xs: &Tensor, bf16_inputs: bool) -> Result<Tensor> {
+        let xs = project(&self.fc1, xs, bf16_inputs)?;
+        let xs = if bf16_inputs {
+            gguf_gelu(&xs)?
+        } else {
+            xs.apply(&self.act)?
+        };
+        project(&self.fc2, &xs, bf16_inputs)
     }
 }
 
@@ -92,7 +157,30 @@ fn apply_rotary_pos_emb_vision(
     k: &Tensor,
     cos: &Tensor,
     sin: &Tensor,
+    gguf: bool,
 ) -> Result<(Tensor, Tensor)> {
+    if gguf {
+        let (seq, heads, dim) = q.dims3()?;
+        let cos = cos.flatten_all()?.to_vec1::<f32>()?;
+        let sin = sin.flatten_all()?.to_vec1::<f32>()?;
+        let rotate = |source: &Tensor| -> Result<Tensor> {
+            let mut data = source.flatten_all()?.to_vec1::<f32>()?;
+            let half = dim / 2;
+            for (position, row) in data.chunks_exact_mut(heads * dim).enumerate() {
+                let offset = position * dim;
+                for head in row.chunks_exact_mut(dim) {
+                    for i in 0..half {
+                        let (a, b) = (head[i], head[i + half]);
+                        let (c, s) = (cos[offset + i], sin[offset + i]);
+                        head[i] = a.mul_add(c, -(b * s));
+                        head[i + half] = a.mul_add(s, b * c);
+                    }
+                }
+            }
+            Tensor::from_vec(data, (seq, heads, dim), source.device())
+        };
+        return Ok((rotate(q)?, rotate(k)?));
+    }
     let cos = cos.unsqueeze(D::Minus2)?;
     let sin = sin.unsqueeze(D::Minus2)?;
 
@@ -124,9 +212,10 @@ impl VisionAttention {
         cu_seqlens: &[usize],
         cos: &Tensor,
         sin: &Tensor,
+        bf16_inputs: bool,
     ) -> Result<Tensor> {
         let seq_len = xs.dim(0)?;
-        let hidden_states = self.qkv.forward(xs)?;
+        let hidden_states = project(&self.qkv, xs, bf16_inputs)?;
         let qkv = hidden_states
             .reshape((seq_len, 3, self.num_heads, self.head_dim))?
             .permute((1, 0, 2, 3))?;
@@ -139,7 +228,17 @@ impl VisionAttention {
         q = q.to_dtype(DType::F32)?;
         k = k.to_dtype(DType::F32)?;
         v = v.to_dtype(DType::F32)?;
-        (q, k) = apply_rotary_pos_emb_vision(&q, &k, &cos, &sin)?;
+        (q, k) = apply_rotary_pos_emb_vision(&q, &k, &cos, &sin, bf16_inputs)?;
+        if bf16_inputs {
+            #[cfg(target_arch = "x86_64")]
+            return project(
+                &self.proj,
+                &crate::models::qwen35::vision_math::attention(&q, &k, &v)?,
+                true,
+            );
+            #[cfg(not(target_arch = "x86_64"))]
+            candle::bail!("GGUF vision requires an AVX-512 BF16 CPU")
+        }
 
         let mut outputs = Vec::new();
         for window in cu_seqlens.windows(2) {
@@ -171,7 +270,7 @@ impl VisionAttention {
             outputs.push(chunk_out.to_dtype(xs.dtype())?);
         }
         let attn_output = Tensor::cat(&outputs, 0)?;
-        self.proj.forward(&attn_output)
+        project(&self.proj, &attn_output, bf16_inputs)
     }
 }
 
@@ -211,11 +310,16 @@ impl VisionBlock {
         cu_seqlens: &[usize],
         cos: &Tensor,
         sin: &Tensor,
+        bf16_inputs: bool,
     ) -> Result<Tensor> {
-        let normed = self.norm1.forward(xs)?;
-        let attn_out = self.attn.forward(&normed, cu_seqlens, cos, sin)?;
+        let normed = normalize(&self.norm1, xs, bf16_inputs)?;
+        let attn_out = self
+            .attn
+            .forward(&normed, cu_seqlens, cos, sin, bf16_inputs)?;
         let xs_att = xs.add(&attn_out)?;
-        let mlp_out = self.mlp.forward(&self.norm2.forward(&xs_att)?)?;
+        let mlp_out = self
+            .mlp
+            .forward(&normalize(&self.norm2, &xs_att, bf16_inputs)?, bf16_inputs)?;
         xs_att.add(&mlp_out)
     }
 }
@@ -251,7 +355,7 @@ impl PatchMerger {
         })
     }
 
-    fn forward(&self, xs: &Tensor) -> Result<Tensor> {
+    fn forward(&self, xs: &Tensor, bf16_inputs: bool) -> Result<Tensor> {
         let seq_len = xs.dim(0)?;
         if seq_len % self.spatial_merge_unit != 0 {
             candle::bail!(
@@ -266,15 +370,19 @@ impl PatchMerger {
         } else {
             xs.clone()
         };
-        let normed = self.norm.forward(&norm_input)?;
+        let normed = normalize(&self.norm, &norm_input, bf16_inputs)?;
         let reshaped = if self.use_postshuffle_norm {
             normed
         } else {
             normed.reshape((grouped, self.merged_hidden_size))?
         };
-        let xs = self.fc1.forward(&reshaped)?;
-        let xs = xs.gelu()?;
-        self.fc2.forward(&xs)
+        let xs = project(&self.fc1, &reshaped, bf16_inputs)?;
+        let xs = if bf16_inputs {
+            gguf_gelu(&xs)?
+        } else {
+            xs.gelu()?
+        };
+        project(&self.fc2, &xs, bf16_inputs)
     }
 }
 
@@ -556,12 +664,35 @@ impl Qwen3VLVisionModel {
     }
 
     pub fn forward(&self, xs: &Tensor, grid_thw: &Tensor) -> Result<(Tensor, Vec<Tensor>)> {
+        self.forward_with_projection_precision(xs, grid_thw, false)
+    }
+
+    pub(crate) fn forward_gguf_image(&self, xs: &Tensor, grid_thw: &Tensor) -> Result<Tensor> {
+        Ok(self
+            .forward_with_projection_precision(xs, grid_thw, true)?
+            .0)
+    }
+
+    fn forward_with_projection_precision(
+        &self,
+        xs: &Tensor,
+        grid_thw: &Tensor,
+        bf16_inputs: bool,
+    ) -> Result<(Tensor, Vec<Tensor>)> {
         let dtype = self.pos_embed.embeddings().dtype();
-        let xs = self.patch_embed.forward(&xs.to_dtype(dtype)?)?;
-        let pos_embeds = self.fast_pos_embed_interpolate(grid_thw)?;
+        let xs = self
+            .patch_embed
+            .forward(&xs.to_dtype(dtype)?, bf16_inputs)?;
+        let (pos_embeds, rotary_pos_emb) = if bf16_inputs {
+            self.gguf_positions(grid_thw)?
+        } else {
+            (
+                self.fast_pos_embed_interpolate(grid_thw)?,
+                self.rot_pos_emb(grid_thw)?,
+            )
+        };
         let mut hidden_states = xs.add(&pos_embeds)?;
 
-        let rotary_pos_emb = self.rot_pos_emb(grid_thw)?;
         let seq_len = hidden_states.dim(0)?;
         let rotary_pos_emb = rotary_pos_emb.reshape((seq_len, ()))?;
         let emb = Tensor::cat(&[&rotary_pos_emb, &rotary_pos_emb], D::Minus1)?;
@@ -572,14 +703,76 @@ impl Qwen3VLVisionModel {
 
         let mut deepstack_features = Vec::new();
         for (layer_idx, block) in self.blocks.iter().enumerate() {
-            hidden_states = block.forward(&hidden_states, &cu_seqlens, &cos, &sin)?;
+            hidden_states = block.forward(&hidden_states, &cu_seqlens, &cos, &sin, bf16_inputs)?;
             if let Some(merger_idx) = self.deepstack_lookup[layer_idx] {
-                let feat = self.deepstack_mergers[merger_idx].forward(&hidden_states)?;
+                let feat =
+                    self.deepstack_mergers[merger_idx].forward(&hidden_states, bf16_inputs)?;
                 deepstack_features.push(feat);
             }
         }
 
-        let hidden_states = self.merger.forward(&hidden_states)?;
+        let hidden_states = self.merger.forward(&hidden_states, bf16_inputs)?;
         Ok((hidden_states, deepstack_features))
+    }
+
+    fn gguf_positions(&self, grid_thw: &Tensor) -> Result<(Tensor, Tensor)> {
+        let grid = grid_thw.to_vec2::<u32>()?;
+        let [grid] = grid.as_slice() else {
+            candle::bail!("GGUF vision accepts one image grid")
+        };
+        let [1, height, width] = grid.as_slice() else {
+            candle::bail!("GGUF vision expects a single-frame grid")
+        };
+        let (height, width) = (*height as usize, *width as usize);
+        let (side, dim) = (self.num_grid_per_side, self.hidden_size);
+        let half = self.blocks[0].attn.head_dim / 2;
+        let scale = 10000.0f32.powf(-2.0 / half as f32);
+        let device = self.pos_embed.embeddings().device();
+        let table = self
+            .pos_embed
+            .embeddings()
+            .flatten_all()?
+            .to_vec1::<f32>()?;
+        let mut learned = Vec::with_capacity(height * width * dim);
+        let mut rotary = Vec::with_capacity(height * width * half);
+        let coordinate = |p, length| {
+            let p = if side == 1 {
+                0.0
+            } else {
+                p as f32 / ((length - 1) as f32 / (side - 1) as f32)
+            };
+            let lo = (p.floor() as usize).min(side - 1);
+            (lo, (lo + 1).min(side - 1), (p - lo as f32).clamp(0.0, 1.0))
+        };
+        for gy in (0..height).step_by(2) {
+            for gx in (0..width).step_by(2) {
+                for y in gy..gy + 2 {
+                    for x in gx..gx + 2 {
+                        let (y0, y1, dy) = coordinate(y, height);
+                        let (x0, x1, dx) = coordinate(x, width);
+                        for i in 0..dim {
+                            let a = table[(y0 * side + x0) * dim + i];
+                            let b = table[(y0 * side + x1) * dim + i];
+                            let c = table[(y1 * side + x0) * dim + i];
+                            let d = table[(y1 * side + x1) * dim + i];
+                            let above = (a * (1.0 - dx)).mul_add(1.0 - dy, (b * dx) * (1.0 - dy));
+                            let top_and_left = (c * (1.0 - dx)).mul_add(dy, above);
+                            learned.push((d * dx).mul_add(dy, top_and_left));
+                        }
+                        for position in [y, x] {
+                            let mut angle = position as f32;
+                            for _ in 0..half / 2 {
+                                rotary.push(angle);
+                                angle *= scale;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok((
+            Tensor::from_vec(learned, (height * width, dim), device)?,
+            Tensor::from_vec(rotary, (height * width, half), device)?,
+        ))
     }
 }

@@ -1,8 +1,8 @@
 # Qwen3.5 GGUF Compatibility Overlay
 
-This overlay owns Candle-side Qwen3.5 text support. It does not change the
-maintained Q8 product default or activate an EdgeSymbio model. The first
-artifact-specific fixture is kept separate from the config-driven model code.
+This overlay owns Candle-side Qwen3.5-family GGUF text and the pinned
+Qwen3.8 image path. The maintained Q8 product default and EdgeSymbio adoption
+are tracked separately.
 
 ## Owned additions
 
@@ -10,6 +10,7 @@ artifact-specific fixture is kept separate from the config-driven model code.
 - `docs/qwen35/DECISIONS.md`
 - `docs/qwen35/SOURCES.md`
 - `docs/qwen35/STATUS.md`
+- `docs/qwen35/VISION.md`
 - `docs/qwen35/PERFORMANCE.md`
 - `docs/qwen35/INTEGRATION.md`
 - `docs/qwen35/HISTORY.md`
@@ -18,6 +19,14 @@ artifact-specific fixture is kept separate from the config-driven model code.
 - `candle-transformers/src/models/qwen35/cpu.rs`
 - `candle-transformers/src/models/qwen35/cpu/recovery_tests.rs`
 - `candle-transformers/src/models/qwen35/cpu/projection_tests.rs`
+- `candle-transformers/src/models/qwen35/qwen38_parity.rs`
+- `candle-transformers/src/models/qwen35/qwen38_vision_parity.rs`
+- `candle-transformers/src/models/qwen35/vision.rs`
+- `candle-transformers/src/models/qwen35/vision_math.rs`
+- `candle-transformers/src/models/qwen3_vl/mod.rs`
+- `candle-transformers/src/models/qwen3_vl/vision.rs`
+- `candle-transformers/src/models/qwen3_vl/conv3d_temporal_2.rs`
+- `candle-core/src/quantized/avx.rs`
 - `candle-core/src/quantized/k_quants.rs`
 - `candle-core/src/quantized/cuda.rs`
 - `candle-core/src/quantized/fast_mmvq.rs`
@@ -38,6 +47,7 @@ artifact-specific fixture is kept separate from the config-driven model code.
 
 - `.gitattributes`
 - `candle-kernels/src/ffi.rs`
+- `candle-kernels/src/quantized.cu`
 - `candle-transformers/src/models/mod.rs`
 - `docs/FORK_OVERLAYS.md`
 - `docs/lfm2-vl/STATUS.md`

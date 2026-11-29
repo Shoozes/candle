@@ -520,6 +520,55 @@ extern "C" __global__ void matmul_q4_k_q8_k_activation(
     if (lane == 0) output[index] = __fsub_rn(scale_acc, min_acc);
 }
 
+extern "C" __global__ void matmul_q4_k_q8_k_ggml_row(
+    const void * __restrict__ weights, const void * __restrict__ activation,
+    float * __restrict__ output, unsigned int cells, unsigned int columns,
+    unsigned int blocks) {
+    const unsigned int column = blockIdx.x * blockDim.y + threadIdx.y;
+    if (column >= cells) return;
+    const unsigned int lane = threadIdx.x;
+    const unsigned int pair = lane / 8;
+    const unsigned int fold = lane % 8;
+    const auto * w = static_cast<const block_q4_K *>(weights) + size_t(column) * blocks;
+    const auto * a = static_cast<const block_q8_K *>(activation);
+    float scale_sum = 0.0f;
+    float min_sum = 0.0f;
+    for (unsigned int block = 0; block < blocks; ++block) {
+        const auto * scales = w[block].scales;
+        const auto * q4 = reinterpret_cast<const int *>(w[block].qs + pair * 32);
+        const auto * q8 = reinterpret_cast<const int *>(a[block].qs + pair * 64);
+        const int packed = q4[fold];
+        const auto scale = [=](int group) {
+            return group < 4 ? scales[group] & 63 :
+                (scales[group + 4] & 15) | ((scales[group - 4] >> 6) << 4);
+        };
+        const auto minimum = [=](int group) {
+            return group < 4 ? scales[group + 4] & 63 :
+                (scales[group + 4] >> 4) | ((scales[group] >> 6) << 4);
+        };
+        int dot = scale(2 * pair) * ggml_cuda_dp4a(packed & 0x0F0F0F0F, q8[fold], 0)
+                + scale(2 * pair + 1) * ggml_cuda_dp4a((packed >> 4) & 0x0F0F0F0F, q8[fold + 8], 0);
+        dot += __shfl_xor_sync(0xffffffff, dot, 8);
+        dot += __shfl_xor_sync(0xffffffff, dot, 16);
+        const float d = __fmul_rn(a[block].d, __low2float(w[block].dm));
+        const float dmin = __fmul_rn(-a[block].d, __high2float(w[block].dm));
+        scale_sum = __fmaf_rn(d, float(dot), scale_sum);
+        if (fold < 4) {
+            const auto * sums = a[block].bsums + 4 * fold;
+            const int correction = minimum(2 * fold) * (sums[0] + sums[1])
+                                 + minimum(2 * fold + 1) * (sums[2] + sums[3]);
+            min_sum = __fmaf_rn(dmin, float(correction), min_sum);
+        }
+    }
+    // Match the eight scale lanes and four minimum lanes of the x86 dot.
+    scale_sum = __fadd_rn(scale_sum, __shfl_xor_sync(0xffffffff, scale_sum, 4));
+    scale_sum = __fadd_rn(scale_sum, __shfl_xor_sync(0xffffffff, scale_sum, 2));
+    scale_sum = __fadd_rn(scale_sum, __shfl_xor_sync(0xffffffff, scale_sum, 1));
+    min_sum = __fadd_rn(min_sum, __shfl_xor_sync(0xffffffff, min_sum, 2));
+    min_sum = __fadd_rn(min_sum, __shfl_xor_sync(0xffffffff, min_sum, 1));
+    if (lane == 0) output[column] = __fadd_rn(scale_sum, min_sum);
+}
+
 template <bool plain>
 static __device__ __forceinline__ void matmul_q6_k_q8_k_activation_impl(
     const void * __restrict__ weights, const void * __restrict__ activation,

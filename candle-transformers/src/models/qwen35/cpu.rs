@@ -1,7 +1,11 @@
 //! Bounded, token-sequential CPU execution for admitted Qwen3.5 GGUF text models.
 
 use super::admission::{Artifact, Config};
-use candle::quantized::{gguf_file::TensorInfo, QMatMul, QTensor};
+use super::vision::ImageEmbeddings;
+use candle::quantized::{
+    gguf_file::TensorInfo, with_cpu_quantized_matmul_mode, CpuQuantizedMatmulMode, GgmlDType,
+    QMatMul, QTensor,
+};
 use candle::{bail, Device, Result, Tensor};
 use std::sync::Arc;
 
@@ -27,13 +31,18 @@ pub enum HybridProjectionMode {
 struct Recurrent {
     qkv: QMatMul,
     z: QMatMul,
-    alpha: QMatMul,
-    beta: QMatMul,
+    alpha: CoefficientProjection,
+    beta: CoefficientProjection,
     out: QMatMul,
     conv: Vec<f32>,
     a: Vec<f32>,
     dt: Vec<f32>,
     norm: Vec<f32>,
+}
+
+enum CoefficientProjection {
+    Packed(QMatMul),
+    F32(Vec<f32>),
 }
 
 struct Attention {
@@ -75,6 +84,7 @@ pub struct CpuModel {
     config: Config,
     max_positions: usize,
     position: usize,
+    rotary_position: usize,
     embedding: Arc<QTensor>,
     output_norm: Vec<f32>,
     output: QMatMul,
@@ -130,6 +140,27 @@ impl HybridGpuModel {
         self.inner.prefill(tokens)
     }
 
+    pub fn prefill_image(
+        &mut self,
+        prefix: &[u32],
+        image: &ImageEmbeddings,
+        suffix: &[u32],
+    ) -> Result<Vec<f32>> {
+        self.inner.prefill_image(prefix, image, suffix)
+    }
+
+    /// Cancels between text tokens or projected image rows and clears partially updated state.
+    pub fn prefill_image_with_cancel(
+        &mut self,
+        prefix: &[u32],
+        image: &ImageEmbeddings,
+        suffix: &[u32],
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<Vec<f32>> {
+        self.inner
+            .prefill_image_with_cancel(prefix, image, suffix, cancelled)
+    }
+
     /// Cancels between tokens and clears all partially updated host state.
     pub fn prefill_with_cancel(
         &mut self,
@@ -178,6 +209,31 @@ fn dense(artifact: &mut Artifact, name: &str) -> Result<Vec<f32>> {
         .dequantize(&Device::Cpu)?
         .flatten_all()?
         .to_vec1()
+}
+
+impl CoefficientProjection {
+    fn load(artifact: &mut Artifact, name: &str, device: &Device) -> Result<Self> {
+        let info = artifact
+            .tensors
+            .get(name)
+            .ok_or_else(|| candle::Error::Msg(format!("qwen35: admitted tensor {name} missing")))?;
+        if info.dtype == GgmlDType::F32 {
+            Ok(Self::F32(dense(artifact, name)?))
+        } else {
+            Ok(Self::Packed(matrix(artifact, name, device)?))
+        }
+    }
+
+    fn forward(&self, input: &[f32]) -> Result<Vec<f32>> {
+        match self {
+            Self::Packed(weight) => projection(weight, input),
+            // The single-token GGML coefficient GEMV uses a fixed F32 reduction order.
+            Self::F32(weight) => Ok(weight
+                .chunks_exact(input.len())
+                .map(|row| ggml_f32_dot(row.iter().copied().zip(input.iter().copied())))
+                .collect()),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -248,6 +304,26 @@ mod bench_profile {
     }
 }
 
+fn project_tensor(weight: &QMatMul, input: &Tensor) -> Result<Tensor> {
+    if let QMatMul::QTensor(tensor) = weight {
+        #[cfg(feature = "cuda")]
+        if input.device().is_cuda() {
+            match tensor.dtype() {
+                GgmlDType::Q4K => return weight.forward_cuda_q4k_q8k_ggml_row(input),
+                GgmlDType::Q6K => return weight.forward_cuda_q6k_q8k_dense(input),
+                _ => {}
+            }
+        }
+        if input.device().is_cpu() && matches!(tensor.dtype(), GgmlDType::Q4K | GgmlDType::Q6K) {
+            // Keep K-quant CPU projections on the bounded, GGML-compatible rowwise path.
+            return with_cpu_quantized_matmul_mode(CpuQuantizedMatmulMode::GenericRowwise, || {
+                weight.forward_ggml_q8_0(input)
+            });
+        }
+    }
+    weight.forward_ggml_q8_0(input)
+}
+
 fn projection(weight: &QMatMul, input: &[f32]) -> Result<Vec<f32>> {
     #[cfg(test)]
     let started = std::time::Instant::now();
@@ -258,7 +334,7 @@ fn projection(weight: &QMatMul, input: &[f32]) -> Result<Vec<f32>> {
     let x = Tensor::from_slice(input, (1, input.len()), &Device::Cpu)?.to_device(&device)?;
     #[cfg(test)]
     let h2d_done = std::time::Instant::now();
-    let result = weight.forward_ggml_q8_0(&x)?;
+    let result = project_tensor(weight, &x)?;
     #[cfg(test)]
     let kernel_done = std::time::Instant::now();
     let output = result.flatten_all()?.to_vec1()?;
@@ -312,7 +388,7 @@ fn projections<const N: usize>(
         let x = Tensor::from_slice(input, (1, input.len()), &Device::Cpu)?.to_device(&device)?;
         let tensors = weights
             .iter()
-            .map(|weight| weight.forward_ggml_q8_0(&x))
+            .map(|weight| project_tensor(weight, &x))
             .collect::<Result<Vec<_>>>()?;
         grouped_projection_rows(&tensors)?
     };
@@ -380,7 +456,7 @@ fn observed_projections<const N: usize>(
         let x = Tensor::from_slice(input, (1, input.len()), &Device::Cpu)?.to_device(&device)?;
         let mut tensors = Vec::with_capacity(N);
         for weight in weights {
-            match weight.forward_ggml_q8_0(&x) {
+            match project_tensor(weight, &x) {
                 Ok(output) => tensors.push(output),
                 Err(error) => {
                     // A failed later kernel retains any readable completed prefix.
@@ -571,7 +647,7 @@ fn attention_weighted_values(
     reduce_dot_groups(groups, dim, output);
 }
 
-fn attention_softmax(scores: &mut [f32]) {
+pub(crate) fn attention_softmax(scores: &mut [f32]) {
     let max = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let mut sum = 0.0f64;
     for chunk in scores.chunks_mut(16) {
@@ -688,12 +764,12 @@ impl CpuModel {
                         &format!("{prefix}.attn_gate.weight"),
                         projection_device,
                     )?,
-                    alpha: matrix(
+                    alpha: CoefficientProjection::load(
                         artifact,
                         &format!("{prefix}.ssm_alpha.weight"),
                         projection_device,
                     )?,
-                    beta: matrix(
+                    beta: CoefficientProjection::load(
                         artifact,
                         &format!("{prefix}.ssm_beta.weight"),
                         projection_device,
@@ -762,6 +838,7 @@ impl CpuModel {
             config,
             max_positions,
             position: 0,
+            rotary_position: 0,
             embedding,
             output_norm,
             output,
@@ -776,6 +853,7 @@ impl CpuModel {
 
     pub fn reset(&mut self) {
         self.position = 0;
+        self.rotary_position = 0;
         for cache in &mut self.cache {
             match cache {
                 Cache::Recurrent { fifo, state } => {
@@ -792,6 +870,93 @@ impl CpuModel {
 
     pub fn prefill(&mut self, tokens: &[u32]) -> Result<Vec<f32>> {
         self.prefill_with_cancel(tokens, &mut || false)
+    }
+
+    /// Prefills one image between token sequences. Include the model's vision boundary tokens.
+    pub fn prefill_image(
+        &mut self,
+        prefix: &[u32],
+        image: &ImageEmbeddings,
+        suffix: &[u32],
+    ) -> Result<Vec<f32>> {
+        self.prefill_image_with_cancel(prefix, image, suffix, &mut || false)
+    }
+
+    /// Cancels between text tokens or projected image rows.
+    /// Admission errors preserve state. Execution errors and cancellation reset it.
+    pub fn prefill_image_with_cancel(
+        &mut self,
+        prefix: &[u32],
+        image: &ImageEmbeddings,
+        suffix: &[u32],
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<Vec<f32>> {
+        let (rows, width) = image.values.dims2()?;
+        let physical_length = prefix
+            .len()
+            .checked_add(rows)
+            .and_then(|n| n.checked_add(suffix.len()));
+        let sections = self.config.rope_sections;
+        if self.position != 0
+            || prefix.is_empty()
+            || suffix.is_empty()
+            || rows == 0
+            || image.height.checked_mul(image.width) != Some(rows)
+            || physical_length.is_none_or(|n| n > self.max_positions)
+            || width != self.config.hidden_size
+            || sections[3] != 0
+            || sections.iter().sum::<usize>() != self.config.rope_dimension_count / 2
+            || prefix
+                .iter()
+                .chain(suffix)
+                .any(|&token| token as usize >= self.config.vocab_size)
+        {
+            bail!("qwen vision: incompatible image prefill geometry, tokens or cache state")
+        }
+        let values = image
+            .values
+            .to_device(&Device::Cpu)?
+            .flatten_all()?
+            .to_vec1::<f32>()?;
+        if values.iter().any(|value| !value.is_finite()) {
+            bail!("qwen vision: non-finite image embedding")
+        }
+        let mut check_cancelled = || {
+            if cancelled() {
+                bail!("qwen vision: image prefill cancelled at a token or projected row boundary")
+            }
+            Ok(())
+        };
+        let result = (|| {
+            for &token in prefix {
+                check_cancelled()?;
+                self.decode_without_logits(token)?;
+            }
+            let start = self.rotary_position;
+            for (i, row) in values.chunks_exact(width).enumerate() {
+                check_cancelled()?;
+                let position = RotaryPosition::Image([
+                    start,
+                    start + i / image.width,
+                    start + i % image.width,
+                ]);
+                self.decode_embedding(row.to_vec(), position, None, false)?;
+            }
+            self.rotary_position = start + image.height.max(image.width);
+            let (last, rest) = suffix
+                .split_last()
+                .ok_or_else(|| candle::Error::Msg("qwen vision: missing suffix".into()))?;
+            for &token in rest {
+                check_cancelled()?;
+                self.decode_without_logits(token)?;
+            }
+            check_cancelled()?;
+            self.decode(*last)
+        })();
+        if result.is_err() {
+            self.reset();
+        }
+        result
     }
 
     /// Cancels at token boundaries and releases partially updated caches.
@@ -861,15 +1026,32 @@ impl CpuModel {
     fn decode_admitted(
         &mut self,
         token: u32,
-        mut observe: Option<ModelObserver<'_>>,
+        observe: Option<ModelObserver<'_>>,
         emit_logits: bool,
     ) -> Result<Vec<f32>> {
         let ids = Tensor::from_slice(&[token], 1, &Device::Cpu)?;
-        let mut x = self
+        let x = self
             .embedding
             .embedding(&ids)?
             .flatten_all()?
             .to_vec1::<f32>()?;
+        let result = self.decode_embedding(
+            x,
+            RotaryPosition::Text(self.rotary_position),
+            observe,
+            emit_logits,
+        )?;
+        self.rotary_position += 1;
+        Ok(result)
+    }
+
+    fn decode_embedding(
+        &mut self,
+        mut x: Vec<f32>,
+        rotary_position: RotaryPosition,
+        mut observe: Option<ModelObserver<'_>>,
+        emit_logits: bool,
+    ) -> Result<Vec<f32>> {
         for (index, (layer, cache)) in self.layers.iter().zip(self.cache.iter_mut()).enumerate() {
             if let Some(observer) = observe.as_mut() {
                 let mut layer_observer = |name: &str, values: &[f32]| observer(index, name, values);
@@ -877,7 +1059,7 @@ impl CpuModel {
                     &x,
                     cache,
                     &self.config,
-                    self.position,
+                    rotary_position,
                     self.projection_mode,
                     Some(&mut layer_observer),
                 )?;
@@ -887,7 +1069,7 @@ impl CpuModel {
                     &x,
                     cache,
                     &self.config,
-                    self.position,
+                    rotary_position,
                     self.projection_mode,
                     None,
                 )?;
@@ -910,7 +1092,7 @@ impl Layer {
         input: &[f32],
         cache: &mut Cache,
         config: &Config,
-        position: usize,
+        position: RotaryPosition,
         mode: HybridProjectionMode,
         mut observe: Option<ComponentObserver<'_>>,
     ) -> Result<Vec<f32>> {
@@ -1007,6 +1189,23 @@ impl Layer {
 }
 
 impl Recurrent {
+    fn input_projections<const N: usize>(
+        weights: [&QMatMul; N],
+        input: &[f32],
+        mode: HybridProjectionMode,
+        observe: Option<&mut ComponentObserver<'_>>,
+    ) -> Result<[Vec<f32>; N]> {
+        if let Some(observer) = observe {
+            observed_projections(weights, input, mode, &mut |index, row| {
+                if index == 0 {
+                    observer("linear_attn_qkv_mixed", row);
+                }
+            })
+        } else {
+            projections(weights, input, mode)
+        }
+    }
+
     fn forward(
         &self,
         input: &[f32],
@@ -1024,15 +1223,25 @@ impl Recurrent {
         let key_width = dim * key_heads;
         let channels = key_width * 2 + config.inner_size;
         let kernel = config.conv_kernel;
-        let weights = [&self.qkv, &self.z, &self.alpha, &self.beta];
-        let [qkv, z, alpha, beta] = if let Some(observer) = observe.as_mut() {
-            observed_projections(weights, input, mode, &mut |index, row| {
-                if index == 0 {
-                    observer("linear_attn_qkv_mixed", row);
-                }
-            })?
-        } else {
-            projections(weights, input, mode)?
+        let [qkv, z, alpha, beta] = match (&self.alpha, &self.beta) {
+            (CoefficientProjection::Packed(alpha), CoefficientProjection::Packed(beta)) => {
+                Self::input_projections(
+                    [&self.qkv, &self.z, alpha, beta],
+                    input,
+                    mode,
+                    observe.as_mut(),
+                )?
+            }
+            _ => {
+                let [qkv, z] =
+                    Self::input_projections([&self.qkv, &self.z], input, mode, observe.as_mut())?;
+                [
+                    qkv,
+                    z,
+                    self.alpha.forward(input)?,
+                    self.beta.forward(input)?,
+                ]
+            }
         };
         #[cfg(test)]
         let conv_started = std::time::Instant::now();
@@ -1200,6 +1409,45 @@ fn rope(head: &mut [f32], position: usize, rotary: usize, theta: f32) {
     }
 }
 
+#[derive(Clone, Copy)]
+enum RotaryPosition {
+    Text(usize),
+    Image([usize; 3]),
+}
+
+impl RotaryPosition {
+    fn apply(self, head: &mut [f32], config: &Config) {
+        let rotary = config.rope_dimension_count;
+        let theta = config.rope_theta;
+        let Self::Image(positions) = self else {
+            if let Self::Text(position) = self {
+                rope(head, position, rotary, theta);
+            }
+            return;
+        };
+        let half = rotary / 2;
+        let scale = theta.powf(-2.0 / rotary as f32);
+        let mut angles = positions.map(|p| p as f32);
+        for i in 0..half {
+            let axis = i % 3;
+            let angle = if i / 3 < config.rope_sections[axis] {
+                angles[axis]
+            } else {
+                0.0
+            };
+            let a = head[i];
+            let b = head[i + half];
+            let sin = angle.sin();
+            let cos = angle.cos();
+            head[i] = a.mul_add(cos, -(b * sin));
+            head[i + half] = a.mul_add(sin, b * cos);
+            for angle in &mut angles {
+                *angle *= scale;
+            }
+        }
+    }
+}
+
 impl Attention {
     fn forward(
         &self,
@@ -1207,7 +1455,7 @@ impl Attention {
         keys: &mut Vec<Vec<f32>>,
         values: &mut Vec<Vec<f32>>,
         config: &Config,
-        position: usize,
+        position: RotaryPosition,
         mut observe: Option<ComponentObserver<'_>>,
     ) -> Result<Vec<f32>> {
         #[cfg(test)]
@@ -1238,12 +1486,7 @@ impl Attention {
             observer("gate_reshaped", &gates);
         }
         for head in 0..heads {
-            rope(
-                &mut queries[head * dim..(head + 1) * dim],
-                position,
-                config.rope_dimension_count,
-                config.rope_theta,
-            );
+            position.apply(&mut queries[head * dim..(head + 1) * dim], config);
         }
         for head in 0..kv_heads {
             let kh = &mut k[head * dim..(head + 1) * dim];
@@ -1254,7 +1497,7 @@ impl Attention {
         }
         for head in 0..kv_heads {
             let kh = &mut k[head * dim..(head + 1) * dim];
-            rope(kh, position, config.rope_dimension_count, config.rope_theta);
+            position.apply(kh, config);
         }
         if let Some(observer) = observe.as_mut() {
             observer("Qcur", &queries);
