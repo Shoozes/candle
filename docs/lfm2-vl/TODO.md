@@ -20,13 +20,10 @@ Scope covers the pinned Q4_K_M GGUF and BF16 projector on native Windows
 CPU and the hybrid RTX 4090 with an AVX-512 BF16 host encoder. The published
 128-token production parity is [complete](../qwen35/VISION.md#published-runtime-qualification).
 
-1. **Add a Candle entry point for a prompt and one image file.** Pin the
-   tokenizer and chat template, reproduce the reference image resize and
-   vision boundary tokens, and use the existing checked loader and decoder.
-   Done when text-only and one-image requests reach the ordinary entry point
-   and pass deterministic prompt, preprocessing and output fixtures. Keep
-   model download and Edge activation outside this batch.
-2. **Qualify a practical supported envelope.** Run CPU first, then the RTX 4090
+The [prompt and one-image example](../qwen35/VISION.md#prompt-and-image-file-example)
+passed on both backends. [Completed work](../qwen35/HISTORY.md#2026-11-29-qwen38-prompt-and-single-image-entry-point).
+
+1. **Qualify a practical supported envelope.** Run CPU first, then the RTX 4090
    under the 64 GB host and 24 GB VRAM limits. Set working context and image
    bounds from measured RAM, VRAM, prefill and decode results. Include diverse
    image geometry, longer outputs, repeated sessions, cancellation and recovery.

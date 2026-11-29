@@ -1,5 +1,12 @@
 # Qwen3.5 Compatibility History
 
+## 2026-11-29 Qwen3.8 prompt and single-image entry point
+
+The `qwen38` example runs the pinned Q4_K_M backbone and optional BF16
+projector with a local tokenizer and chat template. The CPU text and PNG
+fixtures matched llama.cpp, then hybrid RTX 4090 matched the complete CPU
+CLI results. [Measured scope](VISION.md#prompt-and-image-file-example).
+
 ## 2026-11-29 Qwen3.8 production qualification on published main
 
 The pinned 27B Q4_K_M GGUF and BF16 mmproj passed both CPU gates before

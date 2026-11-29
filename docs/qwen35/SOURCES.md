@@ -10,7 +10,13 @@
 | llama.cpp / ggml b11765 | `9df0b73c7`, `ggml/src/ggml-cpu/arch/x86/quants.c`, `ggml/src/ggml-quants.c` | Windows CPU reference, Q8_K rounding, Q6_K zero-point grouping, and the Q4_K x86 single-row fold reproduced on CUDA | MIT; copyright (c) 2023-2026 The ggml authors |
 | Matching vision projector | `qtum/Qwen3.8-27B-GGUF` at `7af3b8fef254c9246345e0aa6dfc5ea8b5c45f02`, `mmproj-Qwen3.8-27B-BF16.gguf`, 931,146,016 bytes, SHA-256 `bc4a8f1068b94f98229608641de79983fc31993888bdb8a98b2cfaec0f79f3b0` | GGUF `qwen3vl_merger` companion for the identical pinned Q4_K_M backbone | Apache-2.0 metadata |
 | Qwen model and processor configuration | `Qwen/Qwen3.8-27B` at `37561816e66b5b9153b1b64c10968c18c1e6f4a0`, `config.json`, `preprocessor_config.json` | Vision layout, pixel normalization and text-side interleaved RoPE | Apache-2.0 metadata |
+| Qwen tokenizer and chat template | Same Qwen revision, `tokenizer.json` SHA-256 `0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3`, `chat_template.jinja` SHA-256 `af16f654968d47d09a6c604e00370b12dbc21f76456f59c9e98b82e84d9f6375` | Offline single-turn generation with the original user and vision control tokens | Apache-2.0 metadata |
 | llama.cpp vision reference | `9df0b73c707900b7277a46b5ae52ff7e7e567d13`, `tools/mtmd/models/qwen3vl.cpp`, `tools/mtmd/mtmd-helper.cpp`, `ggml/src/ggml-cpu/ops.cpp`, `ggml/src/ggml-cpu/vec.h`, `ggml/src/ggml-cpu/llamafile/sgemm.cpp` | CPU oracle, image positions, and reference precision and reduction order | MIT; copyright (c) 2023-2026 The ggml authors |
+
+The image-file path uses the patch-aligned size calculation in
+llama.cpp b11765 `tools/mtmd/mtmd-image.cpp` and `clip.cpp` with a 64-row cap,
+and the shared [Pillow 11.3 RGB bicubic](../lfm2-vl/licenses/PILLOW_LICENSE.txt)
+resizer already used by d1.
 
 The replacement file's published revision and LFS identity are verified. The
 originally deleted local file's download history is unknown; identical SHA-256

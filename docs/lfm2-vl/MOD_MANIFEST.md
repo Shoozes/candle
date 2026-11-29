@@ -231,6 +231,7 @@ by `.tools/verify-before-push.ps1`; model/kernel receipt identities are unchange
 - `candle-core/src/quantized/native_q8_cpu/tests.rs`
 - `candle-kernels/src/native_q8_f32.cu`
 - `candle-vlm/src/image/bicubic.rs`
+- `candle-vlm/src/image/pillow.rs`
 - `candle-transformers/src/models/lfm2_d1.rs`
 - `docs/lfm2-vl/D1.md`
 - `docs/lfm2-vl/D1_LOADING.md`

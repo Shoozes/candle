@@ -10,7 +10,9 @@ use candle::Result;
 use image::{DynamicImage, RgbImage};
 
 mod bicubic;
+mod pillow;
 pub use bicubic::resize_bicubic_antialias;
+pub use pillow::resize_pillow_bicubic;
 
 #[derive(Clone, Debug)]
 struct ResizeWeights {

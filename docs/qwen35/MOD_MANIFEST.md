@@ -14,6 +14,10 @@ are tracked separately.
 - `docs/qwen35/PERFORMANCE.md`
 - `docs/qwen35/INTEGRATION.md`
 - `docs/qwen35/HISTORY.md`
+- `candle-examples/examples/qwen38/README.md`
+- `candle-examples/examples/qwen38/main.rs`
+- `candle-examples/examples/qwen38/picture.rs`
+- `candle-examples/examples/qwen38/prompt.rs`
 - `candle-transformers/src/models/qwen35/mod.rs`
 - `candle-transformers/src/models/qwen35/admission.rs`
 - `candle-transformers/src/models/qwen35/cpu.rs`
@@ -57,6 +61,7 @@ are tracked separately.
 
 All shared paths are listed in the root registry. The LFM2-VL and GPT-OSS
 overlays retain independent implementation and proof ownership.
+The Qwen example uses the Pillow RGB resizer from `candle-vlm::image`.
 
 ---
 AI-edited: 2026-10-12 | agent=Codex/root | model=unknown | effort=unknown | task=maintained-models | change=implemented and verified scoped model improvements

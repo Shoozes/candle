@@ -97,11 +97,16 @@
       ]
     },
     "feature__qwen38_vision": {
-      "description": "Pinned Qwen3.8 BF16 GGUF image projector, AVX-512 host arithmetic, image-position prefill, cancellation and recovery controls, and CPU/RTX 4090 parity.",
+      "description": "Pinned Qwen3.8 text and single-image CLI, BF16 GGUF projector, host image preprocessing, image-position prefill and CPU/RTX 4090 parity.",
       "status": "active",
       "paths": [
         "docs/qwen35/VISION.md",
         "docs/qwen35/SOURCES.md",
+        "candle-examples/examples/qwen38/README.md",
+        "candle-examples/examples/qwen38/main.rs",
+        "candle-examples/examples/qwen38/picture.rs",
+        "candle-examples/examples/qwen38/prompt.rs",
+        "candle-vlm/src/image/pillow.rs",
         "candle-transformers/src/models/qwen35/vision.rs",
         "candle-transformers/src/models/qwen35/vision_math.rs",
         "candle-transformers/src/models/qwen35/qwen38_vision_parity.rs",

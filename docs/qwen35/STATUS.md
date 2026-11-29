@@ -10,7 +10,10 @@ text and single-image parity against llama.cpp at a 128-token context.
 Vision uses the AVX-512 BF16 host encoder in both profiles.
 [Exact results and evidence](VISION.md#published-runtime-qualification).
 
-The next Candle batch is the [prompt and one-image entry point](../lfm2-vl/TODO.md#qwen38-27b-first-maintained-windows-profile).
+The [prompt and one-image example](../../candle-examples/examples/qwen38/README.md)
+passed the pinned llama.cpp CPU comparison and matched the CPU result on the
+hybrid RTX 4090. The next qualification is the
+[practical context and image envelope](../lfm2-vl/TODO.md#qwen38-27b-first-maintained-windows-profile).
 
 ### Earlier Qwen3.8-27B text qualification (2026-11-29)
 

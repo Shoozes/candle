@@ -8,6 +8,11 @@ The exact artifacts and upstream references are listed in [SOURCES.md](SOURCES.m
 
 ## Runtime interface
 
+The [Candle example](../../candle-examples/examples/qwen38/README.md) accepts a
+prompt and an optional PNG or JPEG. It verifies the pinned tokenizer and chat
+template, retains both vision boundary tokens, and expands the single image
+placeholder through `prefill_image`.
+
 `qwen35::vision::ImageProjector::load` takes the projector path, expected
 SHA-256, hidden size of the admitted text model, patch ceiling and CPU device.
 `encode_rgb8` takes one pre-sized RGB8 image. Width and height must be
@@ -95,5 +100,24 @@ zero. All four owned processes were verified gone.
 
 [Qualification receipt](D:/Compact_Evidence/candle/runs/qwen38-e1a3cf34-production-parity-20261129/qualification.json)
 SHA-256 `4a4738fafda4910c48303aa03781ed5a921a82fcb1de1baaac9e881c035ae82f`.
+
+## Prompt and image-file example
+
+`cargo run --release --locked --offline -p candle-examples --example qwen38`
+accepts an ordinary text prompt with an optional image and projector. The
+CPU text fixture matched all 23 input token IDs and generated `4` (ID 19).
+The image fixture matched all 29 template token IDs, including both vision
+boundaries. The 240 × 240 PNG resized to 256 × 256 with byte-exact Pillow
+RGB output and 64 projected rows. The generated answer was `Red` (ID 5844),
+matching the CPU llama.cpp oracle. Both cases exercised cached decoding
+through the EOS stop and released their Windows Jobs.
+
+[CPU entry-point receipt](D:/Compact_Evidence/candle/runs/qwen38-prompt-entry-20261129/qualification.json)
+binds the working source, release executable and exact fixtures. The
+hybrid RTX 4090 matched the CPU prompt IDs, generated IDs, image size and
+RGB hash, and EOS stops. Image projection stayed on the CPU. Peak total
+device memory was 18,181 MiB for text and 18,186 MiB for the PNG fixture.
+[Hybrid CUDA receipt](D:/Compact_Evidence/candle/runs/qwen38-hybrid-entry-20261129/qualification.json).
+
 The [active queue](../lfm2-vl/TODO.md#qwen38-27b-first-maintained-windows-profile)
-owns the prompt/image-file entry point and practical capacity envelope.
+owns the remaining practical capacity envelope.
