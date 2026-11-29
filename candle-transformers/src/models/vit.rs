@@ -137,22 +137,20 @@ impl Embeddings {
         })
     }
 
-    fn interpolate_pos_encoding(
-        &self,
-        _embeddings: &Tensor,
-        _height: usize,
-        _width: usize,
-    ) -> Result<Tensor> {
-        todo!()
-    }
-
+    /// Adds the learned positional embeddings for the configured image size.
+    /// Returns an error if `interpolate_pos_encoding` is enabled.
     pub fn forward(
         &self,
         pixel_values: &Tensor,
         bool_masked_pos: Option<&Tensor>,
         interpolate_pos_encoding: bool,
     ) -> Result<Tensor> {
-        let (b_size, _num_channels, height, width) = pixel_values.dims4()?;
+        if interpolate_pos_encoding {
+            candle::bail!(
+                "ViT positional embedding interpolation is unsupported. Use the configured image size and set interpolate_pos_encoding to false."
+            )
+        }
+        let (b_size, ..) = pixel_values.dims4()?;
         let embeddings = self.patch_embeddings.forward(pixel_values)?;
         let embeddings = match (bool_masked_pos, &self.mask_token) {
             (None, _) => embeddings,
@@ -168,12 +166,7 @@ impl Embeddings {
         };
         let cls_tokens = self.cls_token.broadcast_as((b_size, 1, self.hidden_size))?;
         let embeddings = Tensor::cat(&[&cls_tokens, &embeddings], 1)?;
-        if interpolate_pos_encoding {
-            let pos = self.interpolate_pos_encoding(&embeddings, height, width)?;
-            embeddings.broadcast_add(&pos)
-        } else {
-            embeddings.broadcast_add(&self.position_embeddings)
-        }
+        embeddings.broadcast_add(&self.position_embeddings)
     }
 }
 
@@ -412,5 +405,44 @@ impl Model {
             .i((.., 0, ..))?
             .apply(&self.layernorm)?
             .apply(&self.classifier)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use candle::{DType, Device};
+
+    fn tiny_embeddings() -> Result<Embeddings> {
+        let config = Config {
+            hidden_size: 4,
+            image_size: 4,
+            patch_size: 2,
+            ..Config::vit_base_patch16_224()
+        };
+        Embeddings::new(&config, false, VarBuilder::zeros(DType::F32, &Device::Cpu))
+    }
+
+    #[test]
+    fn embeddings_reject_positional_interpolation() -> Result<()> {
+        let embeddings = tiny_embeddings()?;
+        for width in [4, 6] {
+            let pixels = Tensor::zeros((1, 3, 4, width), DType::F32, &Device::Cpu)?;
+            let error: candle::Error = embeddings.forward(&pixels, None, true).unwrap_err();
+            assert!(error
+                .to_string()
+                .contains("set interpolate_pos_encoding to false"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn embeddings_keep_fixed_grid() -> Result<()> {
+        let embeddings = tiny_embeddings()?;
+        let pixels = Tensor::ones((2, 3, 4, 4), DType::F32, &Device::Cpu)?;
+        let output = embeddings.forward(&pixels, None, false)?;
+        assert_eq!(output.dims(), &[2, 5, 4]);
+        assert_eq!(output.flatten_all()?.to_vec1::<f32>()?, vec![0.; 40]);
+        Ok(())
     }
 }

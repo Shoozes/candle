@@ -405,6 +405,11 @@ plugin changes remain held.
 
 ## Active files and exact next task
 
+The Candle ViT embeddings API now returns an actionable error for unsupported
+positional interpolation. Native regression tests confirmed the old panic and
+verified both the error and the fixed-size control on the repaired source.
+[ViT maintenance proof](HISTORY.md#2026-11-29---vit-positional-interpolation-error).
+
 The active implementation is the separate [LFM2-MoE capability](../lfm2-moe/STATUS.md).
 Its model modules, shared crate-private mixers, tiny fixtures, local example and
 owning records are under active work. Its STATUS/TODO bind current proof and the

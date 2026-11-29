@@ -370,13 +370,12 @@ and [the consumer contract](D1_LOADING.md#geneye-consumer-qualification).
 - What: Replace externally reachable `todo!()` branches with the pinned
   implementation when a supported contract exists, or reject the unsupported
   option/model shape with a typed error before dispatch.
-- Why: Valid Rust call paths can currently panic when ViT positional
-  interpolation is requested, SNAC relative positions are configured, SAM
-  relative-position tables need resizing, DeBERTa `z_steps > 1`, or ONNX
-  `Gather` receives higher-rank indices.
+- Why: Valid Rust call paths can currently panic when SNAC relative positions
+  are configured, SAM relative-position tables need resizing, DeBERTa
+  `z_steps > 1`, or ONNX `Gather` receives higher-rank indices.
 - When: After combined-overlay 0.2.0 publication; take exactly one subsystem
   per change and obtain reference fixtures before implementing numerical math.
-- Where: `candle-transformers/src/models/vit.rs`, `snac.rs`,
+- Where: `candle-transformers/src/models/snac.rs`,
   `segment_anything/image_encoder.rs`, `debertav2.rs`, and
   `candle-onnx/src/eval.rs`.
 - How: Add a failing edge-case regression first, distinguish advertised

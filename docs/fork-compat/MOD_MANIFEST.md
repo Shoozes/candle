@@ -25,9 +25,13 @@ Compatible root-lock HTTP/TLS/certificate security patches are owned here;
 see [dependency security](DEPENDENCY_SECURITY.md). These lock hunks do not
 change model source, consumer pins or the frozen ZIP-only backport.
 
+The ViT embeddings API reports a Candle error when positional interpolation is
+requested. The fixed-size path used by ViT classification and TrOCR still uses
+the checkpoint's learned position table.
+
 ## Owned paths
 
-Current inventory: 26 paths, with 15 fork-origin modifications and 11 additions
+Current inventory: 27 paths, with 16 fork-origin modifications and 11 additions
 relative to the pinned upstream base. Shared paths retain their registered owners.
 
 - `candle-core/src/quantized/cpu_matmul_mode.rs`
@@ -54,6 +58,7 @@ relative to the pinned upstream base. Shared paths retain their registered owner
 - `candle-core/src/metal_backend/device.rs`
 - `candle-core/tests/custom_op_tests.rs`
 - `candle-examples/Cargo.toml`
+- `candle-transformers/src/models/vit.rs`
 - `candle-ug/Cargo.toml`
 - `candle-ug/src/lib.rs`
 

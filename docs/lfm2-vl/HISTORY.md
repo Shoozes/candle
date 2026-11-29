@@ -2,6 +2,18 @@
 
 Dated entries are historical. Current state: `STATUS.md`; active work: `TODO.md`. New maintained-model work: [2026-10-12](MAINTAINED_MODELS.md).
 
+## 2026-11-29 - ViT positional interpolation error
+
+The public ViT embeddings call now returns a Candle error with fixed-size usage
+instructions when positional interpolation is requested. The baseline regression
+reproduced the panic. On the repaired source, configured-size and rectangular
+inputs returned the error, and the fixed-size batch still produced the expected
+embeddings. The native ViT and TrOCR examples compiled offline. The maintained
+library suite passed 578 tests with 18 ignored. Strict Clippy passed on the base
+plus the ViT patch. Its live-checkout run reported three existing Qwen vision
+lints.
+[Local verification](D:/Compact_Evidence/candle/runs/vit-position-error-20261129/closeout.json).
+
 ## 2026-11-03 - Guarded upstream-sync source delivery
 
 The owner's paired Closeout/Publish saves local merge `311d267b` and its five
