@@ -11,6 +11,16 @@ No native verification or model execution is claimed by this record.
 
 ## Current phase and baseline
 
+On published Candle base `9b5d9166`, the local Bonsai batches add CPU-native
+Q1_0, group-64 Q2_0, PQ2_0 and PTQ1_0 storage, lookup and matmul. The
+[core format record](../fork-compat/BONSAI_CPU.md) owns the proof, including
+the original Qwen3 packed lookup and tied-head fixture parity and example
+smoke test and the Bonsai 2/2.5 hybrid CPU transform fixtures. The pinned
+2B tied and 27B explicit headers passed admission without weight payloads.
+The [Bonsai queue](TODO.md#bonsai-packed-cpu-follow-ups) starts with small
+checkpoint CPU qualification. The focused Windows GGUF cleanup verified
+alignment-aware writing and rejection of empty low-bit shapes.
+
 The accepted November 10 [LFM2-MoE implementation](../lfm2-moe/STATUS.md) is the
 active capability batch. It is independent from completed D1 and earlier audio
 maintenance. Its own [TODO](../lfm2-moe/TODO.md) owns native/GGUF, CPU/CUDA and

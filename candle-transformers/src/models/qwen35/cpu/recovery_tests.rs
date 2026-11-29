@@ -1,8 +1,13 @@
 use super::*;
 use candle::quantized::GgmlDType;
 
-pub(super) fn matrix(rows: usize, columns: usize, seed: usize, device: &Device) -> Result<QMatMul> {
-    QMatMul::from_qtensor(weight(rows, columns, seed, device)?)
+pub(super) fn matrix(
+    rows: usize,
+    columns: usize,
+    seed: usize,
+    device: &Device,
+) -> Result<Projection> {
+    Projection::new(Arc::new(weight(rows, columns, seed, device)?), None)
 }
 
 fn weight(rows: usize, columns: usize, seed: usize, device: &Device) -> Result<QTensor> {
@@ -35,7 +40,7 @@ pub(super) fn tiny(device: &Device) -> Result<CpuModel> {
         full_attention_interval: 2,
     };
     let embedding = Arc::new(weight(32, 32, 1, device)?);
-    let output = QMatMul::from_arc(embedding.clone())?;
+    let output = Projection::new(embedding.clone(), None)?;
     let mut layers = Vec::new();
     for index in 0..2 {
         let mixer = if index == 0 {
@@ -76,6 +81,8 @@ pub(super) fn tiny(device: &Device) -> Result<CpuModel> {
         position: 0,
         rotary_position: 0,
         embedding,
+        embedding_inverse: None,
+        folded_text: false,
         output_norm: vec![1.0; 32],
         output,
         layers,

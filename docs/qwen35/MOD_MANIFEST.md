@@ -4,6 +4,9 @@ This overlay owns Candle-side Qwen3.5-family GGUF text and the pinned
 Qwen3.8 image path. The maintained Q8 product default and EdgeSymbio adoption
 are tracked separately.
 
+It also owns the Bonsai 2/2.5 transform-aware CPU text path described in
+[the Bonsai CPU contract](../fork-compat/BONSAI_CPU.md).
+
 ## Owned additions
 
 - `docs/qwen35/MOD_MANIFEST.md`
@@ -21,7 +24,10 @@ are tracked separately.
 - `candle-examples/examples/qwen38/prompt.rs`
 - `candle-transformers/src/models/qwen35/mod.rs`
 - `candle-transformers/src/models/qwen35/admission.rs`
+- `candle-transformers/src/models/qwen35/hadamard.rs`
+- `candle-transformers/src/models/qwen35/hadamard_directory_tests.rs`
 - `candle-transformers/src/models/qwen35/cpu.rs`
+- `candle-transformers/src/models/qwen35/cpu/hadamard_tests.rs`
 - `candle-transformers/src/models/qwen35/cpu/recovery_tests.rs`
 - `candle-transformers/src/models/qwen35/cpu/projection_tests.rs`
 - `candle-transformers/src/models/qwen35/qwen38_parity.rs`

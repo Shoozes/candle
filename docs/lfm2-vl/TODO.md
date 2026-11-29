@@ -14,6 +14,22 @@ were verified. Completed release proof is in
 
 ## Current maintenance
 
+### Bonsai packed CPU follow-ups
+
+Packed CPU Q1_0, group-64 Q2_0, PQ2_0 and PTQ1_0 have codec fixture proof.
+Original Qwen3 packed Q1_0 and Q2_0 also have miniature text parity.
+Bonsai 2/2.5 has hybrid CPU transform fixture proof and two pinned directory
+admissions.
+[CPU format and loader proof](../fork-compat/BONSAI_CPU.md).
+
+1. Qualify the pinned Bonsai 2 2B PTQ1_0 text checkpoint on Windows CPU.
+   Done when fixed-token prefill, cached decode and reset match the
+   hash-pinned reference within recorded tolerances and the memory receipt
+   confirms packed weight residency.
+2. After the CPU checkpoint gate, qualify packed CUDA decode, prefill
+   and lookup on the RTX 4090. Gate 27B, vision and consumer adoption on
+   their own artifact and memory evidence.
+
 ### Qwen3.8-27B first maintained Windows profile
 
 Scope covers the pinned Q4_K_M GGUF and BF16 projector on native Windows
@@ -102,12 +118,12 @@ The connected and maintained layer-2 investigations are complete.
 CPU Unicode failure from consumed production packet `88c5952f`. Production
 replays, package builds and consumer adoption require separate authorization.
 
-The selected upstream sync is published at `5f094821`, including merge
-`311d267b` from official Candle 0.11.1 `cfcbd718`. [STATUS](STATUS.md) and
-[UPSTREAM_SYNC](UPSTREAM_SYNC.md) bind the exact delivery to its confirmed
-publication receipt. No further upstream implementation or publication batch is
-selected. The current owned-cleanup result and resume instructions belong to
-STATUS and its linked receipt; completed cleanup creates no new backlog item.
+The latest upstream sync is published at `9b5d9166`, including merge
+`cf8e9fe6` from Hugging Face Candle `9c1fcffa`.
+[Integration](UPSTREAM_SYNC.md#current-integration--2026-11-29) and the
+[confirmed publication receipt](D:/Compact_Evidence/candle/runs/upstream-sync-publish-20261129-9b5d9166/native-checkout/closeout-publication.json)
+record the delivery. No further upstream implementation or publication
+batch is selected. STATUS retains the earlier owned-cleanup receipt.
 Metal runtime remains unverified on Windows. Model runs, package
 builds, installation, activation and consumer adoption remain separately held.
 

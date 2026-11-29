@@ -2,6 +2,7 @@
 
 pub mod admission;
 pub mod cpu;
+mod hadamard;
 pub mod vision;
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod vision_math;

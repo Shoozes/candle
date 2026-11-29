@@ -213,6 +213,7 @@ must pass both affected focused gates plus the repository-wide overlay gate.
 - `.tools/verify-before-push.ps1`
 - `candle-core/src/quantized/k_quants.rs`
 - `candle-core/src/quantized/mod.rs`
+- `candle-core/src/quantized/gguf_file.rs`
 - `candle-core/src/quantized/cuda.rs`
 - `.gitattributes`
 - `candle-core/tests/custom_op_tests.rs`

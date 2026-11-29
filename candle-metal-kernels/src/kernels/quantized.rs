@@ -22,6 +22,10 @@ pub enum GgmlDType {
     F16,
     F32,
     BF16,
+    Q1_0,
+    Q2_0,
+    PQ2_0,
+    PTQ1_0,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -106,6 +110,12 @@ pub fn call_quantized_matmul_mv_t(
             let align = 8;
             (nth0, nth1, align)
         }
+        GgmlDType::Q1_0 | GgmlDType::Q2_0 | GgmlDType::PQ2_0 | GgmlDType::PTQ1_0 => {
+            return Err(MetalKernelError::UnsupportedDTypeForOp(
+                "Q1_0/Q2_0/PQ2_0/PTQ1_0",
+                "qmatmul",
+            ));
+        }
         GgmlDType::F32 => {
             let nth0 = 32;
             let nth1 = 1;
@@ -139,6 +149,12 @@ pub fn call_quantized_matmul_mv_t(
         GgmlDType::F16 => "kernel_mul_mv_f16_f32",
         GgmlDType::BF16 => "kernel_mul_mv_bf16_f32",
         GgmlDType::F32 => "kernel_mul_mv_f32_f32",
+        GgmlDType::Q1_0 | GgmlDType::Q2_0 | GgmlDType::PQ2_0 | GgmlDType::PTQ1_0 => {
+            return Err(MetalKernelError::UnsupportedDTypeForOp(
+                "Q1_0/Q2_0/PQ2_0/PTQ1_0",
+                "qmatmul",
+            ));
+        }
     };
 
     let pipeline = kernels.load_pipeline(device, Source::Quantized, name)?;
@@ -245,6 +261,12 @@ pub fn call_quantized_matmul_mm_t(
         GgmlDType::F32 => "kernel_mul_mm_f32_f32",
         GgmlDType::Q8_1 => Err(MetalKernelError::UnsupportedDTypeForOp("Q8_1", "qmatmul"))?,
         GgmlDType::Q8K => Err(MetalKernelError::UnsupportedDTypeForOp("Q8K", "qmatmul"))?,
+        GgmlDType::Q1_0 | GgmlDType::Q2_0 | GgmlDType::PQ2_0 | GgmlDType::PTQ1_0 => {
+            return Err(MetalKernelError::UnsupportedDTypeForOp(
+                "Q1_0/Q2_0/PQ2_0/PTQ1_0",
+                "qmatmul",
+            ));
+        }
     };
 
     let pipeline = kernels.load_pipeline(device, Source::Quantized, name)?;
@@ -313,6 +335,12 @@ pub fn call_quantized_get_rows(
         GgmlDType::Q6K => "kernel_get_rows_q6_K",
         GgmlDType::Q8_1 => Err(MetalKernelError::UnsupportedDTypeForOp("Q8_1", "get_rows"))?,
         GgmlDType::Q8K => Err(MetalKernelError::UnsupportedDTypeForOp("Q8K", "get_rows"))?,
+        GgmlDType::Q1_0 | GgmlDType::Q2_0 | GgmlDType::PQ2_0 | GgmlDType::PTQ1_0 => {
+            return Err(MetalKernelError::UnsupportedDTypeForOp(
+                "Q1_0/Q2_0/PQ2_0/PTQ1_0",
+                "get_rows",
+            ));
+        }
     };
 
     let pipeline = kernels.load_pipeline(device, Source::Quantized, name)?;

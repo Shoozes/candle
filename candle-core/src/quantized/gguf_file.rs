@@ -117,15 +117,10 @@ impl TensorInfo {
         tensor_data_offset: u64,
         device: &Device,
     ) -> Result<QTensor> {
-        let tensor_elems = self.shape.elem_count();
-        let block_size = self.ggml_dtype.block_size();
-        if !tensor_elems.is_multiple_of(block_size) {
-            crate::bail!(
-            "the number of elements {tensor_elems} is not divisible by the block size {block_size}"
-        )
-        }
-        let size_in_bytes = tensor_elems / block_size * self.ggml_dtype.type_size();
-        let tensor_start = tensor_data_offset.saturating_add(self.offset);
+        let size_in_bytes = super::packed_size(&self.shape, self.ggml_dtype)?;
+        let tensor_start = tensor_data_offset
+            .checked_add(self.offset)
+            .ok_or_else(|| crate::Error::Msg("gguf: tensor offset overflow".into()))?;
         let file_size = reader.seek(std::io::SeekFrom::End(0))?;
         let remaining = file_size.saturating_sub(tensor_start);
         if size_in_bytes as u64 > remaining {
@@ -133,7 +128,11 @@ impl TensorInfo {
                 "tensor needs {size_in_bytes} bytes at offset {tensor_start}, only {remaining} remaining in file"
             )
         }
-        let mut raw_data = vec![0u8; size_in_bytes];
+        let mut raw_data = Vec::new();
+        raw_data
+            .try_reserve_exact(size_in_bytes)
+            .map_err(crate::Error::msg)?;
+        raw_data.resize(size_in_bytes, 0);
         reader.seek(std::io::SeekFrom::Start(tensor_start))?;
         reader.read_exact(&mut raw_data)?;
         super::ggml_file::qtensor_from_ggml(
@@ -143,6 +142,103 @@ impl TensorInfo {
             device,
         )
     }
+}
+
+// Two current 18-byte blocks store as many weights as one legacy 34-byte block.
+fn legacy_q2_bytes(shape: &crate::Shape, size: usize) -> Option<usize> {
+    shape
+        .dims()
+        .last()
+        .filter(|width| width.is_multiple_of(128))
+        .map(|_| size / 36 * 34)
+}
+
+fn alignment_from_metadata(value: Option<&Value>) -> Result<u64> {
+    let alignment = match value {
+        None => DEFAULT_ALIGNMENT,
+        Some(Value::U8(v)) => *v as u64,
+        Some(Value::U16(v)) => *v as u64,
+        Some(Value::U32(v)) => *v as u64,
+        Some(Value::U64(v)) => *v,
+        Some(Value::I8(v)) if *v > 0 => *v as u64,
+        Some(Value::I16(v)) if *v > 0 => *v as u64,
+        Some(Value::I32(v)) if *v > 0 => *v as u64,
+        Some(Value::I64(v)) if *v > 0 => *v as u64,
+        Some(value) => crate::bail!(
+            "gguf: general.alignment must be a positive integer, got {:?}",
+            value.value_type()
+        ),
+    };
+    if !alignment.is_power_of_two() {
+        crate::bail!("gguf: general.alignment {alignment} must be a positive power of two")
+    }
+    Ok(alignment)
+}
+
+fn align_offset(offset: u64, alignment: u64) -> Result<u64> {
+    let padding = (alignment - offset % alignment) % alignment;
+    offset
+        .checked_add(padding)
+        .ok_or_else(|| crate::Error::Msg("gguf: byte offset alignment overflow".into()))
+}
+
+// Type ID 42 was also used for Prism's pre-v7 group-128 layout. A tensor that
+// fits both layouts after alignment cannot be disambiguated from its directory.
+fn validate_low_bit_spans(
+    infos: &HashMap<String, TensorInfo>,
+    alignment: u64,
+    data_size: u64,
+) -> Result<()> {
+    let mut ordered: Vec<_> = infos.iter().collect();
+    ordered.sort_unstable_by_key(|(_, info)| info.offset);
+    for (idx, (name, info)) in ordered.iter().enumerate() {
+        if !info.ggml_dtype.is_cpu_only() {
+            continue;
+        }
+        if !info.offset.is_multiple_of(alignment) {
+            crate::bail!("gguf: low-bit tensor '{name}' has a misaligned offset")
+        }
+        if let Some(prev) = idx.checked_sub(1).map(|prev| ordered[prev].1) {
+            let prev_bytes = super::packed_size(&prev.shape, prev.ggml_dtype)? as u64;
+            if prev.offset == info.offset || info.offset - prev.offset < prev_bytes {
+                crate::bail!("gguf: low-bit tensor '{name}' overlaps the previous tensor offset")
+            }
+        }
+        let next = ordered.get(idx + 1).map(|(_, info)| info.offset);
+        if next == Some(info.offset) {
+            crate::bail!("gguf: low-bit tensor '{name}' has a duplicate offset")
+        }
+        let end = next.unwrap_or(data_size);
+        let span = end
+            .checked_sub(info.offset)
+            .filter(|_| end <= data_size)
+            .ok_or_else(|| {
+                crate::Error::Msg(format!("gguf: low-bit tensor '{name}' exceeds file bounds"))
+            })?;
+        let size = super::packed_size(&info.shape, info.ggml_dtype)?;
+        let matches = |bytes| -> Result<bool> {
+            Ok(span == align_offset(bytes, alignment)? || (next.is_none() && span == bytes))
+        };
+        let current = matches(size as u64)?;
+        if info.ggml_dtype == GgmlDType::Q2_0 {
+            if let Some(legacy_bytes) = legacy_q2_bytes(&info.shape, size) {
+                if matches(legacy_bytes as u64)? {
+                    if current {
+                        crate::bail!(
+                            "gguf: ambiguous Q2_0 layout for '{name}': span {span} fits group-64 and legacy group-128"
+                        )
+                    }
+                    crate::bail!(
+                        "gguf: legacy Prism Q2_0 group-128 layout for '{name}'; use a current group-64 Q2_0 or PQ2_0 GGUF"
+                    )
+                }
+            }
+        }
+        if !current {
+            crate::bail!("gguf: invalid {:?} span for '{name}': {span} bytes, expected {size} plus GGUF padding", info.ggml_dtype)
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -575,12 +671,15 @@ impl Content {
                 VersionedMagic::GgufV1 => {
                     let mut dimensions = vec![0; n_dimensions as usize];
                     reader.read_u32_into::<LittleEndian>(&mut dimensions)?;
-                    dimensions.into_iter().map(|c| c as usize).collect()
+                    dimensions.into_iter().map(|dim| dim as usize).collect()
                 }
                 VersionedMagic::GgufV2 | VersionedMagic::GgufV3 => {
                     let mut dimensions = vec![0; n_dimensions as usize];
                     reader.read_u64_into::<LittleEndian>(&mut dimensions)?;
-                    dimensions.into_iter().map(|c| c as usize).collect()
+                    dimensions
+                        .into_iter()
+                        .map(|dim| usize::try_from(dim).map_err(crate::Error::msg))
+                        .collect::<Result<Vec<_>>>()?
                 }
             };
 
@@ -606,34 +705,22 @@ impl Content {
         if position > header_limit {
             crate::bail!("gguf: header exceeds max {} bytes", limits.max_header_bytes)
         }
-        let alignment = match metadata.get("general.alignment") {
-            None => DEFAULT_ALIGNMENT,
-            Some(Value::U8(v)) => *v as u64,
-            Some(Value::U16(v)) => *v as u64,
-            Some(Value::U32(v)) => *v as u64,
-            Some(Value::U64(v)) => *v,
-            Some(Value::I8(v)) if *v > 0 => *v as u64,
-            Some(Value::I16(v)) if *v > 0 => *v as u64,
-            Some(Value::I32(v)) if *v > 0 => *v as u64,
-            Some(Value::I64(v)) if *v > 0 => *v as u64,
-            Some(value) => crate::bail!(
-                "gguf: general.alignment must be a positive integer, got {:?}",
-                value.value_type()
-            ),
-        };
-        if alignment == 0 || !alignment.is_power_of_two() {
-            crate::bail!("gguf: general.alignment {alignment} must be a positive power of two")
-        }
-        let tensor_data_offset = position
-            .checked_add(alignment - 1)
-            .ok_or_else(|| crate::Error::Msg("gguf: tensor data alignment overflow".into()))?
-            / alignment
-            * alignment;
+        let alignment = alignment_from_metadata(metadata.get("general.alignment"))?;
+        let tensor_data_offset = align_offset(position, alignment)?;
         if tensor_data_offset > header_cap {
             crate::bail!(
                 "gguf: aligned header exceeds max {} bytes",
                 limits.max_header_bytes
             )
+        }
+        if tensor_infos
+            .values()
+            .any(|info| info.ggml_dtype.is_cpu_only())
+        {
+            let data_size = file_size
+                .checked_sub(tensor_data_offset)
+                .ok_or_else(|| crate::Error::Msg("gguf: low-bit tensor data is missing".into()))?;
+            validate_low_bit_spans(&tensor_infos, alignment, data_size)?;
         }
         Ok(Self {
             magic,
@@ -664,11 +751,43 @@ fn write_string<W: std::io::Write>(w: &mut W, str: &str) -> Result<()> {
     Ok(())
 }
 
+fn write_padding<W: std::io::Write>(w: &mut W, offset: u64, alignment: u64) -> Result<()> {
+    let padding = align_offset(offset, alignment)? - offset;
+    std::io::copy(&mut std::io::Read::take(std::io::repeat(0), padding), w)?;
+    Ok(())
+}
+
 pub fn write<W: std::io::Seek + std::io::Write>(
     w: &mut W,
     metadata: &[(&str, &Value)],
     tensors: &[(&str, &QTensor)],
 ) -> Result<()> {
+    let mut alignments = metadata
+        .iter()
+        .filter_map(|(name, value)| (*name == "general.alignment").then_some(*value));
+    let alignment = alignment_from_metadata(alignments.next())?;
+    if alignments.next().is_some() {
+        crate::bail!("gguf: duplicate metadata key 'general.alignment'")
+    }
+    let mut offset = 0u64;
+    let mut offsets = Vec::with_capacity(tensors.len());
+    for (name, tensor) in tensors {
+        let size = tensor.storage_size_in_bytes();
+        let padded_size = align_offset(size as u64, alignment)?;
+        if tensor.dtype() == GgmlDType::Q2_0 {
+            if let Some(legacy) = legacy_q2_bytes(tensor.shape(), size) {
+                if padded_size == align_offset(legacy as u64, alignment)? {
+                    crate::bail!(
+                        "gguf: cannot write Q2_0 tensor '{name}' with ambiguous group-64/legacy group-128 padding"
+                    )
+                }
+            }
+        }
+        offsets.push(offset);
+        offset = offset
+            .checked_add(padded_size)
+            .ok_or_else(|| crate::Error::Msg("gguf: tensor directory offsets overflow".into()))?;
+    }
     w.write_u32::<LittleEndian>(0x46554747)?;
     w.write_u32::<LittleEndian>(2)?; // version 2.
     w.write_u64::<LittleEndian>(tensors.len() as u64)?;
@@ -678,9 +797,7 @@ pub fn write<W: std::io::Seek + std::io::Write>(
         w.write_u32::<LittleEndian>(value.value_type().to_u32())?;
         value.write(w)?;
     }
-    let mut offset = 0usize;
-    let mut offsets = Vec::with_capacity(tensors.len());
-    for (name, tensor) in tensors.iter() {
+    for (&offset, (name, tensor)) in offsets.iter().zip(tensors) {
         write_string(w, name)?;
         let dims = tensor.shape().dims();
         w.write_u32::<LittleEndian>(dims.len() as u32)?;
@@ -688,28 +805,21 @@ pub fn write<W: std::io::Seek + std::io::Write>(
             w.write_u64::<LittleEndian>(dim as u64)?;
         }
         w.write_u32::<LittleEndian>(tensor.dtype().to_u32())?;
-        w.write_u64::<LittleEndian>(offset as u64)?;
-        offsets.push(offset);
-        let size_in_bytes = tensor.storage_size_in_bytes();
-        let padding = 31 - (31 + size_in_bytes) % 32;
-        offset += size_in_bytes + padding;
+        w.write_u64::<LittleEndian>(offset)?;
     }
-    let pos = w.stream_position()? as usize;
-    let padding = 31 - (31 + pos) % 32;
-    w.write_all(&vec![0u8; padding])?;
-    let tensor_start_pos = w.stream_position()? as usize;
-    for (offset, (_name, tensor)) in offsets.iter().zip(tensors.iter()) {
-        let pos = w.stream_position()? as usize;
-        if tensor_start_pos + offset != pos {
+    let pos = w.stream_position()?;
+    write_padding(w, pos, alignment)?;
+    let tensor_start_pos = w.stream_position()?;
+    for (&offset, (_name, tensor)) in offsets.iter().zip(tensors) {
+        let pos = w.stream_position()?;
+        if pos.checked_sub(tensor_start_pos) != Some(offset) {
             crate::bail!(
                 "internal error, unexpected current position {tensor_start_pos} {offset} {pos}"
             )
         }
         let data = tensor.data()?;
-        let size_in_bytes = data.len();
         w.write_all(&data)?;
-        let padding = 31 - (31 + size_in_bytes) % 32;
-        w.write_all(&vec![0u8; padding])?;
+        write_padding(w, data.len() as u64, alignment)?;
     }
     Ok(())
 }

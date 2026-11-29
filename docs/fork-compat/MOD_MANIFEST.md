@@ -29,14 +29,31 @@ The ViT embeddings API reports a Candle error when positional interpolation is
 requested. The fixed-size path used by ViT classification and TrOCR still uses
 the checkpoint's learned position table.
 
+The generic [Bonsai CPU formats](BONSAI_CPU.md) share the quantized matmul and
+GGUF paths. Accelerator changes in this batch are dtype admission only.
+The same format record owns the original Qwen3 packed embedding and tied-head
+path, its miniature tests and the local CPU example entry point.
+
 ## Owned paths
 
-Current inventory: 27 paths, with 16 fork-origin modifications and 11 additions
+Current inventory: 39 paths, with 24 fork-origin modifications and 15 additions
 relative to the pinned upstream base. Shared paths retain their registered owners.
 
 - `candle-core/src/quantized/cpu_matmul_mode.rs`
 - `candle-core/src/quantized/k_quants.rs`
 - `candle-core/src/quantized/mod.rs`
+- `candle-core/src/quantized/low_bit.rs`
+- `candle-core/src/quantized/ggml_file.rs`
+- `candle-core/src/quantized/gguf_file.rs`
+- `candle-core/src/quantized/cuda.rs`
+- `candle-core/src/quantized/metal.rs`
+- `candle-metal-kernels/src/kernels/quantized.rs`
+- `candle-metal-kernels/src/kernels/quantized_moe.rs`
+- `candle-core/tests/bonsai_cpu_tests.rs`
+- `docs/fork-compat/BONSAI_CPU.md`
+- `candle-transformers/src/models/quantized_qwen3.rs`
+- `candle-transformers/src/models/quantized_qwen3/tests.rs`
+- `candle-examples/examples/quantized-qwen3/main.rs`
 - `candle-core/tests/cpu_quantized_matmul_tests.rs`
 - `candle-core/tests/quantized_tests.rs`
 - `docs/fork-compat/MOD_MANIFEST.md`

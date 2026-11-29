@@ -2460,14 +2460,15 @@ fn validate_matmul<T: GgmlType>(
     lhs_len: usize,
     rhs_len: usize,
     dst_len: usize,
-) -> Result<(usize, usize)> {
-    if T::BLCK_SIZE == 0 || T::BLCK_SIZE != T::VecDotType::BLCK_SIZE {
-        crate::bail!("CPU quantized matmul has invalid or mismatched block sizes")
+) -> Result<(usize, usize, usize)> {
+    if T::BLCK_SIZE == 0 || T::VecDotType::BLCK_SIZE == 0 {
+        crate::bail!("CPU quantized matmul has invalid block sizes")
     }
-    if !k.is_multiple_of(T::BLCK_SIZE) {
+    if !k.is_multiple_of(T::BLCK_SIZE) || !k.is_multiple_of(T::VecDotType::BLCK_SIZE) {
         crate::bail!(
-            "CPU quantized matmul width {k} is not aligned to {}",
-            T::BLCK_SIZE
+            "CPU quantized matmul width {k} is not aligned to weight blocks of {} and activation blocks of {}",
+            T::BLCK_SIZE,
+            T::VecDotType::BLCK_SIZE
         )
     }
     let lhs_count = m
@@ -2476,9 +2477,10 @@ fn validate_matmul<T: GgmlType>(
     let dst_count = m
         .checked_mul(n)
         .ok_or_else(|| crate::Error::Msg("CPU quantized dst size overflow".into()))?;
-    let blocks = k / T::BLCK_SIZE;
+    let rhs_blocks = k / T::BLCK_SIZE;
+    let lhs_blocks = k / T::VecDotType::BLCK_SIZE;
     let rhs_count = n
-        .checked_mul(blocks)
+        .checked_mul(rhs_blocks)
         .ok_or_else(|| crate::Error::Msg("CPU quantized rhs size overflow".into()))?;
     if lhs_len != lhs_count {
         crate::bail!("unexpected lhs length {lhs_len}, expected {lhs_count} ({m},{k},{n})")
@@ -2489,7 +2491,7 @@ fn validate_matmul<T: GgmlType>(
     if dst_len < dst_count {
         crate::bail!("dst too small: {dst_len} < {dst_count}")
     }
-    Ok((blocks, dst_count))
+    Ok((lhs_blocks, rhs_blocks, dst_count))
 }
 
 // https://github.com/ggml-org/llama.cpp/blob/aa3ee0eb0b80efca126cedf9bcb4fb5864b46ce3/ggml/src/ggml-cpu/ggml-cpu.c#L1205
@@ -2501,7 +2503,7 @@ pub fn matmul<T: GgmlType>(
 ) -> Result<()> {
     super::cpu_matmul_mode::validate_native()?;
     let mode = super::cpu_matmul_mode::current();
-    let (k_in_blocks, dst_count) =
+    let (k_in_lhs_blocks, k_in_rhs_blocks, dst_count) =
         validate_matmul::<T>((m, k, n), lhs.len(), rhs_t.len(), dst.len())?;
     if m == 0 || n == 0 {
         return Ok(());
@@ -2522,7 +2524,7 @@ pub fn matmul<T: GgmlType>(
     let elem_size = std::mem::size_of::<T::VecDotType>();
     // Required scratch buffer length in u64
     let lhs_blocks = m
-        .checked_mul(k_in_blocks)
+        .checked_mul(k_in_lhs_blocks)
         .ok_or_else(|| crate::Error::Msg("CPU quantized scratch block count overflow".into()))?;
     let scratch_bytes = lhs_blocks
         .checked_mul(elem_size)
@@ -2552,7 +2554,8 @@ pub fn matmul<T: GgmlType>(
             T::VecDotType::direct_copy(lhs, lhs_b);
         } else {
             for row_idx in 0..m {
-                let lhs_b_mut = &mut lhs_b[row_idx * k_in_blocks..(row_idx + 1) * k_in_blocks];
+                let lhs_b_mut =
+                    &mut lhs_b[row_idx * k_in_lhs_blocks..(row_idx + 1) * k_in_lhs_blocks];
                 let lhs = &lhs[row_idx * k..(row_idx + 1) * k];
                 T::VecDotType::from_float(lhs, lhs_b_mut)
             }
@@ -2563,7 +2566,8 @@ pub fn matmul<T: GgmlType>(
         let pool = crate::utils::barrier_pool();
         let lhs_b: &[T::VecDotType] = lhs_b;
         let dst_ptr = dst.as_mut_ptr() as usize;
-        let lhs_row = |row_idx: usize| &lhs_b[row_idx * k_in_blocks..(row_idx + 1) * k_in_blocks];
+        let lhs_row =
+            |row_idx: usize| &lhs_b[row_idx * k_in_lhs_blocks..(row_idx + 1) * k_in_lhs_blocks];
 
         // Four dot products of one lhs row against the column quad starting at `col`.
         // SAFETY (for the raw dst writes below): every (row, column) of dst is written by exactly
@@ -2571,10 +2575,10 @@ pub fn matmul<T: GgmlType>(
         let dot_quad = |row_idx: usize, col: usize| {
             let (d0, d1, d2, d3) = T::vec_dot_4(
                 k,
-                &rhs_t[col * k_in_blocks..(col + 1) * k_in_blocks],
-                &rhs_t[(col + 1) * k_in_blocks..(col + 2) * k_in_blocks],
-                &rhs_t[(col + 2) * k_in_blocks..(col + 3) * k_in_blocks],
-                &rhs_t[(col + 3) * k_in_blocks..(col + 4) * k_in_blocks],
+                &rhs_t[col * k_in_rhs_blocks..(col + 1) * k_in_rhs_blocks],
+                &rhs_t[(col + 1) * k_in_rhs_blocks..(col + 2) * k_in_rhs_blocks],
+                &rhs_t[(col + 2) * k_in_rhs_blocks..(col + 3) * k_in_rhs_blocks],
+                &rhs_t[(col + 3) * k_in_rhs_blocks..(col + 4) * k_in_rhs_blocks],
                 lhs_row(row_idx),
             );
             unsafe {
@@ -2597,8 +2601,8 @@ pub fn matmul<T: GgmlType>(
                 let col = n_quad;
                 let (d0, d1) = T::vec_dot_2(
                     k,
-                    &rhs_t[col * k_in_blocks..(col + 1) * k_in_blocks],
-                    &rhs_t[(col + 1) * k_in_blocks..(col + 2) * k_in_blocks],
+                    &rhs_t[col * k_in_rhs_blocks..(col + 1) * k_in_rhs_blocks],
+                    &rhs_t[(col + 1) * k_in_rhs_blocks..(col + 2) * k_in_rhs_blocks],
                     lhs_row(row_idx),
                 );
                 dst_row[0] = d0;
@@ -2608,7 +2612,7 @@ pub fn matmul<T: GgmlType>(
                 let col = n - 1;
                 dst_row[n_tail - 1] = T::vec_dot(
                     k,
-                    &rhs_t[col * k_in_blocks..(col + 1) * k_in_blocks],
+                    &rhs_t[col * k_in_rhs_blocks..(col + 1) * k_in_rhs_blocks],
                     lhs_row(row_idx),
                 );
             }
@@ -2782,7 +2786,7 @@ pub fn matmul_f16<T: GgmlType>(
     if super::cpu_matmul_mode::current() != super::CpuQuantizedMatmulMode::Auto {
         crate::bail!("explicit generic CPU quantized matmul requires F32 or BF16 activations; use Auto for F16")
     }
-    let (k_in_lhs_blocks, dst_count) =
+    let (k_in_lhs_blocks, k_in_rhs_blocks, dst_count) =
         validate_matmul::<T>(mkn, lhs.len(), rhs_t.len(), dst.len())?;
     if m == 0 || n == 0 {
         return Ok(());
@@ -2792,7 +2796,6 @@ pub fn matmul_f16<T: GgmlType>(
         return Ok(());
     }
 
-    let k_in_rhs_blocks = k_in_lhs_blocks;
     let lhs_blocks = m
         .checked_mul(k_in_lhs_blocks)
         .ok_or_else(|| crate::Error::Msg("CPU quantized scratch block count overflow".into()))?;

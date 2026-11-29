@@ -1,6 +1,7 @@
 //! Bounded, token-sequential CPU execution for admitted Qwen3.5 GGUF text models.
 
 use super::admission::{Artifact, Config};
+use super::hadamard::{self, Transform};
 use super::vision::ImageEmbeddings;
 use candle::quantized::{
     gguf_file::TensorInfo, with_cpu_quantized_matmul_mode, CpuQuantizedMatmulMode, GgmlDType,
@@ -12,6 +13,10 @@ use std::sync::Arc;
 #[cfg(test)]
 #[path = "cpu/recovery_tests.rs"]
 mod recovery_tests;
+
+#[cfg(test)]
+#[path = "cpu/hadamard_tests.rs"]
+mod hadamard_tests;
 
 #[cfg(all(test, feature = "cuda"))]
 #[path = "cpu/projection_tests.rs"]
@@ -28,12 +33,32 @@ pub enum HybridProjectionMode {
     Grouped,
 }
 
+struct Projection {
+    weight: QMatMul,
+    transform: Option<Transform>,
+}
+
+impl Projection {
+    fn new(tensor: Arc<QTensor>, transform: Option<Transform>) -> Result<Self> {
+        let weight = if transform.is_some()
+            && matches!(
+                tensor.dtype(),
+                GgmlDType::Q1_0 | GgmlDType::Q2_0 | GgmlDType::PQ2_0 | GgmlDType::PTQ1_0
+            ) {
+            QMatMul::QTensor(tensor)
+        } else {
+            QMatMul::from_arc(tensor)?
+        };
+        Ok(Self { weight, transform })
+    }
+}
+
 struct Recurrent {
-    qkv: QMatMul,
-    z: QMatMul,
+    qkv: Projection,
+    z: Projection,
     alpha: CoefficientProjection,
     beta: CoefficientProjection,
-    out: QMatMul,
+    out: Projection,
     conv: Vec<f32>,
     a: Vec<f32>,
     dt: Vec<f32>,
@@ -41,15 +66,15 @@ struct Recurrent {
 }
 
 enum CoefficientProjection {
-    Packed(QMatMul),
+    Packed(Projection),
     F32(Vec<f32>),
 }
 
 struct Attention {
-    q: QMatMul,
-    k: QMatMul,
-    v: QMatMul,
-    out: QMatMul,
+    q: Projection,
+    k: Projection,
+    v: Projection,
+    out: Projection,
     q_norm: Vec<f32>,
     k_norm: Vec<f32>,
 }
@@ -62,9 +87,9 @@ enum Mixer {
 struct Layer {
     attn_norm: Vec<f32>,
     post_norm: Vec<f32>,
-    gate: QMatMul,
-    up: QMatMul,
-    down: QMatMul,
+    gate: Projection,
+    up: Projection,
+    down: Projection,
     mixer: Mixer,
 }
 
@@ -86,8 +111,10 @@ pub struct CpuModel {
     position: usize,
     rotary_position: usize,
     embedding: Arc<QTensor>,
+    embedding_inverse: Option<Transform>,
+    folded_text: bool,
     output_norm: Vec<f32>,
-    output: QMatMul,
+    output: Projection,
     layers: Vec<Layer>,
     cache: Vec<Cache>,
 }
@@ -200,8 +227,13 @@ fn qtensor(artifact: &mut Artifact, name: &str, device: &Device) -> Result<QTens
     .read(artifact.file(), 0, device)
 }
 
-fn matrix(artifact: &mut Artifact, name: &str, device: &Device) -> Result<QMatMul> {
-    QMatMul::from_qtensor(qtensor(artifact, name, device)?)
+fn matrix(artifact: &mut Artifact, name: &str, device: &Device) -> Result<Projection> {
+    let transform = artifact
+        .hadamard
+        .as_ref()
+        .and_then(|plan| plan.forward(name))
+        .cloned();
+    Projection::new(Arc::new(qtensor(artifact, name, device)?), transform)
 }
 
 fn dense(artifact: &mut Artifact, name: &str) -> Result<Vec<f32>> {
@@ -304,7 +336,20 @@ mod bench_profile {
     }
 }
 
-fn project_tensor(weight: &QMatMul, input: &Tensor) -> Result<Tensor> {
+fn project_tensor(projection: &Projection, input: &Tensor) -> Result<Tensor> {
+    let weight = &projection.weight;
+    let transformed;
+    let input = if let Some(transform) = &projection.transform {
+        let (rows, width) = input.dims2()?;
+        if rows != 1 || !input.device().is_cpu() {
+            bail!("qwen35: folded projections require one host activation row")
+        }
+        let values = input.flatten_all()?.to_vec1::<f32>()?;
+        transformed = Tensor::from_vec(transform.forward(&values)?, (rows, width), &Device::Cpu)?;
+        &transformed
+    } else {
+        input
+    };
     if let QMatMul::QTensor(tensor) = weight {
         #[cfg(feature = "cuda")]
         if input.device().is_cuda() {
@@ -324,13 +369,10 @@ fn project_tensor(weight: &QMatMul, input: &Tensor) -> Result<Tensor> {
     weight.forward_ggml_q8_0(input)
 }
 
-fn projection(weight: &QMatMul, input: &[f32]) -> Result<Vec<f32>> {
+fn projection(weight: &Projection, input: &[f32]) -> Result<Vec<f32>> {
     #[cfg(test)]
     let started = std::time::Instant::now();
-    let device = match weight {
-        QMatMul::QTensor(tensor) => tensor.device(),
-        QMatMul::Tensor(tensor) | QMatMul::TensorF16(tensor) => tensor.device().clone(),
-    };
+    let device = projection_device(weight);
     let x = Tensor::from_slice(input, (1, input.len()), &Device::Cpu)?.to_device(&device)?;
     #[cfg(test)]
     let h2d_done = std::time::Instant::now();
@@ -359,13 +401,13 @@ fn projection(weight: &QMatMul, input: &[f32]) -> Result<Vec<f32>> {
             output.len(),
             done - kernel_done,
         );
-        bench_profile::record(weight, input.len(), output.len(), done - started);
+        bench_profile::record(&weight.weight, input.len(), output.len(), done - started);
     }
     Ok(output)
 }
 
 fn projections<const N: usize>(
-    weights: [&QMatMul; N],
+    weights: [&Projection; N],
     input: &[f32],
     mode: HybridProjectionMode,
 ) -> Result<[Vec<f32>; N]> {
@@ -427,7 +469,7 @@ fn grouped_projection_rows(tensors: &[Tensor]) -> Result<Vec<Vec<f32>>> {
 }
 
 fn observed_projections<const N: usize>(
-    weights: [&QMatMul; N],
+    weights: [&Projection; N],
     input: &[f32],
     mode: HybridProjectionMode,
     observe: &mut dyn FnMut(usize, &[f32]),
@@ -482,8 +524,8 @@ fn observed_projections<const N: usize>(
         .map_err(|_| candle::Error::Msg("qwen35: projection group count differs".into()))
 }
 
-fn projection_device(weight: &QMatMul) -> Device {
-    match weight {
+fn projection_device(weight: &Projection) -> Device {
+    match &weight.weight {
         QMatMul::QTensor(tensor) => tensor.device(),
         QMatMul::Tensor(tensor) | QMatMul::TensorF16(tensor) => tensor.device().clone(),
     }
@@ -685,6 +727,10 @@ impl CpuModel {
         max_state_bytes: usize,
         projection_device: &Device,
     ) -> Result<Self> {
+        let folded_text = artifact.hadamard.is_some();
+        if folded_text && !projection_device.is_cpu() {
+            bail!("qwen35: Prism Hadamard text requires CPU projections")
+        }
         let config = artifact.config.clone();
         if max_positions == 0 || max_positions > config.context_length {
             bail!("qwen35: invalid caller position ceiling")
@@ -724,12 +770,21 @@ impl CpuModel {
         if state_bytes > max_state_bytes {
             bail!("qwen35: state budget {state_bytes} exceeds caller limit {max_state_bytes}")
         }
-        let embedding = Arc::new(qtensor(artifact, "token_embd.weight", projection_device)?);
+        let embedding = Arc::new(qtensor(artifact, hadamard::EMBEDDING, projection_device)?);
+        let embedding_inverse = artifact
+            .hadamard
+            .as_ref()
+            .and_then(|plan| plan.embedding.clone());
         let output_norm = dense(artifact, "output_norm.weight")?;
-        let output = if artifact.tensors.contains_key("output.weight") {
-            matrix(artifact, "output.weight", projection_device)?
+        let output = if artifact.tensors.contains_key(hadamard::OUTPUT) {
+            matrix(artifact, hadamard::OUTPUT, projection_device)?
         } else {
-            QMatMul::from_arc(embedding.clone())?
+            let tied_transform = artifact
+                .hadamard
+                .as_ref()
+                .filter(|plan| plan.tied_output)
+                .and_then(|plan| plan.embedding.clone());
+            Projection::new(embedding.clone(), tied_transform)?
         };
         let mut layers = Vec::with_capacity(config.block_count);
         let mut cache = Vec::with_capacity(config.block_count);
@@ -840,6 +895,8 @@ impl CpuModel {
             position: 0,
             rotary_position: 0,
             embedding,
+            embedding_inverse,
+            folded_text,
             output_norm,
             output,
             layers,
@@ -891,6 +948,9 @@ impl CpuModel {
         suffix: &[u32],
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<Vec<f32>> {
+        if self.folded_text {
+            bail!("qwen35: Prism Hadamard admission is text only")
+        }
         let (rows, width) = image.values.dims2()?;
         let physical_length = prefix
             .len()
@@ -1030,11 +1090,14 @@ impl CpuModel {
         emit_logits: bool,
     ) -> Result<Vec<f32>> {
         let ids = Tensor::from_slice(&[token], 1, &Device::Cpu)?;
-        let x = self
+        let mut x = self
             .embedding
             .embedding(&ids)?
             .flatten_all()?
             .to_vec1::<f32>()?;
+        if let Some(transform) = &self.embedding_inverse {
+            transform.inverse_lookup(&mut x)?;
+        }
         let result = self.decode_embedding(
             x,
             RotaryPosition::Text(self.rotary_position),
@@ -1190,7 +1253,7 @@ impl Layer {
 
 impl Recurrent {
     fn input_projections<const N: usize>(
-        weights: [&QMatMul; N],
+        weights: [&Projection; N],
         input: &[f32],
         mode: HybridProjectionMode,
         observe: Option<&mut ComponentObserver<'_>>,
@@ -1891,7 +1954,7 @@ mod tests {
         let activation =
             activation.ok_or_else(|| candle::Error::Msg("layer zero activation missing".into()))?;
         let cpu_output = projection(&model.layers[0].gate, &activation)?;
-        let cpu_weight = match &model.layers[0].gate {
+        let cpu_weight = match &model.layers[0].gate.weight {
             QMatMul::QTensor(weight) => weight,
             _ => bail!("qwen35: admitted layer zero gate is not quantized"),
         };
@@ -2475,7 +2538,7 @@ mod tests {
             (Mixer::Recurrent(cpu), Mixer::Recurrent(gpu)) => (&cpu.qkv, &gpu.qkv),
             _ => bail!("qwen35: layer zero recurrent mixer missing"),
         };
-        let dtype = match cpu_qkv {
+        let dtype = match &cpu_qkv.weight {
             QMatMul::QTensor(tensor) => format!("{:?}", tensor.dtype()),
             QMatMul::Tensor(_) => "F32 tensor".into(),
             QMatMul::TensorF16(_) => "F16 tensor".into(),

@@ -141,6 +141,19 @@ pub fn qtensor_from_ggml(
     dims: Vec<usize>,
     device: &Device,
 ) -> Result<super::QTensor> {
+    if ggml_dtype.is_cpu_only() {
+        let shape = crate::Shape::from(dims);
+        let expected = super::packed_size(&shape, ggml_dtype)?;
+        if raw_data.len() != expected {
+            crate::bail!(
+                "{ggml_dtype:?} packed data needs {expected} bytes, got {}",
+                raw_data.len()
+            )
+        }
+        let storage =
+            QStorage::from_data(std::borrow::Cow::Borrowed(raw_data), device, ggml_dtype)?;
+        return super::QTensor::new(storage, shape);
+    }
     let tensor_elems = dims.iter().product::<usize>();
     let block_size = ggml_dtype.block_size();
     if tensor_elems % block_size != 0 {
@@ -197,6 +210,9 @@ fn read_one_tensor<R: std::io::Seek + std::io::Read>(
     let name_len = reader.read_u32::<LittleEndian>()?;
     let ggml_dtype = reader.read_u32::<LittleEndian>()?;
     let ggml_dtype = GgmlDType::from_u32(ggml_dtype)?;
+    if ggml_dtype.is_cpu_only() {
+        crate::bail!("{ggml_dtype:?} requires a GGUF tensor directory")
+    }
     let mut dims = vec![0u32; n_dims as usize];
     reader.read_u32_into::<LittleEndian>(&mut dims)?;
     // The dimensions are stored in reverse order, see for example:

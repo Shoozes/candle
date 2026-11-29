@@ -72,6 +72,18 @@
         "candle-nn/tests/layer_norm.rs"
       ]
     },
+    "feature__bonsai_cpu_formats": {
+      "description": "Packed Bonsai Q1_0, group-64 Q2_0, PQ2_0 and PTQ1_0 codecs, legacy GGUF refusal and Windows CPU fixtures against the pinned scalar reference. Follow the format contract to model and device gates.",
+      "status": "active",
+      "paths": [
+        "docs/fork-compat/BONSAI_CPU.md",
+        "candle-core/src/quantized/low_bit.rs",
+        "candle-core/src/quantized/gguf_file.rs",
+        "candle-core/src/quantized/k_quants.rs",
+        "candle-core/src/quantized/mod.rs",
+        "candle-core/tests/bonsai_cpu_tests.rs"
+      ]
+    },
     "feature__qwen35_gguf": {
       "description": "Bounded Qwen3.5-family GGUF text loading, cache recovery, CUDA projection modes, and separate exact-artifact Qwen3.5 Q8 and Qwen3.8 Q4_K_M parity evidence. For the historical 4B consumer handoff, see docs/qwen35/INTEGRATION.md.",
       "status": "active",
@@ -85,7 +97,6 @@
         "candle-transformers/src/models/qwen35/admission.rs",
         "candle-transformers/src/models/qwen35/cpu.rs",
         "scripts/qwen35/run-bounded-parity.ps1",
-        "scripts/qwen35/run-bounded-performance.ps1",
         "scripts/qwen35/probe-llama-batch.ps1",
         "scripts/qwen35/llama-layer-probe.cpp",
         "scripts/qwen35/run-bounded-layer-probe.ps1",
@@ -94,6 +105,16 @@
         "candle-transformers/src/models/qwen35/cpu/recovery_tests.rs",
         "candle-transformers/src/models/qwen35/cpu/projection_tests.rs",
         "candle-transformers/src/models/qwen35/qwen38_parity.rs"
+      ]
+    },
+    "feature__bonsai_qwen3_text": {
+      "description": "Original Qwen3 Bonsai CPU embedding row lookup, tied and explicit output heads, and miniature prefill, cached decode and reset parity. The hybrid model transform contract has its own gate.",
+      "status": "active",
+      "paths": [
+        "docs/fork-compat/BONSAI_CPU.md",
+        "candle-transformers/src/models/quantized_qwen3.rs",
+        "candle-transformers/src/models/quantized_qwen3/tests.rs",
+        "candle-examples/examples/quantized-qwen3/main.rs"
       ]
     },
     "feature__qwen38_vision": {
@@ -115,6 +136,18 @@
         "candle-transformers/src/models/qwen35/cpu/recovery_tests.rs",
         "candle-transformers/src/models/qwen3_vl/vision.rs",
         "candle-transformers/src/models/qwen3_vl/conv3d_temporal_2.rs"
+      ]
+    },
+    "feature__bonsai_hybrid_text": {
+      "description": "Bonsai 2/2.5 Hadamard metadata admission, CPU forward and inverse transforms, shared latent heads, grouped recurrent output, and directory and miniature text proofs.",
+      "status": "active",
+      "paths": [
+        "docs/fork-compat/BONSAI_CPU.md",
+        "candle-transformers/src/models/qwen35/hadamard.rs",
+        "candle-transformers/src/models/qwen35/hadamard_directory_tests.rs",
+        "candle-transformers/src/models/qwen35/admission.rs",
+        "candle-transformers/src/models/qwen35/cpu.rs",
+        "candle-transformers/src/models/qwen35/cpu/hadamard_tests.rs"
       ]
     },
     "feature__qwen35_q8_core": {
@@ -732,7 +765,6 @@
         "rust-toolchain.toml",
         "docs/releases/CANDLE_OVERLAYS_MVP_0.2.0.md",
         "docs/lfm2-vl/START_HERE.md",
-        "docs/lfm2-vl/STATUS.md",
         "docs/lfm2-vl/MOD_MANIFEST.md",
         "docs/lfm2-vl/SOURCES.md",
         "docs/lfm2-vl/LICENSE_NOTES.md",

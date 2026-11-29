@@ -1,5 +1,6 @@
 //! Bounded GGUF admission for the dense Qwen3.5-family text trunk.
 
+use super::hadamard::Plan;
 use candle::quantized::{gguf_file, GgmlDType};
 use candle::{bail, Result};
 use gguf_file::{Content, ContentReadLimits, Value};
@@ -59,6 +60,7 @@ impl Config {
 enum TensorKind {
     Dense,
     Matrix,
+    Foldable,
 }
 
 #[derive(Debug)]
@@ -75,6 +77,7 @@ pub struct Artifact {
     pub config: Config,
     pub sha256: String,
     pub tensors: BTreeMap<String, AdmittedTensor>,
+    pub(super) hadamard: Option<Plan>,
     file: File,
 }
 
@@ -116,11 +119,16 @@ impl Artifact {
                 max_header_bytes: limits.max_header_bytes,
             },
         )?;
-        let (config, tensors) = validate(&content, metadata.len(), &limits)?;
+        let Validated {
+            config,
+            tensors,
+            hadamard,
+        } = validate(&content, metadata.len(), &limits)?;
         Ok(Self {
             config,
             sha256,
             tensors,
+            hadamard,
             file,
         })
     }
@@ -317,31 +325,31 @@ fn expected_tensors(config: &Config) -> Result<Expected> {
             &mut expected,
             format!("{prefix}.ffn_gate.weight"),
             vec![ffn, hidden],
-            TensorKind::Matrix,
+            TensorKind::Foldable,
         );
         expect(
             &mut expected,
             format!("{prefix}.ffn_up.weight"),
             vec![ffn, hidden],
-            TensorKind::Matrix,
+            TensorKind::Foldable,
         );
         expect(
             &mut expected,
             format!("{prefix}.ffn_down.weight"),
             vec![hidden, ffn],
-            TensorKind::Matrix,
+            TensorKind::Foldable,
         );
         if config.is_recurrent(layer) {
             for (suffix, shape, kind) in [
                 (
                     "attn_qkv.weight",
                     vec![qkv_width, hidden],
-                    TensorKind::Matrix,
+                    TensorKind::Foldable,
                 ),
                 (
                     "attn_gate.weight",
                     vec![config.inner_size, hidden],
-                    TensorKind::Matrix,
+                    TensorKind::Foldable,
                 ),
                 (
                     "ssm_alpha.weight",
@@ -368,7 +376,7 @@ fn expected_tensors(config: &Config) -> Result<Expected> {
                 (
                     "ssm_out.weight",
                     vec![hidden, config.inner_size],
-                    TensorKind::Matrix,
+                    TensorKind::Foldable,
                 ),
             ] {
                 expect(&mut expected, format!("{prefix}.{suffix}"), shape, kind);
@@ -378,14 +386,22 @@ fn expected_tensors(config: &Config) -> Result<Expected> {
                 (
                     "attn_q.weight",
                     vec![query_width, hidden],
-                    TensorKind::Matrix,
+                    TensorKind::Foldable,
                 ),
-                ("attn_k.weight", vec![kv_width, hidden], TensorKind::Matrix),
-                ("attn_v.weight", vec![kv_width, hidden], TensorKind::Matrix),
+                (
+                    "attn_k.weight",
+                    vec![kv_width, hidden],
+                    TensorKind::Foldable,
+                ),
+                (
+                    "attn_v.weight",
+                    vec![kv_width, hidden],
+                    TensorKind::Foldable,
+                ),
                 (
                     "attn_output.weight",
                     vec![hidden, attention_width],
-                    TensorKind::Matrix,
+                    TensorKind::Foldable,
                 ),
                 (
                     "attn_q_norm.weight",
@@ -405,11 +421,14 @@ fn expected_tensors(config: &Config) -> Result<Expected> {
     Ok(expected)
 }
 
-fn validate(
-    content: &Content,
-    file_size: u64,
-    limits: &AdmissionLimits,
-) -> Result<(Config, BTreeMap<String, AdmittedTensor>)> {
+#[derive(Debug)]
+struct Validated {
+    config: Config,
+    tensors: BTreeMap<String, AdmittedTensor>,
+    hadamard: Option<Plan>,
+}
+
+fn validate(content: &Content, file_size: u64, limits: &AdmissionLimits) -> Result<Validated> {
     let config = config(content, limits)?;
     let mut expected = expected_tensors(&config)?;
     if content.tensor_infos.contains_key("output.weight") {
@@ -417,9 +436,14 @@ fn validate(
             &mut expected,
             "output.weight".into(),
             vec![config.vocab_size, config.hidden_size],
-            TensorKind::Matrix,
+            TensorKind::Foldable,
         );
     }
+    let hadamard = Plan::read(content, &config, |name| {
+        expected
+            .get(name)
+            .is_some_and(|(_, kind)| *kind == TensorKind::Foldable)
+    })?;
     let mut tensors = BTreeMap::new();
     let mut ranges = Vec::new();
     let mut total_bytes = 0u64;
@@ -436,9 +460,13 @@ fn validate(
         match (kind, info.ggml_dtype) {
             (TensorKind::Dense, GgmlDType::F32)
             | (
-                TensorKind::Matrix,
+                TensorKind::Matrix | TensorKind::Foldable,
                 GgmlDType::F32 | GgmlDType::Q8_0 | GgmlDType::Q4K | GgmlDType::Q6K,
             ) => (),
+            (
+                TensorKind::Matrix | TensorKind::Foldable,
+                GgmlDType::Q1_0 | GgmlDType::Q2_0 | GgmlDType::PQ2_0 | GgmlDType::PTQ1_0,
+            ) if hadamard.as_ref().is_some_and(|plan| plan.covers(name)) => (),
             _ => bail!(
                 "qwen35: tensor {name} has unsupported dtype {:?}",
                 info.ggml_dtype
@@ -453,7 +481,7 @@ fn validate(
             })
             .ok_or_else(|| candle::Error::Msg(format!("qwen35: tensor {name} size overflow")))?;
         let block_size = info.ggml_dtype.block_size();
-        if kind == TensorKind::Matrix
+        if kind != TensorKind::Dense
             && shape
                 .last()
                 .is_none_or(|width| !width.is_multiple_of(block_size))
@@ -513,7 +541,11 @@ fn validate(
             )
         }
     }
-    Ok((config, tensors))
+    Ok(Validated {
+        config,
+        tensors,
+        hadamard,
+    })
 }
 
 #[cfg(test)]
@@ -646,7 +678,9 @@ mod tests {
             max_tensor_bytes: 700_000_000,
             max_total_tensor_bytes: 4_500_000_000,
         };
-        let (config, tensors) = validate(&content, 4_482_403_200, &limits)?;
+        let Validated {
+            config, tensors, ..
+        } = validate(&content, 4_482_403_200, &limits)?;
         assert_eq!(config.block_count, 32);
         assert_eq!(tensors.len(), 426);
         assert_eq!(
@@ -735,7 +769,7 @@ mod tests {
     #[test]
     fn admits_checked_synthetic_inventory() -> Result<()> {
         let content = synthetic_content();
-        let (_, tensors) = validate(&content, 1_000_000, &limits())?;
+        let Validated { tensors, .. } = validate(&content, 1_000_000, &limits())?;
         assert_eq!(tensors.len(), content.tensor_infos.len());
         Ok(())
     }
@@ -753,7 +787,7 @@ mod tests {
                 .expect("fixture tensor")
                 .ggml_dtype = dtype;
         }
-        let (_, tensors) = validate(&content, 1_000_000, &limits())?;
+        let Validated { tensors, .. } = validate(&content, 1_000_000, &limits())?;
         assert_eq!(tensors["blk.0.ffn_gate.weight"].dtype, GgmlDType::Q4K);
         assert_eq!(tensors["token_embd.weight"].dtype, GgmlDType::Q6K);
 
@@ -858,3 +892,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "hadamard_directory_tests.rs"]
+mod hadamard_directory_tests;

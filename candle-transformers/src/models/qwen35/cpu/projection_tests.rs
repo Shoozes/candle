@@ -6,7 +6,7 @@ const INPUT: usize = 2048;
 const WARMUP: usize = 10;
 const SAMPLES: usize = 100;
 
-fn operands(widths: &[usize], device: &Device) -> Result<(Vec<QMatMul>, Vec<f32>)> {
+fn operands(widths: &[usize], device: &Device) -> Result<(Vec<Projection>, Vec<f32>)> {
     let weights = widths
         .iter()
         .enumerate()
@@ -18,7 +18,7 @@ fn operands(widths: &[usize], device: &Device) -> Result<(Vec<QMatMul>, Vec<f32>
     Ok((weights, input))
 }
 
-fn measured_sequential(weights: &[QMatMul], input: &[f32], device: &Device) -> Result<[f64; 3]> {
+fn measured_sequential(weights: &[Projection], input: &[f32], device: &Device) -> Result<[f64; 3]> {
     let mut stages = [0.0; 3];
     for weight in weights {
         let start = Instant::now();
@@ -26,7 +26,7 @@ fn measured_sequential(weights: &[QMatMul], input: &[f32], device: &Device) -> R
         device.synchronize()?;
         stages[0] += start.elapsed().as_secs_f64() * 1000.0;
         let start = Instant::now();
-        let y = weight.forward_ggml_q8_0(&x)?;
+        let y = weight.weight.forward_ggml_q8_0(&x)?;
         device.synchronize()?;
         stages[1] += start.elapsed().as_secs_f64() * 1000.0;
         let start = Instant::now();
@@ -109,7 +109,10 @@ fn grouped_components_and_observer_order_are_bit_exact() -> Result<()> {
         );
     }
     // Admitted F32 matrices retain the same arithmetic in a mixed group.
-    let dense = QMatMul::Tensor(Tensor::ones((16, 2048), candle::DType::F32, &device)?);
+    let dense = Projection {
+        weight: QMatMul::Tensor(Tensor::ones((16, 2048), candle::DType::F32, &device)?),
+        transform: None,
+    };
     let (weights, input) = operands(&[16], &device)?;
     let a = projections(
         [&weights[0], &dense],
@@ -127,7 +130,7 @@ fn grouped_components_and_observer_order_are_bit_exact() -> Result<()> {
 }
 
 fn timed(
-    weights: &[QMatMul],
+    weights: &[Projection],
     input: &[f32],
     device: &Device,
     mode: HybridProjectionMode,

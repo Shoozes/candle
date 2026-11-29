@@ -79,7 +79,13 @@ fn format_kernels(dtype: GgmlDType) -> Result<FormatKernels, MetalKernelError> {
         GgmlDType::Q6K => entry!("q6_K", 2, 32, 2),
         GgmlDType::F16 => entry!("f16", 32, 1, 1),
         GgmlDType::F32 => entry!("f32", 32, 1, 1),
-        GgmlDType::BF16 | GgmlDType::Q8_1 | GgmlDType::Q8K => {
+        GgmlDType::BF16
+        | GgmlDType::Q8_1
+        | GgmlDType::Q8K
+        | GgmlDType::Q1_0
+        | GgmlDType::Q2_0
+        | GgmlDType::PQ2_0
+        | GgmlDType::PTQ1_0 => {
             return Err(MetalKernelError::InvalidInput(format!(
                 "indexed MoE does not support {dtype:?} weights"
             )))

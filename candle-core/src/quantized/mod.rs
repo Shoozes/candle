@@ -12,6 +12,7 @@ pub mod ggml_file;
 pub mod gguf_file;
 pub mod imatrix_file;
 pub mod k_quants;
+mod low_bit;
 #[cfg(feature = "metal")]
 pub mod metal;
 pub mod repack;
@@ -43,6 +44,7 @@ pub mod neon;
 pub mod simd128;
 pub mod utils;
 use half::{bf16, f16};
+use low_bit::{BlockPQ2_0, BlockPTQ1_0, BlockQ1_0, BlockQ2_0, QK1_0, QK2_0, QK_PQ2_0, QK_PTQ1_0};
 
 pub use k_quants::GgmlType;
 
@@ -97,6 +99,9 @@ pub enum QStorage {
 impl QStorage {
     pub fn from_data(data: Cow<'_, [u8]>, device: &Device, dtype: GgmlDType) -> Result<Self> {
         let data: &[u8] = &data;
+        if dtype.is_cpu_only() && !data.len().is_multiple_of(dtype.type_size()) {
+            crate::bail!("invalid {dtype:?} storage length {}", data.len())
+        }
         match device {
             Device::Cpu => Ok(Self::Cpu(dtype.from_data(Cow::Borrowed(data)))),
             Device::Metal(d) => match dtype {
@@ -115,6 +120,9 @@ impl QStorage {
                 GgmlDType::Q6K => metal::load_quantized(d, as_t_slice::<BlockQ6K>(data)),
                 GgmlDType::Q8K => metal::load_quantized(d, as_t_slice::<BlockQ8K>(data)),
                 GgmlDType::BF16 => metal::load_quantized(d, as_t_slice::<bf16>(data)),
+                GgmlDType::Q1_0 | GgmlDType::Q2_0 | GgmlDType::PQ2_0 | GgmlDType::PTQ1_0 => {
+                    crate::bail!("{dtype:?} requires CPU storage")
+                }
             },
             Device::Cuda(d) => match dtype {
                 GgmlDType::F32 => cuda::load_quantized(d, as_t_slice::<f32>(data)),
@@ -132,6 +140,9 @@ impl QStorage {
                 GgmlDType::Q6K => cuda::load_quantized(d, as_t_slice::<BlockQ6K>(data)),
                 GgmlDType::Q8K => cuda::load_quantized(d, as_t_slice::<BlockQ8K>(data)),
                 GgmlDType::BF16 => cuda::load_quantized(d, as_t_slice::<bf16>(data)),
+                GgmlDType::Q1_0 | GgmlDType::Q2_0 | GgmlDType::PQ2_0 | GgmlDType::PTQ1_0 => {
+                    crate::bail!("{dtype:?} requires CPU storage")
+                }
             },
         }
     }
@@ -298,9 +309,24 @@ pub enum GgmlDType {
     Q5K,
     Q6K,
     Q8K,
+    Q1_0,
+    Q2_0,
+    PQ2_0,
+    PTQ1_0,
 }
 
 impl GgmlDType {
+    pub(crate) fn is_cpu_only(self) -> bool {
+        matches!(self, Self::Q1_0 | Self::Q2_0 | Self::PQ2_0 | Self::PTQ1_0)
+    }
+
+    fn require_imatrix(self) -> Result<()> {
+        if self.is_cpu_only() {
+            crate::bail!("importance matrix quantization is unavailable for {self:?}")
+        }
+        Ok(())
+    }
+
     pub(crate) fn from_u32(u: u32) -> Result<Self> {
         let dtype = match u {
             0 => Self::F32,
@@ -319,6 +345,10 @@ impl GgmlDType {
             15 => Self::Q8K,
             // https://github.com/ggerganov/ggml/blob/29d87fc6676e7ed0cdfdec0804b06001d9c2bb44/include/ggml.h#L389
             30 => Self::BF16,
+            41 => Self::Q1_0,
+            42 => Self::Q2_0,
+            142 => Self::PQ2_0,
+            143 => Self::PTQ1_0,
             _ => crate::bail!("unknown dtype for tensor {u}"),
         };
         Ok(dtype)
@@ -342,6 +372,10 @@ impl GgmlDType {
             Self::Q8K => 15,
             // https://github.com/ggerganov/ggml/blob/29d87fc6676e7ed0cdfdec0804b06001d9c2bb44/include/ggml.h#L389
             Self::BF16 => 30,
+            Self::Q1_0 => 41,
+            Self::Q2_0 => 42,
+            Self::PQ2_0 => 142,
+            Self::PTQ1_0 => 143,
         }
     }
 
@@ -363,6 +397,10 @@ impl GgmlDType {
             Self::Q6K => Box::new(vec![BlockQ6K::zeros(); elem_count / BlockQ6K::BLCK_SIZE]),
             Self::Q8K => Box::new(vec![BlockQ8K::zeros(); elem_count / BlockQ8K::BLCK_SIZE]),
             Self::BF16 => Box::new(vec![bf16::zeros(); elem_count]),
+            Self::Q1_0 => Box::new(vec![BlockQ1_0::zeros(); elem_count / QK1_0]),
+            Self::Q2_0 => Box::new(vec![BlockQ2_0::zeros(); elem_count / QK2_0]),
+            Self::PQ2_0 => Box::new(vec![BlockPQ2_0::zeros(); elem_count / QK_PQ2_0]),
+            Self::PTQ1_0 => Box::new(vec![BlockPTQ1_0::zeros(); elem_count / QK_PTQ1_0]),
         }
     }
 
@@ -384,6 +422,10 @@ impl GgmlDType {
             Self::Q6K => Box::new(as_t_slice::<BlockQ6K>(data).to_vec()),
             Self::Q8K => Box::new(as_t_slice::<BlockQ8K>(data).to_vec()),
             Self::BF16 => Box::new(as_t_slice::<bf16>(data).to_vec()),
+            Self::Q1_0 => Box::new(as_t_slice::<BlockQ1_0>(data).to_vec()),
+            Self::Q2_0 => Box::new(as_t_slice::<BlockQ2_0>(data).to_vec()),
+            Self::PQ2_0 => Box::new(as_t_slice::<BlockPQ2_0>(data).to_vec()),
+            Self::PTQ1_0 => Box::new(as_t_slice::<BlockPTQ1_0>(data).to_vec()),
         }
     }
 
@@ -406,6 +448,10 @@ impl GgmlDType {
             Self::Q5K => std::mem::size_of::<BlockQ5K>(),
             Self::Q6K => std::mem::size_of::<BlockQ6K>(),
             Self::Q8K => std::mem::size_of::<BlockQ8K>(),
+            Self::Q1_0 => std::mem::size_of::<BlockQ1_0>(),
+            Self::Q2_0 => std::mem::size_of::<BlockQ2_0>(),
+            Self::PQ2_0 => std::mem::size_of::<BlockPQ2_0>(),
+            Self::PTQ1_0 => std::mem::size_of::<BlockPTQ1_0>(),
         }
     }
 
@@ -421,6 +467,10 @@ impl GgmlDType {
             Self::Q8_0 => k_quants::QK8_0,
             Self::Q8_1 => k_quants::QK8_1,
             Self::Q2K | Self::Q3K | Self::Q4K | Self::Q5K | Self::Q6K | Self::Q8K => k_quants::QK_K,
+            Self::Q1_0 => QK1_0,
+            Self::Q2_0 => QK2_0,
+            Self::PQ2_0 => QK_PQ2_0,
+            Self::PTQ1_0 => QK_PTQ1_0,
         }
     }
 }
@@ -533,10 +583,33 @@ fn check_shape(shape: &Shape, block_size: usize) -> Result<()> {
     Ok(())
 }
 
+fn quantized_elem_count(shape: &Shape, dtype: GgmlDType) -> Result<usize> {
+    check_shape(shape, dtype.block_size())?;
+    if dtype.is_cpu_only() && shape.dims().contains(&0) {
+        crate::bail!("{dtype:?} requires nonzero dimensions, got {shape:?}")
+    }
+    shape
+        .dims()
+        .iter()
+        .try_fold(1usize, |count, &dim| count.checked_mul(dim))
+        .ok_or_else(|| crate::Error::Msg(format!("{dtype:?} tensor element count overflow")))
+}
+
+fn packed_size(shape: &Shape, dtype: GgmlDType) -> Result<usize> {
+    let elements = quantized_elem_count(shape, dtype)?;
+    (elements / dtype.block_size())
+        .checked_mul(dtype.type_size())
+        .ok_or_else(|| crate::Error::Msg(format!("{dtype:?} tensor byte size overflow")))
+}
+
 impl QTensor {
     pub fn new<S: Into<Shape>>(storage: QStorage, shape: S) -> Result<Self> {
         let shape = shape.into();
         check_shape(&shape, storage.block_size())?;
+        let dtype = storage.dtype();
+        if dtype.is_cpu_only() && packed_size(&shape, dtype)? != storage.size_in_bytes() {
+            crate::bail!("{dtype:?} shape {shape:?} does not match packed storage")
+        }
         Ok(Self {
             storage,
             shape,
@@ -546,16 +619,8 @@ impl QTensor {
 
     pub fn quantize(src: &Tensor, dtype: GgmlDType) -> Result<Self> {
         let shape = src.shape();
-        let block_size = dtype.block_size();
-        check_shape(shape, block_size)?;
+        let elem_count = quantized_elem_count(shape, dtype)?;
         let src = src.to_dtype(crate::DType::F32)?.flatten_all()?;
-        let elem_count = shape.elem_count();
-        if !elem_count.is_multiple_of(block_size) {
-            crate::bail!(
-                "tensor size ({shape:?}) is not divisible by block size {}",
-                block_size
-            )
-        }
         let mut storage = src.device().qzeros(elem_count, dtype)?;
         storage.quantize(&src.storage())?;
         Ok(Self {
@@ -570,6 +635,7 @@ impl QTensor {
         imatrix_weights: &[f32],
         dtype: GgmlDType,
     ) -> Result<Self> {
+        dtype.require_imatrix()?;
         // (n_per_row/QK_K-1)*QK_K+(QK_K/32-1)*32+32=n_per_row
         // Size of imatrix == last dim of tensor
         let n_per_row = src.dim(D::Minus1)?;
@@ -608,6 +674,7 @@ impl QTensor {
         dtype: GgmlDType,
         dev: &Device,
     ) -> Result<Self> {
+        dtype.require_imatrix()?;
         if !src.device().is_cpu() {
             crate::bail!(
                 "`quantize_onto` expects a `src` to be on the cpu, got {:?}.",
@@ -654,16 +721,8 @@ impl QTensor {
             )
         }
         let shape = src.shape();
-        let block_size = dtype.block_size();
-        check_shape(shape, block_size)?;
+        let elem_count = quantized_elem_count(shape, dtype)?;
         let src = src.to_dtype(crate::DType::F32)?.flatten_all()?;
-        let elem_count = shape.elem_count();
-        if !elem_count.is_multiple_of(block_size) {
-            crate::bail!(
-                "tensor size ({shape:?}) is not divisible by block size {}",
-                block_size
-            )
-        }
         // storage is on the `dev`, src is on `cpu`
         let mut storage = dev.qzeros(elem_count, dtype)?;
         storage.quantize_onto(&src.storage())?;

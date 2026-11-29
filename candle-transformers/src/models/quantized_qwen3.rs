@@ -8,8 +8,8 @@
 //!
 use super::with_tracing::QMatMul;
 use crate::{quantized_nn::RmsNorm, utils::repeat_kv};
-use candle::quantized::{gguf_file, QTensor};
-use candle::{DType, Device, Result, Storage, Tensor};
+use candle::quantized::{gguf_file, GgmlDType, QMatMul as QuantizedMatMul, QTensor};
+use candle::{Context, DType, Device, Result, Storage, Tensor};
 use candle_nn::attention::cpu_flash::causal::causal_decode_f32_interleaved;
 use candle_nn::attention::{flash_attn, AttnMask};
 use candle_nn::kv_cache::{ConcatKvCache, InterleavedKvCache, RawInterleavedKvCache};
@@ -448,11 +448,50 @@ impl LayerWeights {
 }
 
 #[derive(Debug, Clone)]
+enum TokenEmbedding {
+    Dense(Embedding),
+    Packed(Arc<QTensor>),
+}
+
+impl TokenEmbedding {
+    fn forward(&self, ids: &Tensor) -> Result<Tensor> {
+        match self {
+            Self::Dense(embedding) => embedding.forward(ids),
+            Self::Packed(weights) => match ids.dtype() {
+                DType::U8 | DType::U32 => weights.embedding(ids),
+                DType::I64 => {
+                    let flat = ids.to_device(&weights.device())?.flatten_all()?;
+                    let checked_ids = flat
+                        .to_vec1::<i64>()?
+                        .into_iter()
+                        .map(|id| {
+                            u32::try_from(id).map_err(|_| {
+                                candle::Error::Msg(format!("qwen3: invalid token id {id}"))
+                            })
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    let ids = Tensor::from_vec(checked_ids, ids.shape(), flat.device())?;
+                    weights.embedding(&ids)
+                }
+                dtype => candle::bail!("qwen3: unsupported token id dtype {dtype:?}"),
+            },
+        }
+    }
+}
+
+fn is_bonsai_dtype(dtype: GgmlDType) -> bool {
+    matches!(
+        dtype,
+        GgmlDType::Q1_0 | GgmlDType::Q2_0 | GgmlDType::PQ2_0 | GgmlDType::PTQ1_0
+    )
+}
+
+#[derive(Debug, Clone)]
 pub struct ModelWeights {
-    embed_tokens: Embedding,
+    embed_tokens: TokenEmbedding,
     layers: Vec<LayerWeights>,
     norm: RmsNorm,
-    lm_head: QMatMul,
+    lm_head: QuantizedMatMul,
     device: Device,
     dtype: DType,
     span: tracing::Span,
@@ -465,6 +504,14 @@ impl ModelWeights {
         reader: &mut R,
         device: &Device,
     ) -> Result<Self> {
+        if ct
+            .metadata
+            .keys()
+            .any(|key| key.starts_with("prism.hadamard."))
+        {
+            candle::bail!("qwen3: GGUF weights with Prism Hadamard transforms are unsupported")
+        }
+        let explicit_output = ct.tensor_infos.contains_key("output.weight");
         let mut gg = Gguf::new(ct, reader, device.clone());
         let md_get = |s: &str| match gg.metadata().get(s) {
             None => candle::bail!("cannot find {s} in metadata"),
@@ -489,8 +536,44 @@ impl ModelWeights {
             None => DType::F16,
         };
 
-        let embed_tensor = gg.tensor("token_embd.weight")?;
-        let embed_tokens = Embedding::new(embed_tensor.dequantize(device)?, hidden_size);
+        let embedding = Arc::new(
+            gg.tensor("token_embd.weight")
+                .context("loading token_embd.weight")?,
+        );
+        let (vocab_size, embedding_width) = embedding
+            .shape()
+            .dims2()
+            .context("expected a Qwen3 token_embd.weight matrix")?;
+        if vocab_size == 0 || embedding_width != hidden_size {
+            candle::bail!(
+                "qwen3: token_embd.weight shape {:?} requires a nonempty vocabulary and hidden size {hidden_size}",
+                embedding.shape()
+            )
+        }
+        let output = if explicit_output {
+            let output = gg
+                .tensor("output.weight")
+                .context("loading output.weight")?;
+            if output.shape().dims() != [vocab_size, hidden_size] {
+                candle::bail!(
+                    "qwen3: output.weight shape {:?}, expected [{vocab_size}, {hidden_size}]",
+                    output.shape()
+                )
+            }
+            Arc::new(output)
+        } else {
+            Arc::clone(&embedding)
+        };
+        let lm_head = if is_bonsai_dtype(output.dtype()) {
+            QuantizedMatMul::QTensor(output)
+        } else {
+            QuantizedMatMul::from_arc(output)?
+        };
+        let embed_tokens = if is_bonsai_dtype(embedding.dtype()) {
+            TokenEmbedding::Packed(embedding)
+        } else {
+            TokenEmbedding::Dense(Embedding::new(embedding.dequantize(device)?, hidden_size))
+        };
 
         let rotary = Arc::new(RotaryEmbedding::new(
             dtype,
@@ -515,12 +598,6 @@ impl ModelWeights {
         }
 
         let norm = gg.rms_norm("output_norm.weight", rms_norm_eps)?;
-        // Load output projection tensor, falling back to tied embeddings like gemma3
-        let lm_head_tensor = match gg.tensor("output.weight") {
-            Ok(tensor) => tensor,
-            Err(_) => gg.tensor("token_embd.weight")?,
-        };
-        let lm_head = QMatMul::from_weights(lm_head_tensor.into())?;
         let span = tracing::span!(tracing::Level::TRACE, "model");
         let span_output = tracing::span!(tracing::Level::TRACE, "output");
         Ok(Self {
@@ -566,3 +643,6 @@ impl ModelWeights {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
