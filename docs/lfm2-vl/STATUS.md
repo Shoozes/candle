@@ -405,6 +405,13 @@ plugin changes remain held.
 
 ## Active files and exact next task
 
+Published Qwen3.8-27B runtime `e1a3cf34` passed production text and
+single-image parity on Windows CPU, then on the hybrid RTX 4090 with the
+AVX-512 BF16 host encoder. The 128-token cases use the pinned Q4_K_M
+backbone and BF16 projector. [Proof and scope](../qwen35/VISION.md#published-runtime-qualification).
+The [Qwen3.8 queue](TODO.md#qwen38-27b-first-maintained-windows-profile)
+starts with the Candle prompt and one-image entry point.
+
 The Candle ViT embeddings API now returns an actionable error for unsupported
 positional interpolation. Native regression tests confirmed the old panic and
 verified both the error and the fixed-size control on the repaired source.

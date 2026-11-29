@@ -14,6 +14,27 @@ were verified. Completed release proof is in
 
 ## Current maintenance
 
+### Qwen3.8-27B first maintained Windows profile
+
+Scope covers the pinned Q4_K_M GGUF and BF16 projector on native Windows
+CPU and the hybrid RTX 4090 with an AVX-512 BF16 host encoder. The published
+128-token production parity is [complete](../qwen35/VISION.md#published-runtime-qualification).
+
+1. **Add a Candle entry point for a prompt and one image file.** Pin the
+   tokenizer and chat template, reproduce the reference image resize and
+   vision boundary tokens, and use the existing checked loader and decoder.
+   Done when text-only and one-image requests reach the ordinary entry point
+   and pass deterministic prompt, preprocessing and output fixtures. Keep
+   model download and Edge activation outside this batch.
+2. **Qualify a practical supported envelope.** Run CPU first, then the RTX 4090
+   under the 64 GB host and 24 GB VRAM limits. Set working context and image
+   bounds from measured RAM, VRAM, prefill and decode results. Include diverse
+   image geometry, longer outputs, repeated sessions, cancellation and recovery.
+   Done when the selected limits and failure behavior have source-bound receipts.
+
+Multi-image, image append, CUDA-resident projection, broader host support and
+additional checkpoints or formats follow separate scope decisions. Qwen4 stays parked.
+
 The selected implementation is [LFM2-MoE](../lfm2-moe/TODO.md): native and GGUF
 support, CPU/CUDA fixture proof and an opt-in Edge adapter. Its independent queue
 owns the complete accepted plan and held production/publication steps.

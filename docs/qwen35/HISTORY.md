@@ -1,5 +1,11 @@
 # Qwen3.5 Compatibility History
 
+## 2026-11-29 Qwen3.8 production qualification on published main
+
+The pinned 27B Q4_K_M GGUF and BF16 mmproj passed both CPU gates before
+both hybrid RTX 4090 gates on `e1a3cf34`. The bounded 128-token text and
+single-image results are recorded in [VISION](VISION.md#published-runtime-qualification).
+
 ## 2026-11-29 Qwen3.8 vision admission requalification
 
 The hardened projector admission candidate passed the same two image cases

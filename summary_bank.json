@@ -676,7 +676,6 @@
       "description": "Post-release slices for externally reachable model or ONNX branches that still panic through todo! instead of implementing the contract or returning a controlled error.",
       "status": "active",
       "paths": [
-        "candle-transformers/src/models/vit.rs",
         "candle-transformers/src/models/snac.rs",
         "candle-transformers/src/models/segment_anything/image_encoder.rs",
         "candle-transformers/src/models/debertav2.rs",

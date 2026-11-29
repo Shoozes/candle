@@ -2,14 +2,17 @@
 
 ## Scope and current state
 
-### Qwen3.8-27B Windows image qualification (2026-11-29)
+### Qwen3.8-27B Windows production qualification (2026-11-29)
 
-The hardened source passed CPU parity and then the hybrid RTX 4090 replay
-with the pinned Q4_K_M backbone and BF16 image projector. Both runs use the
-AVX-512 BF16 CPU encoder and matched the projected embeddings, conditioned
-scores and reset replays in both fixtures. [Vision proof and API](VISION.md).
+Published runtime `e1a3cf34` passed both production CPU gates before the
+hybrid RTX 4090 gates. The pinned Q4_K_M backbone and BF16 projector passed
+text and single-image parity against llama.cpp at a 128-token context.
+Vision uses the AVX-512 BF16 host encoder in both profiles.
+[Exact results and evidence](VISION.md#published-runtime-qualification).
 
-### Qwen3.8-27B Windows text qualification (2026-11-29)
+The next Candle batch is the [prompt and one-image entry point](../lfm2-vl/TODO.md#qwen38-27b-first-maintained-windows-profile).
+
+### Earlier Qwen3.8-27B text qualification (2026-11-29)
 
 The dense text loader now admits Q4_K and Q6_K matrices with a whole number
 of quantization blocks per row. Existing F32-only roles and the MTP rejection

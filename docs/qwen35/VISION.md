@@ -69,9 +69,31 @@ The Qwen-only candidate on `28fb09e4` resolves three projector lints through
 type annotations. The same pinned Windows toolchain produced identical BF16
 tail and F16 projection values before and after the change. All 12 focused
 tests and strict Clippy passed with seven model or device cases ignored.
-Production CPU and hybrid RTX 4090 qualification remains bound to the earlier
-source. [Candidate and native proof](D:/Compact_Evidence/candle/runs/snac-qwen-moe-20261129/qwen/qualification.json).
+The earlier production CPU and hybrid RTX 4090 results retain their original
+source identity. [Candidate and native proof](D:/Compact_Evidence/candle/runs/snac-qwen-moe-20261129/qwen/qualification.json).
 
 The model-free cancellation follow-up verified reset and exact replay at the
 prefix, image and suffix boundaries. The no-cancel prefill and cached-decode
 control logits matched the prior source bit for bit. [Cancellation proof](D:/Compact_Evidence/candle/runs/qwen38-vision-cancellation-20261129/qualification.json).
+
+## Published runtime qualification
+
+Runtime commit `e1a3cf34dd280dc41dceddfefd2910a200659fdd` (tree
+`53a32674951a8568ebec1b9eaa69f2ba63c5eab8`) passed the four production runs
+with the [pinned GGUFs](SOURCES.md) and the llama.cpp b11765 reference.
+CPU text and CPU image passed before hybrid RTX 4090 text and image.
+
+| Backend | Text, two prompts | Single-image, two 256 x 256 fixtures |
+|---|---|---|
+| Windows CPU | 6/6 greedy tokens, two exact resets, maximum log-probability error 0.000996759 | 4/4 greedy tokens, two exact resets, zero measured projector and log-probability error to nine decimal places |
+| Windows hybrid RTX 4090 | Same token/reset counts and maximum error, 18,233 MiB peak total VRAM | Same token/reset counts and measured errors, 18,192 MiB peak total VRAM |
+
+The limit for the text comparison was 0.05. Both image runs use the AVX-512
+BF16 host encoder and test image prefill, cached decode and replay with a
+128-token context. Each test and its bounded Windows Job wrapper exited
+zero. All four owned processes were verified gone.
+
+[Qualification receipt](D:/Compact_Evidence/candle/runs/qwen38-e1a3cf34-production-parity-20261129/qualification.json)
+SHA-256 `4a4738fafda4910c48303aa03781ed5a921a82fcb1de1baaac9e881c035ae82f`.
+The [active queue](../lfm2-vl/TODO.md#qwen38-27b-first-maintained-windows-profile)
+owns the prompt/image-file entry point and practical capacity envelope.
