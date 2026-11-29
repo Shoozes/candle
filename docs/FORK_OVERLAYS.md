@@ -91,7 +91,7 @@ in one overlay cannot silently become release evidence for another. Historic
 registered paths remain valid across a rolling baseline while the verifiers
 still reject missing manifest files and any new unregistered path. The live
 union baseline is the pinned upstream integration commit
-`cfcbd7186d13271843ce7eb41d25659bd0835850`. The published
+`9c1fcffaf956fcfd629fdddc9fc25adefb95c052`. The published
 [`candle-overlays-mvp-0.2.0`](https://github.com/Shoozes/candle/releases/tag/candle-overlays-mvp-0.2.0)
 snapshot at `9a7c65c2` retains its frozen five-overlay base `c68b2499` and
 original expectations. The earlier `6f74e7c`

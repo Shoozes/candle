@@ -4,7 +4,7 @@ export LC_ALL=C
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../.." && pwd -P)"
-BASELINE="${1:-cfcbd7186d13271843ce7eb41d25659bd0835850}"
+BASELINE="${1:-9c1fcffaf956fcfd629fdddc9fc25adefb95c052}"
 MANIFEST="${REPO_ROOT}/docs/snapflash/MOD_MANIFEST.md"
 cd -- "$REPO_ROOT"
 

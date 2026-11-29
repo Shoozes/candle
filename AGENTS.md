@@ -50,7 +50,7 @@ Document every material conflict in `docs/lfm2-vl/DECISIONS.md`.
   `31f35b147389700ed2a178ee66a91c3cc25cc80d`.
 - Integration and publication branch: `main` on `Shoozes/candle`.
 - Current upstream integration base: Candle main at
-  `cfcbd7186d13271843ce7eb41d25659bd0835850`. Historical release receipt
+  `9c1fcffaf956fcfd629fdddc9fc25adefb95c052`. Historical release receipt
   baselines remain immutable; see `docs/lfm2-vl/UPSTREAM_SYNC.md`.
 - Historical implementation branch: `feat/lfm2-vl-mmproj`; retain it as a
   checkpoint record rather than a second publication line.

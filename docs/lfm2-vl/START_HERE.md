@@ -20,7 +20,7 @@ Maintenance follows the published independent five-overlay source MVP
 at `9a7c65c2ebca67e7997ae1a73b652e38d0a3781f`. Its source package,
 annotated tag and four asset hashes are verified; the immutable
 `lfm2-vl-mvp-0.1.0` object/target remain unchanged. The live upstream integration
-is Candle 0.11.1 at `cfcbd7186d13271843ce7eb41d25659bd0835850`.
+is Candle 0.11.1 at `9c1fcffaf956fcfd629fdddc9fc25adefb95c052`.
 The frozen 0.2.0 receipt keeps its original `c68b2499` base and inventory.
 
 Use `STATUS.md` for the current working-tree repair and proof, `TODO.md` for

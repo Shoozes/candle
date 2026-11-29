@@ -1,6 +1,24 @@
 # Upstream integration
 
-## Current integration — 2026-11-03
+## Current integration — 2026-11-29
+
+Local main merged three official commits from Hugging Face Candle at
+`9c1fcffaf956fcfd629fdddc9fc25adefb95c052`. The starting fork was `9fa54a793af12ed52c9dbff8262bc6f2ecc3ae74`.
+
+- `1a49dc27` updates array and model loops for newer Clippy.
+- `e91e4659` adds runner CPU identity to the Rust CI cache keys. The fork
+  keeps its pinned action SHAs, Rust 1.97.1, and locked Cargo commands.
+- `9c1fcffa` reads the NPY header incrementally and returns a controlled
+  error for a truncated header. The fork's ZIP and CP437 behavior remains intact.
+
+The integration preserves both histories and the existing `Cargo.lock`.
+The pinned Windows/MSVC gate passed the focused NPY and neighboring archive,
+serialization, quantized and tensor tests, plus strict library Clippy.
+The CI workflow's Windows CPU cache key was checked locally.
+Commands and outcomes are in
+[the integration receipt](D:/Compact_Evidence/candle/runs/upstream-sync-20261129-9c1fcffa/local-integration.json).
+
+## Previous integration — 2026-11-03
 
 Starting clean local/remote `main`: `7b9b9a941d4f72da9bf36f71e906190ad670f509`.
 Pinned official upstream: `cfcbd7186d13271843ce7eb41d25659bd0835850`

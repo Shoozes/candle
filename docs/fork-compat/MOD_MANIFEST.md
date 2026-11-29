@@ -1,6 +1,6 @@
 # Retained Upstream Compatibility Manifest
 
-Live upstream baseline: `cfcbd7186d13271843ce7eb41d25659bd0835850`.
+Live upstream baseline: `9c1fcffaf956fcfd629fdddc9fc25adefb95c052`.
 These intentional differences retain our public API and tokenizer contract
 after upstream removed ug and selected fancy-regex. This overlay is independent
 of LFM2-VL, diffusion, and experimental GPT-OSS model ownership.
