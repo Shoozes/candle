@@ -10,16 +10,44 @@ use candle_transformers::models::qwen35::{
 use clap::{Parser, ValueEnum};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+#[cfg(test)]
+mod capacity;
 mod picture;
 mod prompt;
 
 const MODEL_BYTES: u64 = 17_743_780_512;
 const MODEL_SHA: &str = "770b1b9c876ef68c8feb267156598fe185a6fb413d132eb2c459715dd99dc63c";
 const PROJECTOR_SHA: &str = "bc4a8f1068b94f98229608641de79983fc31993888bdb8a98b2cfaec0f79f3b0";
-const CONTEXT: usize = 128;
 const STATE_BYTES: usize = 256 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum Profile {
+    Short,
+    Practical,
+}
+
+#[derive(Clone, Copy)]
+struct Limits {
+    context: usize,
+    image_rows: u32,
+}
+
+impl Profile {
+    fn limits(self) -> Limits {
+        match self {
+            Self::Short => Limits {
+                context: 128,
+                image_rows: 64,
+            },
+            Self::Practical => Limits {
+                context: 512,
+                image_rows: 256,
+            },
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum DeviceChoice {
@@ -54,6 +82,9 @@ struct Args {
     /// CPU or hybrid CUDA. The image projector runs on the CPU in either mode.
     #[arg(long, value_enum, default_value = "cpu")]
     device: DeviceChoice,
+    /// Short (128 positions, 64 image rows) or practical (512 positions, 256 image rows).
+    #[arg(long, value_enum, default_value = "short")]
+    profile: Profile,
     #[arg(long, requires = "mmproj")]
     image: Option<PathBuf>,
     #[arg(long, requires = "image")]
@@ -89,13 +120,17 @@ enum Decoder {
 }
 
 impl Decoder {
-    fn load(artifact: &mut Artifact, device: &Device) -> Result<Self> {
+    fn load(artifact: &mut Artifact, device: &Device, limits: Limits) -> Result<Self> {
         match device {
-            Device::Cpu => Ok(Self::Cpu(CpuModel::load(artifact, CONTEXT, STATE_BYTES)?)),
+            Device::Cpu => Ok(Self::Cpu(CpuModel::load(
+                artifact,
+                limits.context,
+                STATE_BYTES,
+            )?)),
             #[cfg(feature = "cuda")]
             Device::Cuda(_) => Ok(Self::Cuda(HybridGpuModel::load(
                 artifact,
-                CONTEXT,
+                limits.context,
                 STATE_BYTES,
                 device,
             )?)),
@@ -128,12 +163,22 @@ impl Decoder {
     }
 }
 
-fn check_context(input_len: usize, image_rows: Option<usize>, generation: usize) -> Result<()> {
+fn check_context(
+    input_len: usize,
+    image_rows: Option<usize>,
+    generation: usize,
+    limits: Limits,
+) -> Result<()> {
+    ensure!(
+        image_rows.is_none_or(|rows| rows <= limits.image_rows as usize),
+        "image exceeds the {}-row profile",
+        limits.image_rows
+    );
     let used = image_rows.map_or(Some(input_len), |rows| {
         input_len.checked_sub(1)?.checked_add(rows)
     });
-    ensure!(used.and_then(|n| n.checked_add(generation)).is_some_and(|n| n <= CONTEXT),
-        "prompt, image rows and requested output exceed the {CONTEXT}-token profile; shorten the prompt or reduce --max-new-tokens");
+    ensure!(used.and_then(|n| n.checked_add(generation)).is_some_and(|n| n <= limits.context),
+        "prompt, image rows and requested output exceed the {}-token profile; shorten the prompt or reduce --max-new-tokens", limits.context);
     Ok(())
 }
 
@@ -150,17 +195,9 @@ fn greedy(logits: &[f32]) -> Result<u32> {
     Ok(u32::try_from(best.0)?)
 }
 
-fn run(args: &Args) -> Result<Output> {
-    let device = args.device.open()?;
-    let assets = prompt::PromptAssets::load(&args.tokenizer_dir)?;
-    let input = assets.encode(&args.prompt, args.image.is_some())?;
-    let (prefix, suffix) = prompt::split_image(&input, args.image.is_some())?;
-    let image = args.image.as_deref().map(picture::load).transpose()?;
-    let image_rows = image.as_ref().map(picture::projected_rows);
-    check_context(input.len(), image_rows, args.max_new_tokens as usize)?;
-
-    let mut artifact = Artifact::open(
-        &args.model,
+fn admit_model(path: &Path) -> Result<Artifact> {
+    Artifact::open(
+        path,
         MODEL_SHA,
         AdmissionLimits {
             max_file_bytes: MODEL_BYTES,
@@ -174,56 +211,74 @@ fn run(args: &Args) -> Result<Output> {
             max_total_tensor_bytes: MODEL_BYTES,
         },
     )
-    .context("admitting the pinned Qwen text GGUF")?;
-    let mut info = None;
-    let embeddings = match (image, &args.mmproj, image_rows) {
-        (Some(image), Some(path), Some(rows)) => {
-            let projector = ImageProjector::load(
-                path,
-                PROJECTOR_SHA,
-                artifact.config.hidden_size,
-                (picture::MAX_IMAGE_ROWS * 4) as usize,
-                &Device::Cpu,
-            )
-            .context("loading the pinned Qwen image projector")?;
-            let (width, height) = image.dimensions();
-            let embeddings =
-                projector.encode_rgb8(width as usize, height as usize, image.as_raw())?;
-            let (grid_height, grid_width) = embeddings.grid();
-            ensure!(
-                grid_width.checked_mul(grid_height) == Some(rows),
-                "unexpected Qwen projected image grid"
-            );
-            info = Some(ImageInfo {
-                width,
-                height,
-                projected_rows: rows,
-                rgb_sha256: format!("{:x}", Sha256::digest(image.as_raw())),
-            });
-            Some(embeddings)
+    .context("admitting the pinned Qwen text GGUF")
+}
+
+fn load_projector(path: &Path, hidden_size: usize, limits: Limits) -> Result<ImageProjector> {
+    ImageProjector::load(
+        path,
+        PROJECTOR_SHA,
+        hidden_size,
+        (limits.image_rows * 4) as usize,
+        &Device::Cpu,
+    )
+    .context("loading the pinned Qwen image projector")
+}
+
+fn project(
+    projector: &ImageProjector,
+    image: &image::RgbImage,
+) -> Result<(ImageEmbeddings, ImageInfo)> {
+    let rows = picture::projected_rows(image);
+    let (width, height) = image.dimensions();
+    let embeddings = projector.encode_rgb8(width as usize, height as usize, image.as_raw())?;
+    let (grid_height, grid_width) = embeddings.grid();
+    ensure!(
+        grid_width.checked_mul(grid_height) == Some(rows),
+        "unexpected Qwen projected image grid"
+    );
+    Ok((
+        embeddings,
+        ImageInfo {
+            width,
+            height,
+            projected_rows: rows,
+            rgb_sha256: format!("{:x}", Sha256::digest(image.as_raw())),
+        },
+    ))
+}
+
+fn run(args: &Args) -> Result<Output> {
+    let limits = args.profile.limits();
+    let device = args.device.open()?;
+    let assets = prompt::PromptAssets::load(&args.tokenizer_dir)?;
+    let input = assets.encode(&args.prompt, args.image.is_some())?;
+    let (prefix, suffix) = prompt::split_image(&input, args.image.is_some())?;
+    let image = args
+        .image
+        .as_deref()
+        .map(|path| picture::load(path, limits.image_rows))
+        .transpose()?;
+    check_context(
+        input.len(),
+        image.as_ref().map(picture::projected_rows),
+        args.max_new_tokens as usize,
+        limits,
+    )?;
+
+    let mut artifact = admit_model(&args.model)?;
+    let (embeddings, info) = match (image, &args.mmproj) {
+        (Some(image), Some(path)) => {
+            let projector = load_projector(path, artifact.config.hidden_size, limits)?;
+            let (embedding, info) = project(&projector, &image)?;
+            (Some(embedding), Some(info))
         }
-        (None, None, None) => None,
+        (None, None) => (None, None),
         _ => bail!("--image and --mmproj must be supplied together"),
     };
-    let mut model = Decoder::load(&mut artifact, &device)?;
-    let mut logits = model.prefill(prefix, embeddings.as_ref(), suffix)?;
-    let mut generated = Vec::new();
-    let mut stop = "max_new_tokens";
-    for i in 0..args.max_new_tokens {
-        let token = greedy(&logits)?;
-        if assets.stop_tokens.contains(&token) {
-            stop = "eos";
-            break;
-        }
-        ensure!(
-            assets.tokenizer.id_to_token(token).is_some(),
-            "Qwen selected token {token} outside the pinned tokenizer"
-        );
-        generated.push(token);
-        if i + 1 < args.max_new_tokens {
-            logits = model.decode(token)?;
-        }
-    }
+    let mut model = Decoder::load(&mut artifact, &device, limits)?;
+    let logits = model.prefill(prefix, embeddings.as_ref(), suffix)?;
+    let (generated, stop) = generate(&mut model, logits, &assets, args.max_new_tokens)?;
     let text = assets
         .tokenizer
         .decode(&generated, true)
@@ -236,6 +291,30 @@ fn run(args: &Args) -> Result<Output> {
         stop_reason: stop,
         text,
     })
+}
+
+fn generate(
+    model: &mut Decoder,
+    mut logits: Vec<f32>,
+    assets: &prompt::PromptAssets,
+    max_new_tokens: u32,
+) -> Result<(Vec<u32>, &'static str)> {
+    let mut generated = Vec::new();
+    for i in 0..max_new_tokens {
+        let token = greedy(&logits)?;
+        if assets.stop_tokens.contains(&token) {
+            return Ok((generated, "eos"));
+        }
+        ensure!(
+            assets.tokenizer.id_to_token(token).is_some(),
+            "Qwen selected token {token} outside the pinned tokenizer"
+        );
+        generated.push(token);
+        if i + 1 < max_new_tokens {
+            logits = model.decode(token)?;
+        }
+    }
+    Ok((generated, "max_new_tokens"))
 }
 
 fn main() -> Result<()> {
@@ -255,10 +334,15 @@ mod tests {
 
     #[test]
     fn budget_includes_image_expansion_and_output() -> Result<()> {
-        check_context(61, Some(64), 4)?;
-        assert!(check_context(62, Some(64), 4).is_err());
-        check_context(120, None, 8)?;
-        assert!(check_context(121, None, 8).is_err());
+        let short = Profile::Short.limits();
+        let practical = Profile::Practical.limits();
+        check_context(61, Some(64), 4, short)?;
+        assert!(check_context(62, Some(64), 4, short).is_err());
+        check_context(120, None, 8, short)?;
+        assert!(check_context(121, None, 8, short).is_err());
+        check_context(225, Some(256), 32, practical)?;
+        assert!(check_context(226, Some(256), 32, practical).is_err());
+        assert!(check_context(100, Some(257), 32, practical).is_err());
         Ok(())
     }
 
@@ -276,6 +360,13 @@ mod tests {
         assert_eq!(
             Args::try_parse_from(base).unwrap().device,
             DeviceChoice::Cpu
+        );
+        assert_eq!(Args::try_parse_from(base).unwrap().profile, Profile::Short);
+        assert_eq!(
+            Args::try_parse_from(base.into_iter().chain(["--profile", "practical"]))
+                .unwrap()
+                .profile,
+            Profile::Practical
         );
         assert_eq!(
             Args::try_parse_from(base.into_iter().chain(["--device", "cuda"]))

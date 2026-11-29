@@ -1,5 +1,12 @@
 # Qwen3.5 Compatibility History
 
+## 2026-11-29 Qwen3.8 practical context and image profile
+
+Qualified the opt-in 512-position, 256-image-row profile on Windows CPU and
+then on the RTX 4090. The full text and square-image cases generated 32 tokens;
+portrait and landscape cases, overflow refusal, cancellation and exact replay
+also passed. [Measured limits](VISION.md#practical-context-and-image-profile).
+
 ## 2026-11-29 Qwen3.8 prompt and single-image entry point
 
 The `qwen38` example runs the pinned Q4_K_M backbone and optional BF16

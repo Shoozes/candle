@@ -119,5 +119,37 @@ RGB hash, and EOS stops. Image projection stayed on the CPU. Peak total
 device memory was 18,181 MiB for text and 18,186 MiB for the PNG fixture.
 [Hybrid CUDA receipt](D:/Compact_Evidence/candle/runs/qwen38-hybrid-entry-20261129/qualification.json).
 
-The [active queue](../lfm2-vl/TODO.md#qwen38-27b-first-maintained-windows-profile)
-owns the remaining practical capacity envelope.
+## Practical context and image profile
+
+`--profile practical` allows 512 positions shared by text tokens, projected
+image rows and generated tokens. It allows up to 256 image rows. The `short`
+default retains 128 positions and 64 image rows. Both profiles use the same
+pinned Q4_K_M backbone, BF16 projector, tokenizer and chat template.
+
+The larger profile passed on the 64 GB Windows host using CPU first and then
+hybrid RTX 4090. Text and square-image cases both used 480 prefill positions
+and generated 32 tokens. The source square PNG resized from 800 × 800 to
+512 × 512 for exactly 256 image rows. Portrait PNG and landscape JPEG inputs
+resized to 256 × 384 and 384 × 256 respectively, each with 96 rows.
+
+| Case | CPU prefill | RTX 4090 hybrid prefill |
+|---|---:|---:|
+| Text at the position ceiling | 160.5 s | 58.5 s |
+| Square image at the position ceiling | 156.6 s | 57.7 s |
+| Portrait PNG | 39.1 s | 13.4 s |
+| Landscape JPEG | 39.4 s | 13.4 s |
+
+The square image took another 6.1 s on CPU or 6.9 s in the hybrid run for
+file preprocessing and host projection. The peak Windows Job commit was
+18.9 GiB on CPU and 19.4 GiB in the hybrid run. The RTX 4090 peaked at
+18,131 MiB total dedicated use and retained at least 6,008 MiB free.
+
+Both runs refused a decode past position 512 and preserved the full session
+position. The qualification harness cancelled text and image prefill after
+partial progress, verified the session reset to zero, reused the loaded model
+for all four cases, and replayed the short control with bit-exact logits on
+each backend. Generated IDs and stop reasons matched between backends for
+all four cases. Both Windows Jobs exited zero and released their resources.
+
+[Capacity qualification receipt](D:/Compact_Evidence/candle/runs/qwen38-practical-profile-20261129/qualification.json)
+SHA-256 `ef442e299d1ee6748cce4e7ba29a5e8e95206d398fcdb7b5bc089cf3e3e9d9a3`.

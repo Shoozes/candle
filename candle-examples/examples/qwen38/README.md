@@ -19,8 +19,13 @@ For an image, append `--image C:\Images\sample.png --mmproj D:\Models\mmproj-Qwe
 and give a prompt about that image. These switches must appear together. The
 example resizes PNG or JPEG input with aspect-preserving patch alignment and
 Pillow bicubic sampling. Inputs are limited to 16 MiB and 4,096 pixels per
-edge, with up to 64 projected image rows. Prompt tokens, projected rows and
-the requested output must fit the 128-token profile.
+edge. Prompt tokens, projected image rows and the requested output share
+the profile's position budget. `--profile short` is the default with 128
+positions and up to 64 image rows. `--profile practical` allows 512 positions
+and up to 256 image rows with the same pinned files on either backend.
+The [capacity results](../../../docs/qwen35/VISION.md#practical-context-and-image-profile)
+include 32 generated tokens at the full 512-position budget and timings for
+square, portrait and landscape inputs.
 
 The example uses greedy decoding and Qwen's non-thinking generation prompt.
 `--max-new-tokens` defaults to 8. `--json` reports the input token IDs,

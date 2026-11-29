@@ -23,11 +23,9 @@ CPU and the hybrid RTX 4090 with an AVX-512 BF16 host encoder. The published
 The [prompt and one-image example](../qwen35/VISION.md#prompt-and-image-file-example)
 passed on both backends. [Completed work](../qwen35/HISTORY.md#2026-11-29-qwen38-prompt-and-single-image-entry-point).
 
-1. **Qualify a practical supported envelope.** Run CPU first, then the RTX 4090
-   under the 64 GB host and 24 GB VRAM limits. Set working context and image
-   bounds from measured RAM, VRAM, prefill and decode results. Include diverse
-   image geometry, longer outputs, repeated sessions, cancellation and recovery.
-   Done when the selected limits and failure behavior have source-bound receipts.
+The [practical profile](../qwen35/VISION.md#practical-context-and-image-profile)
+is qualified for 512 positions and 256 image rows on this Windows CPU and RTX
+4090. [Completed work](../qwen35/HISTORY.md#2026-11-29-qwen38-practical-context-and-image-profile).
 
 Multi-image, image append, CUDA-resident projection, broader host support and
 additional checkpoints or formats follow separate scope decisions. Qwen4 stays parked.

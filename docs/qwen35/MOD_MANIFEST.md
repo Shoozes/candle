@@ -16,6 +16,7 @@ are tracked separately.
 - `docs/qwen35/HISTORY.md`
 - `candle-examples/examples/qwen38/README.md`
 - `candle-examples/examples/qwen38/main.rs`
+- `candle-examples/examples/qwen38/capacity.rs`
 - `candle-examples/examples/qwen38/picture.rs`
 - `candle-examples/examples/qwen38/prompt.rs`
 - `candle-transformers/src/models/qwen35/mod.rs`

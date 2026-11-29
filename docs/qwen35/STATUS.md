@@ -12,8 +12,9 @@ Vision uses the AVX-512 BF16 host encoder in both profiles.
 
 The [prompt and one-image example](../../candle-examples/examples/qwen38/README.md)
 passed the pinned llama.cpp CPU comparison and matched the CPU result on the
-hybrid RTX 4090. The next qualification is the
-[practical context and image envelope](../lfm2-vl/TODO.md#qwen38-27b-first-maintained-windows-profile).
+hybrid RTX 4090. The opt-in [practical profile](VISION.md#practical-context-and-image-profile)
+also passed on both backends at 512 positions and 256 image rows, with 32
+generated tokens at the position ceiling.
 
 ### Earlier Qwen3.8-27B text qualification (2026-11-29)
 
