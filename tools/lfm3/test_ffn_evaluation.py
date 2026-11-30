@@ -1,7 +1,7 @@
 """Model-free checks for the FFN evaluation and development admission."""
 
 from copy import deepcopy
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from hashlib import sha256
 from io import StringIO
 import json
@@ -15,6 +15,7 @@ from . import ffn_chat_quality as chat
 from . import ffn_parsing_diagnostic as diagnostic
 from . import ffn_prompt_breadth as breadth
 from . import ffn_prompt_control as prompt_control
+from . import ffn_sensitivity as sensitivity
 from . import ffn_w3_recovery as recovery
 from .ternary.contract import canonical, identity, output_run, write_json
 
@@ -39,6 +40,104 @@ def cases():
 
 
 class EvaluationTest(unittest.TestCase):
+    def test_sensitivity_replay_requires_a_completed_and_bound_cpu_run(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            output, job_path, seal = root / "out", root / "job.json", root / "cpu-completion.json"
+            packed = output / "packed"
+            packed.mkdir(parents=True)
+            source = Path(sensitivity.__file__).resolve()
+            interpreter = Path(sensitivity.sys.executable).resolve()
+            paths = {name: root / name for name in sensitivity.INPUT_PATHS}
+            model_code, transformers = paths["model-code"], paths["transformers-src"] / "transformers"
+            model_code.mkdir()
+            transformers.mkdir(parents=True)
+            mock_inputs = [paths[name] for name in ("config", "weights", "tokenizer", "cases")]
+            mock_inputs += [model_code / name for name in ("modeling_lfm3.py", "configuration_lfm3.py", "lfm3_conv.py")]
+            mock_inputs.append(transformers / "__init__.py")
+            for path in mock_inputs:
+                path.write_text(path.name, encoding="utf-8")
+            sources = [source.parent / name for name in ("compare_probes.py", "reference_probe.py", "ternary/contract.py")]
+            binding = {"schema": "candle.lfm3.reference-inputs.v1", "files": {
+                str(path): identity(path) for path in (*mock_inputs, interpreter, source, *sources)}}
+            bindings = paths["bindings"]
+            write_json(bindings, binding)
+            blobs = {f"{name}.ptq1": packed / f"{name}.ptq1" for name in sensitivity.roles()}
+            for path in blobs.values():
+                path.write_bytes(b"synthetic projection")
+            manifest = packed / "manifest.json"
+            weights = identity(paths["weights"])
+            write_json(manifest, {"schema": sensitivity.SCHEMA, "weights": weights, "cases": identity(paths["cases"]),
+                                  "layout": sensitivity.LAYOUT, "files": {name: identity(path) for name, path in blobs.items()}})
+            report_path, log = output / "report.json", root / "job.log"
+            scores = {"cases": [{"id": "synthetic"}]}
+            report = {"schema": sensitivity.SCHEMA, "device": "cpu", "layers": list(sensitivity.LAYERS),
+                      "packed_manifest": identity(manifest), "teacher": scores, "candidate": scores,
+                      "individual": dict.fromkeys(sensitivity.roles(), scores)}
+            log.write_bytes(b"CPU fixture\n" + canonical(report))
+            command = ["-B", "-X", "faulthandler", "-m", "tools.lfm3.ffn_sensitivity"]
+            for name, path in paths.items():
+                command.extend((f"--{name}", str(path)))
+            command.extend(("--device", "cpu", "--threads", "6", "--output", str(output)))
+            exe, log_id = identity(interpreter), identity(log)
+            job = {"contract": "candle-lfm2-vl-bounded-oracle-v1", "child_exit_code": 0, "termination_reason": "exited",
+                   "error": None, "pid": 43, "timeout_seconds": 600, "max_job_memory_bytes": 18 * 2**30,
+                   "job_assigned": True, "assigned_before_resume": True, "resumed": True, "pid_absent_after_cleanup": True,
+                   "arguments_redacted": False, "arguments": command, "working_directory": str(source.parents[2]),
+                   "executable_path": str(interpreter), "executable_bytes": exe["bytes"], "executable_sha256": exe["sha256"],
+                   "combined_log_path": str(log), "combined_log_bytes": log_id["bytes"], "combined_log_sha256": log_id["sha256"]}
+            write_json(job_path, job)
+            args = SimpleNamespace(packed=packed, cpu_completion=None, cases=paths["cases"], output=root / "replay")
+            cli = ["ffn_sensitivity", "seal-cpu-run", "--packed", str(packed), "--job", str(job_path), "--output", str(seal)]
+
+            def refuses_before_loading(message):
+                with patch.dict(sensitivity.sys.modules, {"torch": None}), patch.object(sensitivity, "load_model") as load:
+                    with self.assertRaisesRegex(ValueError, message):
+                        sensitivity.run(args, {})
+                    load.assert_not_called()
+                self.assertFalse(args.output.exists())
+
+            with patch.multiple(sensitivity, WEIGHTS=weights, CONFIG_SHA=identity(paths["config"])["sha256"],
+                                TOKENIZER_SHA=identity(paths["tokenizer"])["sha256"]):
+                refuses_before_loading("requires --cpu-completion")
+                with patch.object(sensitivity.sys, "argv", cli), redirect_stderr(StringIO()) as stderr:
+                    with self.assertRaises(SystemExit) as refused:
+                        sensitivity.main()
+                    self.assertEqual(refused.exception.code, 2)
+                    self.assertIn("report is missing", stderr.getvalue())
+                    self.assertFalse(seal.exists())
+                    write_json(report_path, report)
+                    sensitivity.main()
+                sealed = json.loads(seal.read_bytes())
+                args.cpu_completion = seal
+                sensitivity.verify_replay(args)
+
+                job_path.unlink()
+                refuses_before_loading("Job terminal is missing")
+                write_json(job_path, job)
+                blob = next(iter(blobs.values()))
+                prior_blob = blob.read_bytes()
+                blob.write_bytes(b"different projection")
+                refuses_before_loading("consumed artifact changed")
+                blob.write_bytes(prior_blob)
+                report_path.unlink()
+                refuses_before_loading("report is missing")
+                write_json(report_path, dict(report, candidate={}))
+                refuses_before_loading("log does not bind")
+                report_path.unlink()
+                write_json(report_path, report)
+
+                job_path.write_bytes(canonical(dict(job, child_exit_code=1)))
+                refuses_before_loading("terminal differs")
+                seal.write_bytes(canonical(dict(sealed, terminal=identity(job_path))))
+                refuses_before_loading("successful CPU Job")
+                job_path.write_bytes(canonical(job))
+                seal.write_bytes(canonical(sealed))
+
+                binding["files"][str(source)]["sha256"] = "0" * 64
+                bindings.write_bytes(canonical(binding))
+                refuses_before_loading("reference input changed.*ffn_sensitivity.py")
+
     def test_breadth_pair_adds_only_key_names_and_types(self):
         case = {"id": "duration", "facts": "Duration: 14 ms.", "task": "Report duration and unit.",
                 "key_types": {"duration": "integer", "unit": "string"}, "expected": {"duration": 14, "unit": "ms"}}
@@ -249,8 +348,11 @@ class EvaluationTest(unittest.TestCase):
             args.tokenizer.write_bytes(b"tokenizer")
             server = {"bytes": 128, "sha256": "2" * 64}
             reference, q4 = {"candidate_payload": chat.PACKED}, {"server": server}
-            manifest = {"schema": "candle.lfm3.ffn-comparison-inputs.v1", "input_lock": identity(args.lock),
-                        "candidate_payload": chat.PACKED, "q4_server": server, "bindings_sha256": {}, "launches": {}}
+            limits = {"reference": {"timeout_seconds": 600, "max_job_memory_bytes": 18 << 30},
+                      "q4": {"timeout_seconds": 360, "max_job_memory_bytes": 8 << 30}}
+            manifest = {"schema": chat.COMPARISON_SCHEMA, "input_lock": identity(args.lock),
+                        "candidate_payload": chat.PACKED, "q4_server": server, "bindings_sha256": {},
+                        "launch_limits": limits, "launches": {}}
             terminals = {}
             for index, name in enumerate(("reference", "reference_repeat", "q4", "q4_repeat"), 1):
                 lane = name.removesuffix("_repeat")
@@ -263,7 +365,8 @@ class EvaluationTest(unittest.TestCase):
                 for source in (evaluator, evaluator.with_name(
                         "ffn_sensitivity.py" if lane == "reference" else "ffn_q4_compare.py")):
                     files[str(source)] = identity(source)
-                command = ["--split", "held_out", "--lock", str(args.lock), "--tokenizer", str(args.tokenizer)]
+                command = ["-B", "-X", "faulthandler", "-m", "tools.lfm3.ffn_chat_quality", lane,
+                           "--split", "held_out", "--lock", str(args.lock), "--tokenizer", str(args.tokenizer)]
                 for flag, binding in inputs.items():
                     path = folder / flag[2:]
                     files[str(path)] = binding
@@ -279,23 +382,81 @@ class EvaluationTest(unittest.TestCase):
                 write_json(log, {"report": identity(report)})
                 command.extend(("--output", str(report)))
                 if lane == "reference":
-                    command.extend(("--bindings", str(bindings)))
+                    command.extend(("--bindings", str(bindings), "--config", str(folder / "config.json"),
+                                    "--model-code", str(folder / "modeling"),
+                                    "--transformers-src", str(folder / "transformers")))
+                else:
+                    command.extend(("--server-log", str(folder / f"{name}-server.log")))
+                working_directory = str(evaluator.resolve().parents[2])
                 data = {"contract": "candle-lfm2-vl-bounded-oracle-v1", "pid": index, "child_exit_code": 0,
                         "termination_reason": "exited", "started_at_utc": "2026-01-01T00:00:00Z",
                         "ended_at_utc": "2026-01-01T00:01:00Z", "job_assigned": True,
-                        "assigned_before_resume": True, "pid_absent_after_cleanup": True,
+                        "assigned_before_resume": True, "resumed": True, "pid_absent_after_cleanup": True,
+                        "error": None, "arguments_redacted": False, **limits[lane],
                         "arguments": command, "executable_sha256": "3" * 64, "executable_bytes": 128,
-                        "executable_path": str(executable), "working_directory": str(folder),
+                        "executable_path": str(executable), "working_directory": working_directory,
                         "combined_log_path": str(log), "combined_log_bytes": identity(log)["bytes"],
                         "combined_log_sha256": identity(log)["sha256"]}
                 write_json(terminal, data)
                 terminals[name] = (terminal, data)
                 manifest["launches"][name] = {"terminal": terminal.name, "terminal_identity": identity(terminal),
-                                               "bindings": bindings.name, "report": identity(report)}
+                                               "bindings": bindings.name, "report": identity(report),
+                                               "arguments": command, "working_directory": working_directory}
             write_json(args.candidate_manifest, manifest)
             self.assertEqual(chat.check_launches(args, identity(args.lock), reference, q4), chat.PACKED)
             with self.assertRaisesRegex(ValueError, "intended candidate"):
                 chat.check_launches(args, identity(args.lock), {"candidate_payload": server}, q4)
+            terminal, data = terminals["reference_repeat"]
+            approved = manifest["launches"]["reference_repeat"]
+
+            def check_modified_terminal(modified, message, *, approve_modified_argv=False):
+                terminal.write_bytes(canonical(modified))
+                approved["terminal_identity"] = identity(terminal)
+                approved["arguments"] = modified["arguments"] if approve_modified_argv else data["arguments"]
+                args.candidate_manifest.write_bytes(canonical(manifest))
+                with self.assertRaisesRegex(ValueError, message):
+                    chat.check_launches(args, identity(args.lock), reference, q4)
+
+            for key in limits["reference"]:
+                with self.subTest(job_limit=key):
+                    check_modified_terminal(dict(data, **{key: data[key] + 1}), "approved Job limits")
+                    check_modified_terminal({k: v for k, v in data.items() if k != key}, "approved Job limits")
+            unapproved = list(data["arguments"])
+            config = unapproved.index("--config")
+            unapproved[config + 1] = str(folder / "other-config.json")
+            check_modified_terminal(dict(data, arguments=unapproved), "approved evaluator command")
+            check_modified_terminal(dict(data, working_directory=str(folder)), "approved evaluator command")
+            check_modified_terminal(dict(data, arguments_redacted=True), "approved evaluator command")
+            wrong_module = ["tools.lfm3.reference_probe" if arg == "tools.lfm3.ffn_chat_quality" else arg
+                            for arg in data["arguments"]]
+            wrong_subcommand = list(data["arguments"])
+            wrong_subcommand[wrong_subcommand.index("-m") + 2] = "q4"
+            for invalid in (wrong_module, wrong_subcommand):
+                check_modified_terminal(dict(data, arguments=invalid), "evaluator module or subcommand",
+                                        approve_modified_argv=True)
+            missing_option = data["arguments"][:config] + data["arguments"][config + 2:]
+            check_modified_terminal(dict(data, arguments=missing_option), "evaluator options", approve_modified_argv=True)
+            approved["arguments"] = data["arguments"]
+            terminal.write_bytes(canonical(data))
+            approved["terminal_identity"] = identity(terminal)
+            args.candidate_manifest.write_bytes(canonical(dict(manifest, schema="candle.lfm3.ffn-comparison-inputs.v1")))
+            with self.assertRaisesRegex(ValueError, "v2 manifest"):
+                chat.check_launches(args, identity(args.lock), reference, q4)
+            for field, value in (("error", "cleanup failure"), ("resumed", False)):
+                with self.subTest(terminal_field=field):
+                    terminal.write_bytes(canonical(dict(data, **{field: value})))
+                    manifest["launches"]["reference_repeat"]["terminal_identity"] = identity(terminal)
+                    args.candidate_manifest.write_bytes(canonical(manifest))
+                    with self.assertRaisesRegex(ValueError, "expected a successful bounded terminal"):
+                        chat.check_launches(args, identity(args.lock), reference, q4)
+            incomplete = {field: value for field, value in data.items() if field != "error"}
+            terminal.write_bytes(canonical(incomplete))
+            manifest["launches"]["reference_repeat"]["terminal_identity"] = identity(terminal)
+            args.candidate_manifest.write_bytes(canonical(manifest))
+            with self.assertRaisesRegex(ValueError, "expected a successful bounded terminal"):
+                chat.check_launches(args, identity(args.lock), reference, q4)
+            terminal.write_bytes(canonical(data))
+            manifest["launches"]["reference_repeat"]["terminal_identity"] = identity(terminal)
             repeat_report = args.reference_repeat
             repeat_launch = manifest["launches"]["reference_repeat"]
             args.reference_repeat = args.reference
@@ -311,6 +472,39 @@ class EvaluationTest(unittest.TestCase):
             args.candidate_manifest.write_bytes(canonical(manifest))
             with self.assertRaisesRegex(ValueError, "distinct bounded launches"):
                 chat.check_launches(args, identity(args.lock), reference, q4)
+
+    def test_approved_evaluator_commands_reach_the_real_cli_parsers(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            commands = (
+                (chat, "reference", "reference", chat.REFERENCE_PATHS, "--packed"),
+                (chat, "q4", "q4", chat.Q4_PATHS, None),
+                (recovery, "run", "reference",
+                 (*chat.REFERENCE_PATHS, "development", "development-terminal", "retuned"), "--retuned"),
+            )
+            for module, action, lane, options, payload_flag in commands:
+                with self.subTest(module=module.__name__, action=action):
+                    folder = root / action
+                    folder.mkdir()
+                    argv = ["-B", "-X", "faulthandler", "-m", module.__name__]
+                    if module is chat:
+                        argv.append(action)
+                    argv.extend(("--split", "held_out"))
+                    for option in (*options, "tokenizer", "output"):
+                        argv.extend((f"--{option}", str(folder / option)))
+                    self.assertEqual(chat.evaluation_entry_point(argv, lane),
+                                     (Path(module.__file__).name, payload_flag))
+
+                    def complete(args):
+                        if action == "q4":
+                            args.server_log.write_text("fixture server log", encoding="utf-8")
+                        return {"fixture": True}
+
+                    with patch.object(module, action, side_effect=complete) as dispatch, patch.object(
+                            module.sys, "argv", [module.__name__, *argv[5:]]), redirect_stdout(StringIO()):
+                        module.main()
+                    dispatch.assert_called_once()
+                    self.assertEqual(json.loads((folder / "output").read_bytes()), {"fixture": True})
 
     def test_output_admission_prevents_dispatch_and_incomplete_publication(self):
         with TemporaryDirectory() as directory:

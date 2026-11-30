@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import redirect_stdout
+from hashlib import sha256
 import importlib
 import json
 import math
@@ -11,16 +12,19 @@ import sys
 import time
 import types
 
-from tools.lfm3.compare_probes import read_object
+from tools.lfm3.compare_probes import read_object, reject_constant, unique_object
 from tools.lfm3.reference_probe import verify_inputs
 
-from .ternary.contract import bind, check_bound, child, identity, write_json
+from .ternary.contract import bind, canonical, check_bound, child, identity, write_json
 
 LAYERS = (0, 12, 23)
 BLOCK = 512
 GROUP = 128
 ROW_TILE = 128
 SCHEMA = "candle.lfm3.ffn-sensitivity.v1"
+COMPLETION_SCHEMA = "candle.lfm3.ffn-sensitivity-cpu-completion.v1"
+LAYOUT = "row-major/224-bit-per-128/PTQ1_0/512-signed-hadamard"
+INPUT_PATHS = ("config", "weights", "tokenizer", "cases", "bindings", "model-code", "transformers-src")
 WEIGHTS = {"bytes": 3457635448, "sha256": "135922caef64e81e52af88ede8b7c3ddaa9d6da220a9737fb3065275dbfb4330"}
 CONFIG_SHA = "8c6ae8b8f6d88c87cfb98cf4b5e34e943d0ee07e24215c4121b3159a46e1399d"
 TOKENIZER_SHA = "7e226e34bface23ccf6e495d157bf77186c1c30a7659880e1a8994db528c3701"
@@ -254,7 +258,120 @@ def load_model(torch, args, device):
     return model.to(device)
 
 
+def verify_reference_inputs(args, interpreter):
+    source = Path(__file__).parent
+    required = [args.config, args.weights, args.tokenizer, args.cases, interpreter, Path(__file__),
+                source / "compare_probes.py", source / "reference_probe.py", source / "ternary/contract.py",
+                args.transformers_src / "transformers/__init__.py"]
+    required.extend(args.model_code / name for name in ("modeling_lfm3.py", "configuration_lfm3.py", "lfm3_conv.py"))
+    verify_inputs(args.bindings, required)
+    if (identity(args.config)["sha256"] != CONFIG_SHA or identity(args.tokenizer)["sha256"] != TOKENIZER_SHA):
+        raise ValueError("the selected LFM3 config or tokenizer differs")
+    binding, _ = read_object(args.bindings)
+    root = args.bindings.resolve().parent
+    if not any((root / name).resolve() == args.weights.resolve() and entry == WEIGHTS
+               for name, entry in binding["files"].items()):
+        raise ValueError("the selected LFM3 weights are absent from the pinned binding")
+
+
+def cpu_completion(packed, job_path):
+    """Verify the producing Job and its finished CPU output without loading the teacher."""
+    job, _ = read_object(job_path)
+    if (job.get("contract") != "candle-lfm2-vl-bounded-oracle-v1"
+            or type(job.get("child_exit_code")) is not int or job["child_exit_code"] != 0
+            or job.get("termination_reason") != "exited" or "error" not in job or job["error"] is not None
+            or any(type(job.get(field)) is not int or job[field] <= 0 for field in
+                   ("pid", "timeout_seconds", "max_job_memory_bytes"))
+            or any(job.get(field) is not True for field in
+                   ("job_assigned", "assigned_before_resume", "resumed", "pid_absent_after_cleanup"))):
+        raise ValueError("sensitivity replay requires a successful CPU Job and verified cleanup")
+
+    argv = job.get("arguments")
+    if not isinstance(argv, list) or any(not isinstance(arg, str) for arg in argv):
+        raise ValueError("CPU Job is missing the sensitivity fitter command")
+    entry = ["-m", "tools.lfm3.ffn_sensitivity"]
+    if argv[:4] == ["-B", "-X", "faulthandler", "-m"]:
+        argv = argv[3:]
+    elif argv[:1] == ["-B"]:
+        argv = argv[1:]
+    options = argv[2:]
+    flags, values = options[::2], options[1::2]
+    required = {f"--{name}" for name in (*INPUT_PATHS, "device", "output")}
+    if (job.get("arguments_redacted") is not False or argv[:2] != entry
+            or len(flags) != len(values) or len(flags) != len(set(flags))
+            or set(flags) - {"--threads"} != required
+            or any(not value or value.startswith("--") for value in values)):
+        raise ValueError("CPU Job must run the sensitivity fitter without replay options")
+    arguments = dict(zip(flags, values, strict=True))
+    cwd = Path(job["working_directory"])
+    output = (cwd / arguments["--output"]).resolve()
+    if (arguments["--device"] != "cpu" or not cwd.is_absolute()
+            or cwd.resolve() != Path(__file__).resolve().parents[2]
+            or packed.resolve() != output / "packed"):
+        raise ValueError("CPU Job did not produce the selected packed sensitivity directory")
+    inputs = argparse.Namespace(**{name.replace("-", "_"): cwd / arguments[f"--{name}"] for name in INPUT_PATHS})
+
+    report_path = output / "report.json"
+    if not report_path.is_file():
+        raise ValueError("CPU sensitivity report is missing; the packed run is incomplete")
+    report, _ = read_object(report_path)
+    log = Path(job["combined_log_path"]).read_bytes()
+    if len(log) != job["combined_log_bytes"] or sha256(log).hexdigest() != job["combined_log_sha256"]:
+        raise ValueError("CPU Job log differs from the terminal receipt")
+    results = [line for line in log.decode("utf-8-sig").splitlines() if line.lstrip().startswith("{")]
+    if (len(results) != 1 or canonical(json.loads(results[0], object_pairs_hook=unique_object,
+                                                  parse_constant=reject_constant)) != canonical(report)):
+        raise ValueError("CPU Job log does not bind the completed sensitivity report")
+
+    manifest_path = child(packed, "manifest.json")
+    manifest, manifest_sha = read_object(manifest_path)
+    packed_identity = identity(manifest_path)
+    cases = identity(inputs.cases)
+    if (manifest.get("schema") != SCHEMA or manifest.get("weights") != WEIGHTS or manifest.get("cases") != cases
+            or manifest.get("layout") != LAYOUT or packed_identity["sha256"] != manifest_sha
+            or set(manifest["files"]) != {f"{name}.ptq1" for name in roles()}):
+        raise ValueError("PTQ1 sensitivity manifest differs from the frozen inputs or projection inventory")
+    individual = report.get("individual")
+    if (report.get("schema") != SCHEMA or report.get("device") != "cpu" or report.get("layers") != list(LAYERS)
+            or report.get("packed_manifest") != packed_identity
+            or not isinstance(individual, dict) or set(individual) != set(roles())
+            or any(not isinstance(scores, dict) or not scores.get("cases")
+                   for scores in (report.get("teacher"), report.get("candidate"), *individual.values()))):
+        raise ValueError("CPU sensitivity report does not qualify the completed packed manifest")
+    check_bound(packed, manifest["files"])
+
+    interpreter = Path(job["executable_path"])
+    if identity(interpreter) != {"sha256": job["executable_sha256"], "bytes": job["executable_bytes"]}:
+        raise ValueError("CPU sensitivity interpreter differs from the Job receipt")
+    verify_reference_inputs(inputs, interpreter)
+    return {"schema": COMPLETION_SCHEMA, "terminal_path": str(job_path.resolve()), "terminal": identity(job_path),
+            "report": identity(report_path), "bindings": identity(inputs.bindings), "cases": cases,
+            "packed_manifest": packed_identity}
+
+
+def verify_replay(args):
+    if args.cpu_completion is None:
+        raise ValueError("--packed requires --cpu-completion from a successful CPU sensitivity run")
+    saved, _ = read_object(args.cpu_completion)
+    if saved.get("schema") != COMPLETION_SCHEMA or saved.get("cases") != identity(args.cases):
+        raise ValueError("CPU sensitivity completion does not bind the selected cases")
+    terminal = Path(saved.get("terminal_path", ""))
+    if not terminal.is_absolute() or not terminal.is_file():
+        raise ValueError("CPU sensitivity Job terminal is missing from its recorded path")
+    if saved.get("terminal") != identity(terminal):
+        raise ValueError("CPU sensitivity terminal differs from the completion record")
+    if saved != cpu_completion(args.packed, terminal):
+        raise ValueError("CPU sensitivity completion differs from the verified run")
+
+
 def run(args, raw):
+    compress = args.packed is None
+    if compress:
+        if args.device != "cpu" or args.cpu_completion is not None:
+            raise ValueError("a fresh sensitivity fit requires CPU; --cpu-completion is for --packed replay")
+    else:
+        verify_replay(args)
+
     import numpy as np
     import torch
     from tokenizers import Tokenizer
@@ -269,6 +386,7 @@ def run(args, raw):
         torch.cuda.reset_peak_memory_stats()
     cases = encode_cases(Tokenizer.from_file(str(args.tokenizer)), raw)
     output = args.output
+    output.mkdir()
     write_json(output / "token-cases.json", cases)
     timer = time.perf_counter()
     with torch.inference_mode():
@@ -283,21 +401,12 @@ def run(args, raw):
         modules = {name: model.get_submodule(name) for name in roles()}
         print("Scoring held-out teacher cases", file=sys.stderr, flush=True)
         teacher = generate_scores(torch, model, cases["held_out"], cases["choice_ids"], device)
-        compress = args.packed is None
         if compress:
-            if device.type != "cpu":
-                raise ValueError("the first compression and quality run belongs on CPU")
             activation = calibrate(torch, model, modules, cases["calibration"], device)
             artifacts = output / "packed"
             artifacts.mkdir()
         else:
             artifacts = args.packed
-            manifest, _ = read_object(artifacts / "manifest.json")
-            if manifest["schema"] != SCHEMA or manifest["weights"] != WEIGHTS or manifest["cases"] != identity(args.cases):
-                raise ValueError("PTQ1 sensitivity manifest does not match the frozen inputs")
-            if set(manifest["files"]) != {f"{name}.ptq1" for name in roles()}:
-                raise ValueError("PTQ1 projection inventory differs")
-            check_bound(artifacts, manifest["files"])
             activation = {}
         start = time.perf_counter()
         stats = {}
@@ -316,14 +425,14 @@ def run(args, raw):
             files = bind(artifacts, [f"{name}.ptq1" for name in stats])
             if any(files[f"{name}.ptq1"]["bytes"] != result["bytes"] for name, result in stats.items()):
                 raise ValueError("PTQ1 pilot payload size differs")
-            write_json(artifacts / "manifest.json", {"schema": SCHEMA, "weights": weights_bound,
-                       "cases": identity(args.cases), "files": files, "projections": stats,
-                       "layout": "row-major/224-bit-per-128/PTQ1_0/512-signed-hadamard"})
             for name, module in modules.items():
                 projection_artifact(torch, np, module, None, child(artifacts, f"{name}.ptq1"), compress=False)
         candidate = generate_scores(torch, model, cases["held_out"], cases["choice_ids"], device)
         if device.type == "cuda":
             torch.cuda.synchronize()
+    if compress:
+        write_json(artifacts / "manifest.json", {"schema": SCHEMA, "weights": weights_bound,
+                   "cases": identity(args.cases), "files": files, "projections": stats, "layout": LAYOUT})
     return {"schema": SCHEMA, "device": args.device, "layers": list(LAYERS),
             "teacher": teacher, "candidate": candidate, "individual": individual,
             "teacher_load_seconds": load_seconds,
@@ -334,29 +443,28 @@ def run(args, raw):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("config", "weights", "tokenizer", "cases", "bindings", "model-code", "transformers-src", "output"):
+    if sys.argv[1:2] == ["seal-cpu-run"]:
+        parser = argparse.ArgumentParser(prog=f"{sys.argv[0]} seal-cpu-run", description=cpu_completion.__doc__)
+        for name in ("packed", "job", "output"):
+            parser.add_argument("--" + name, required=True, type=Path)
+        args = parser.parse_args(sys.argv[2:])
+        try:
+            write_json(args.output, cpu_completion(args.packed, args.job))
+        except (OSError, KeyError, TypeError, ValueError) as exc:
+            parser.exit(2, f"{exc}\n")
+        return
+
+    parser = argparse.ArgumentParser(description=__doc__, epilog="Seal a completed CPU fit with seal-cpu-run --help.")
+    for name in (*INPUT_PATHS, "output"):
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument("--device", choices=("cpu", "cuda"), required=True)
     parser.add_argument("--threads", choices=range(1, 9), default=6, type=int)
     parser.add_argument("--packed", type=Path)
+    parser.add_argument("--cpu-completion", type=Path)
     args = parser.parse_args()
-    required = [args.config, args.weights, args.tokenizer, args.cases, Path(__file__), Path(sys.executable),
-                args.transformers_src / "transformers/__init__.py"]
-    required.extend(args.model_code / name for name in ("modeling_lfm3.py", "configuration_lfm3.py", "lfm3_conv.py"))
     try:
-        verify_inputs(args.bindings, required)
-        if identity(args.config)["sha256"] != CONFIG_SHA or identity(args.tokenizer)["sha256"] != TOKENIZER_SHA:
-            raise ValueError("the selected LFM3 config or tokenizer differs")
-        binding, _ = read_object(args.bindings)
-        root = args.bindings.resolve().parent
-        if not any((root / name).resolve() == args.weights.resolve() and entry == WEIGHTS
-                   for name, entry in binding["files"].items()):
-            raise ValueError("the selected LFM3 weights are absent from the pinned binding")
-        if args.device == "cuda" and args.packed is None:
-            raise ValueError("CUDA replay requires the CPU-qualified PTQ1 artifact")
+        verify_reference_inputs(args, Path(sys.executable))
         raw, _ = read_object(args.cases)
-        args.output.mkdir()
         os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
         with redirect_stdout(sys.stderr):
             result = run(args, raw)

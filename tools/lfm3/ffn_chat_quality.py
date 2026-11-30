@@ -29,6 +29,9 @@ TOKENIZER_CONFIG_SHA = "bf028f813efc6137bc07ed045cafe71820df9a5e26a38e39954706ed
 INPUT_SCHEMA = "candle.lfm3.ffn-chat-cases.v1"
 LOCK_SCHEMA = "candle.lfm3.ffn-chat-inputs.v1"
 REPORT_SCHEMA = "candle.lfm3.ffn-chat-report.v1"
+COMPARISON_SCHEMA = "candle.lfm3.ffn-comparison-inputs.v2"
+REFERENCE_PATHS = ("lock", "bindings", "packed", "weights", "config", "model-code", "transformers-src")
+Q4_PATHS = ("lock", "server", "model", "server-log")
 FAMILIES = ("abstention", "parsing", "tool-arguments", "tool-result")
 CONTEXT = 256
 LIMIT = 48
@@ -383,8 +386,9 @@ def checked_terminal(path, report_path):
             or type(terminal.get("pid")) is not int or terminal["pid"] <= 0
             or type(terminal.get("child_exit_code")) is not int or terminal["child_exit_code"] != 0
             or terminal["termination_reason"] != "exited" or not start.tzinfo or not end.tzinfo or end <= start
+            or "error" not in terminal or terminal["error"] is not None
             or any(terminal.get(field) is not True for field in
-                   ("job_assigned", "assigned_before_resume", "pid_absent_after_cleanup"))
+                   ("job_assigned", "assigned_before_resume", "resumed", "pid_absent_after_cleanup"))
             or argument_path(terminal, "--output") != report_path.resolve()):
         raise ValueError(f"expected a successful bounded terminal for {report_path}")
     log_path = Path(terminal["combined_log_path"])
@@ -403,15 +407,54 @@ def checked_terminal(path, report_path):
     raise ValueError(f"bounded terminal did not record the completed report: {report_path}")
 
 
+def evaluation_entry_point(argv, lane):
+    """Identify the supported Python command and check all required CLI options."""
+    if not isinstance(argv, list) or any(not isinstance(arg, str) for arg in argv) or argv.count("-m") != 1:
+        raise ValueError("expected a runnable evaluator module command")
+    module = argv.index("-m")
+    if argv[:module] not in ([], ["-B"], ["-X", "faulthandler"], ["-B", "-X", "faulthandler"]):
+        raise ValueError("unexpected Python options for evaluator command")
+
+    command = argv[module + 1:]
+    if command[:2] == ["tools.lfm3.ffn_chat_quality", lane]:
+        paths = REFERENCE_PATHS if lane == "reference" else Q4_PATHS
+        options = command[2:]
+        source = "ffn_chat_quality.py"
+        payload_flag = "--packed" if lane == "reference" else None
+    elif lane == "reference" and command[:1] == ["tools.lfm3.ffn_w3_recovery"]:
+        paths = (*REFERENCE_PATHS, "development", "development-terminal", "retuned")
+        options = command[1:]
+        source, payload_flag = "ffn_w3_recovery.py", "--retuned"
+    else:
+        raise ValueError(f"unexpected evaluator module or subcommand for {lane}")
+
+    flags, values = options[::2], options[1::2]
+    expected = {f"--{name}" for name in (*paths, "tokenizer", "output", "split")}
+    if (len(flags) != len(values) or len(flags) != len(expected) or set(flags) != expected
+            or any(not value or value.startswith("--") for value in values)):
+        raise ValueError(f"missing, duplicate or unexpected evaluator options for {lane}")
+    if values[flags.index("--split")] != "held_out":
+        raise ValueError(f"launch did not use the held-out decoding command: {lane}")
+    return source, payload_flag
+
+
 def check_launches(args, lock_identity, reference, q4_report):
     manifest, _ = read_object(args.candidate_manifest)
-    if (manifest["schema"] != "candle.lfm3.ffn-comparison-inputs.v1" or manifest["input_lock"] != lock_identity
+    if manifest.get("schema") != COMPARISON_SCHEMA:
+        raise ValueError("comparison requires a v2 manifest with approved launch commands and limits")
+    if (manifest["input_lock"] != lock_identity
             or manifest["candidate_payload"] != reference["candidate_payload"]
             or manifest["q4_server"] != q4_report["server"]):
         raise ValueError("comparison reports differ from the intended candidate manifest")
     names = ("reference", "reference_repeat", "q4", "q4_repeat")
     if set(manifest["launches"]) != set(names):
         raise ValueError("comparison requires four distinct launch receipts")
+    limits = manifest.get("launch_limits")
+    limit_keys = ("timeout_seconds", "max_job_memory_bytes")
+    if (not isinstance(limits, dict) or set(limits) != {"reference", "q4"}
+            or any(not isinstance(profile, dict) or set(profile) != set(limit_keys) for profile in limits.values())
+            or any(type(value) is not int or value <= 0 for profile in limits.values() for value in profile.values())):
+        raise ValueError("comparison requires approved timeout and Job memory limits for each lane")
     seen, reports = set(), set()
     commands = {}
     for name in names:
@@ -427,6 +470,15 @@ def check_launches(args, lock_identity, reference, q4_report):
         if identity(report_path) != entry["report"] or identity(path) != entry["terminal_identity"]:
             raise ValueError(f"launch does not bind the supplied report: {name}")
         job = checked_terminal(path, report_path)
+        if any(type(job.get(key)) is not int or job[key] != limits[lane][key] for key in limit_keys):
+            raise ValueError(f"launch used different or missing approved Job limits: {name}")
+        approved_dir = entry.get("working_directory")
+        actual_dir = Path(job["working_directory"])
+        if (job.get("arguments_redacted") is not False or entry.get("arguments") != job["arguments"]
+                or not isinstance(approved_dir, str) or not Path(approved_dir).is_absolute()
+                or not actual_dir.is_absolute() or Path(approved_dir).resolve() != actual_dir.resolve()):
+            raise ValueError(f"launch did not match the approved evaluator command and directory: {name}")
+        source, payload_flag = evaluation_entry_point(job["arguments"], lane)
         launch = (job["pid"], datetime.fromisoformat(job["started_at_utc"]))
         if launch in seen:
             raise ValueError("comparison requires distinct bounded launches")
@@ -442,16 +494,19 @@ def check_launches(args, lock_identity, reference, q4_report):
         executable = {"bytes": job["executable_bytes"], "sha256": job["executable_sha256"]}
         source_files = (Path(__file__), Path(__file__).with_name(
             "ffn_sensitivity.py" if lane == "reference" else "ffn_q4_compare.py"))
+        if source == "ffn_w3_recovery.py":
+            source_files += (Path(__file__).with_name(source),)
         if (len(files) != len(bindings["files"]) or files.get(runtime) != executable
                 or any(source.resolve() not in files for source in source_files)):
             raise ValueError(f"launch is missing bound evaluator or interpreter bytes: {name}")
         expected = {"--lock": lock_identity, "--tokenizer": identity(args.tokenizer)}
         if lane == "reference":
-            argv = job["arguments"]
-            payload_flag = "--retuned" if "--retuned" in argv else "--packed"
             expected.update({payload_flag: manifest["candidate_payload"], "--weights": WEIGHTS})
             if argument_path(job, "--bindings") != bindings_path.resolve():
                 raise ValueError(f"launcher did not consume the reference bindings: {name}")
+            if payload_flag == "--retuned" and any(argument_path(job, option) not in files
+                                                    for option in ("--development", "--development-terminal")):
+                raise ValueError(f"recovery launch is missing bound development evidence: {name}")
         else:
             expected.update({"--server": manifest["q4_server"], "--model": CHECKPOINT})
         if any(files.get(argument_path(job, flag)) != bound for flag, bound in expected.items()):
@@ -461,9 +516,7 @@ def check_launches(args, lock_identity, reference, q4_report):
             if flag in argv:
                 index = argv.index(flag)
                 del argv[index:index + 2]
-        if "--split" not in argv or argv[argv.index("--split") + 1] != "held_out":
-            raise ValueError(f"launch did not use the held-out decoding command: {name}")
-        command = (job["executable_sha256"], argv)
+        command = (job["executable_sha256"], actual_dir.resolve(), argv)
         if commands.setdefault(lane, command) != command:
             raise ValueError(f"repeat changed its runtime or decoding options: {name}")
     return manifest["candidate_payload"]
@@ -544,8 +597,8 @@ def main():
     modes = parser.add_subparsers(dest="mode", required=True)
     options = {
         "freeze": (freeze, ("cases", "template", "tokenizer-config")),
-        "reference": (reference, ("lock", "bindings", "packed", "weights", "config", "model-code", "transformers-src")),
-        "q4": (q4, ("lock", "server", "model", "server-log")),
+        "reference": (reference, REFERENCE_PATHS),
+        "q4": (q4, Q4_PATHS),
         "compare": (compare, ("lock", "reference", "q4", "reference-repeat", "q4-repeat", "candidate-manifest")),
     }
     for name, (run, paths) in options.items():

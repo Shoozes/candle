@@ -155,11 +155,23 @@ separate Candle run.
 
 Use `python -B -m tools.lfm3.ffn_sensitivity --help` for the inputs.
 Pass a `candle.lfm3.reference-inputs.v1` file manifest covering the exact
-model, normalized config, tokenizer, frozen cases, runtime and probe. Run
-CPU first in a bounded Windows Job. The CUDA replay takes `--packed`
-pointing to the completed CPU artifact directory and reads back every file
-digest. The [retained CPU/CUDA driver](D:/Compact_Evidence/candle/runs/lfm3-ffn-sensitivity-20261129/run-reference-v4.ps1)
-shows the exact commands and limits.
+model, normalized config, tokenizer, frozen cases, runtime, probe and its
+local input-verification helpers. Run the CPU fit from the repository root
+in a bounded Windows Job. Once the Job exits and its cleanup receipt is
+available, seal the CPU fit in a fresh output file.
+
+```powershell
+python -B -m tools.lfm3.ffn_sensitivity seal-cpu-run --packed .\cpu-run\out\packed --job .\cpu-run\job.json --output .\cpu-run\cpu-completion.json
+```
+
+Supply both that `--packed` directory and `--cpu-completion` file to a
+replay. Before loading the teacher, replay checks the CPU terminal, the
+report in its log, the bound producer and inputs, and all nine packed files.
+The [retained CPU/CUDA driver](D:/Compact_Evidence/candle/runs/lfm3-ffn-sensitivity-20261129/run-reference-v4.ps1)
+records the historical commands and limits. Its evidence remains tied to
+the original source. A new generic replay needs a CPU fit and completion
+record that match the current producer. The single-w3 parity packet has its
+own admission and uses its existing sidecar.
 
 Use `python -B -m tools.lfm3.ffn_q4_compare --help` for the separate GGUF
 comparison. The [pinned LiquidAI GGUF](https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/blob/b3f2ae5d73cd3c91bf40e8ba752c648aa05dffdf/LFM3-1.7B-Q4_K_M.gguf)
@@ -197,7 +209,7 @@ precision decision.
 
 ### Bind a new comparison to its launches
 
-Use manifest schema `candle.lfm3.ffn-comparison-inputs.v1`. Record the
+Use manifest schema `candle.lfm3.ffn-comparison-inputs.v2`. Record the
 `input_lock`, intended `candidate_payload`, and `q4_server` as SHA-256 and
 byte-count objects. Set `bindings_sha256.reference` and `bindings_sha256.q4`
 to the SHA-256 of each lane's `files` object serialized with
@@ -205,14 +217,25 @@ to the SHA-256 of each lane's `files` object serialized with
 transform source, model file, tokenizer, lock, and Q4 server where applicable
 in the bound inputs. Use the same frozen bindings for both launches of a lane.
 
-The `launches` object names `reference`, `reference_repeat`, `q4`, and
-`q4_repeat`. Each entry gives `terminal` and `bindings` paths relative to
-the manifest and the `terminal_identity` and `report` SHA-256 and byte-count
-objects. Each terminal must record a separate successful Job, its output path,
-the combined log digest, and the final report digest in that log. The regrader
-decodes the tokens, checks their stopping boundary, applies the frozen answer
-contract, and recomputes choice loss from the retained margin. Keep this loss
-as an auxiliary diagnostic when selecting future compression candidates.
+Before launching, record the approved `launch_limits.reference` and
+`launch_limits.q4` profiles with positive integer `timeout_seconds` and
+`max_job_memory_bytes`. Record the full Python `arguments` array and absolute
+`working_directory` for each of `launches.reference`, `launches.reference_repeat`,
+`launches.q4`, and `launches.q4_repeat`. Use `-B -X faulthandler -m
+tools.lfm3.ffn_chat_quality reference` or `q4`, with `--split held_out` and
+separate option and value arguments. For a retuned reference use
+`-B -X faulthandler -m tools.lfm3.ffn_w3_recovery` with the held-out options
+and the bound development report and Job terminal.
+
+After the runs, add `terminal` and `bindings` paths relative to the manifest
+and the `terminal_identity` and `report` SHA-256 and byte-count objects. The
+verifier checks each receipt against the preapproved limits, argument array,
+and working directory. Each receipt must record a separate successful Job,
+its output path, the combined log digest, and the report digest in that log.
+The regrader decodes the tokens, checks their stopping boundary, applies the
+frozen answer contract, and recomputes choice loss from the retained margin.
+Earlier v1 decisions retain their original evidence and verifier. A new
+precision decision requires v2.
 
 ## Calibrate layer 0 w3 on parsing answers
 
@@ -289,3 +312,5 @@ AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-ffn-chat-quality | change=r
 AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-w3-recovery | change=record parsing-only calibration and the CPU admission gate
 AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-real-admission | change=document how to replay the model-free admission command
 AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-real-loader | change=show how to verify and execute the frozen CPU parity packet
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-evaluator-launch-bindings | change=document the approved v2 comparison manifest and runnable evaluator commands
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-sensitivity-replay-admission | change=document sealing and checking the completed CPU sensitivity fit

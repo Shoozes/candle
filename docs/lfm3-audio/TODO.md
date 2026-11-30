@@ -41,6 +41,10 @@ implementation, catalog repair or qualification packet remains in this slice.
    precision adoption still require their own verification and
    [capability comparison](TERNARY.md#bind-a-new-comparison-to-its-launches).
 
+- A future [generic sensitivity replay](TERNARY.md#run-the-lfm3-17b-ffn-sensitivity-pilot)
+  needs its own selection and a CPU completion record bound to the current
+  producer. The existing single-w3 packet keeps its own admission.
+
 ## Next bounded consumer step: voice gap/source-matrix review; not dispatched
 
 - What/why: Reconcile the voice-specific Edge return, when available, with the
@@ -72,3 +76,5 @@ None reopens the completed D1 milestone or changes its frozen packages.
 ---
 AI-edited: 2026-10-29 | agent=Codex/root | task=lfm3-catalog-closure-publish | change=save the closed catalog gate and consumer-owned planning boundary
 AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-mixed-runtime-publish | change=save the scoped packed CPU, evidence and parity handoff
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-evaluator-launch-bindings | change=close the evaluator binding prerequisite and retain the CPU run and sensitivity gates
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-sensitivity-replay-admission | change=close the model-free replay repair and retain the next CPU parity gate

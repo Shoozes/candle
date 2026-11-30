@@ -139,6 +139,10 @@ The nine-projection policy raised choice loss and lost the abstention case
 that Q4_K_M passed. Layer 0 `w3` was the strongest isolated result on this
 small screen and proceeded to the chat quality batch. [Terminal evidence](D:/Compact_Evidence/candle/runs/lfm3-ffn-sensitivity-20261129/summary.json).
 
+A new generic sensitivity replay requires the [completed CPU fit seal](TERNARY.md#run-the-lfm3-17b-ffn-sensitivity-pilot)
+before loading the teacher. This preflight has model-free proof. The
+historical pilot and single-w3 parity packet keep their original evidence.
+
 ## LFM3 layer 0 w3 chat quality
 
 The CPU gate reused the retained layer 0 `w3` bytes and the pinned LiquidAI
@@ -670,3 +674,4 @@ The old disk cleanup batch remains unapproved and untouched.
 ---
 AI-edited: 2026-10-29 | agent=Codex/root | task=lfm3-catalog-closure-publish | change=bind the documentation delivery separately from consumer acceptance
 AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-mixed-runtime-publish | change=save the scoped packed CPU, evidence and parity handoff
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-sensitivity-replay-admission | change=record the new preflight and its verification boundary

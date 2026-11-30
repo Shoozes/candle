@@ -1,5 +1,34 @@
 # LFM3-Audio completion history
 
+## Generic LFM3 sensitivity replay verifies CPU completion before loading
+
+The owner can seal the finished CPU sensitivity fit after bounded Job
+cleanup. The seal binds the report in the Job log, the prior producer and
+its inputs, and the nine-projection manifest. The replay checks those
+identities and the packed file digests before importing the model runtime.
+Model-free tests verify the seal and refuse missing or unsuccessful Jobs,
+missing or detached reports, a stale producer, and changed payloads. The
+retained single-w3 artifact and historical sensitivity results retain their
+original proof.
+
+## LFM3 precision comparisons bind approved Windows Job limits and commands
+
+The v2 comparison manifest requires the approved time, Job memory cap,
+working directory, and complete Python argument array for both runs of each
+lane. The verifier checks the reference and Q4 subcommands and the retuned
+reference command, including its bound development evidence. Model-free tests
+exercise all three real CLI parsers and reject mismatched caps, commands,
+and incomplete receipts. Historical precision results retain their original
+scope. CUDA and the 24 held-out cases remain held.
+
+## LFM3 evaluator terminal acceptance tightened
+
+The chat comparison and recovery verifier now require a resumed Windows Job
+and an explicit null launcher error. Model-free tests reject a non-null
+error, a missing error field, and a child that never resumed. Both retained
+development terminals still verify as process records. Their precision
+decisions retain their original evidence and scope.
+
 ## LFM3 real-checkpoint CPU loader and oracle ready
 
 The direct source-and-sidecar loader passed the native model-free admission
@@ -550,3 +579,5 @@ publication ran. See STATUS for the exact qualification boundary.
 ---
 AI-edited: 2026-10-29 | agent=Codex/root | task=lfm3-catalog-closure-publish | change=bind the scoped closure delivery without extending consumer qualification
 AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-mixed-runtime-publish | change=save the scoped packed CPU, evidence and parity handoff
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-evaluator-launch-bindings | change=record model-free comparison command and Job-limit verification
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-sensitivity-replay-admission | change=record the CPU completion seal and model-free replay refusal proof
