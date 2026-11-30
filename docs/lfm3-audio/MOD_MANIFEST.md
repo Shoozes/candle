@@ -34,6 +34,8 @@ MVP inventories or consumer pins.
 - `tools/lfm3/test_cpu_handoff.py`
 - `tools/lfm3/verify_bundle_run.py`
 - `tools/lfm3/test_bundle_run.py`
+- `tools/lfm3/verify_device_run.py`
+- `tools/lfm3/test_device_run.py`
 - `tools/lfm3/reference_probe.py`
 - `tools/lfm3/ffn_pilot_cases.json`
 - `tools/lfm3/ffn_sensitivity.py`

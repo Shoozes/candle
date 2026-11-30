@@ -109,8 +109,8 @@ At base `140727ca`, the CPU result verifier now rejects malformed host
 memory counters and plan byte limits. The regression covers raw JSON
 `1e400`, booleans, floats, and negative counts. The CLI leaves no result
 file after refusal and accepts valid integer receipts. All 62 focused
-model-free Python tests passed. Both 8 GiB inference plans remain pending
-their host admission, with the raw bundle first.
+model-free Python tests passed. Both 8 GiB plans were pending host admission
+at that checkpoint, with the raw bundle first.
 
 Recheck reproduced an offline acceptance gap for a blocked preflight with
 active Python workers. The verifier now requires the stock quiet-host report,
@@ -125,6 +125,44 @@ staging without claiming an attempt. A harmless bounded child exited `0`
 and released its process. The runner retained its Job and postflight
 evidence and returned the fixture verifier's deliberate exit `23`.
 [Runner lifecycle controls](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/runner-v3-lifecycle-controls.json).
+
+The independent raw-bundle CPU run passed at 7 GiB with a 2 GiB host reserve
+and eight freshly verified GenAce workers. Four prefill rows and one cached
+decode row matched all five top IDs and 40 logits exactly. Reset, 285 dense
+F32 tensors, one packed PTQ1_0 tensor, and the shared embedding/output table
+verified. The Job exited `0`, peaked at 6.409 GiB, and released its process.
+[Raw parity receipt](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/inference-raw-7g/parity.json).
+
+The frozen GGUF CPU Job matched the raw Job directly at all five top IDs
+and 40 selected logits. Reset, 285 dense tensors, one packed PTQ1_0 tensor,
+and the shared embedding/output table also matched. With eight verified
+GenAce workers present, the Job exited `0` in 322.91 seconds, peaked at
+6.409 GiB under the 7 GiB cap, and released its process. The 2 GiB host
+reserve stayed in force.
+[GGUF-to-raw parity receipt](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/inference-gguf-7g/parity.json).
+
+The GGUF CLI now uses the packed device loader with `--cuda`. The Windows
+release build targeting SM 89 and all five CLI tests passed. The sealed 4090
+plan uses the verified GGUF CPU log as its reference. The monitor recorded
+device samples and verified Job cleanup with a harmless child. Stock CUDA
+admission refused live Python workers before the model Job started.
+[Binary receipt](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cuda-20261130/cuda-binary-identity.json) ·
+[Admission record](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cuda-20261130/admission-recheck.json).
+
+Recheck found that CUDA verification accepted decimal byte counters in the
+saved host report when their values matched integer observations. The
+verifier now requires positive integers in both records. The resealed plan
+keeps the same binary and CPU reference. [Verifier recheck](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cuda-20261130/verifier-recheck.json).
+
+The CUDA runner now saves the sample that trips the VRAM ceiling. A harmless
+Windows Job stopped and released its process when the fixture reported
+17 GiB against the 16 GiB ceiling. The model attempt remains unused.
+[VRAM stop control](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cuda-20261130/gpu-stop-control.json).
+
+The exact CUDA executable verified the pinned GGUF manifest and all 286
+tensors with GPU visibility disabled. The admission-only Job exited `0`
+and released without allocating model tensors. Stock production admission
+still found eight Python workers. [Native admission control](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cuda-20261130/native-admission-control/check.json).
 
 ## LFM3-1.7B single-w3 checkpoint admission
 
@@ -794,3 +832,12 @@ AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-host-counter-verification |
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-frozen-trace-order | change=record admission and raw-first refusal controls
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-admission-recheck | change=record blocked preflight regression and stock launch controls
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-runner-lifecycle | change=record late refusal cleanup and terminal Job evidence
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-device-acceptance | change=record the verified offline acceptance boundary
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-device-preflight-freshness | change=record the preflight timing controls and suite result
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-raw-7g | change=record the lower-cap binding and stock refusal
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-verified-workers | change=record exact Windows raw CPU parity and process cleanup
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-raw-parity | change=record exact GGUF-to-raw Windows CPU parity and cleanup
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-cuda | change=record the compiled GGUF CUDA path and outstanding host admission
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cuda-recheck | change=record the native preflight regression and preserved binary binding
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cuda-stop-evidence | change=record model-free VRAM stop and diagnostic retention
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cuda-native-admission | change=record manifest acceptance and clean release on the CUDA executable

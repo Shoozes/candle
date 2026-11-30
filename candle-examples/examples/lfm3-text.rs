@@ -29,8 +29,8 @@ struct Args {
     /// Independent Windows CPU bundle with the pinned BF16 and PTQ1_0 weights.
     #[arg(long, conflicts_with_all = ["packed_manifest", "real_admission", "config", "weights", "cuda"])]
     real_bundle: Option<PathBuf>,
-    /// Independent Windows CPU GGUF package with the pinned single-w3 weights.
-    #[arg(long, requires = "gguf_manifest_sha256", conflicts_with_all = ["real_bundle", "packed_manifest", "real_admission", "config", "weights", "cuda"])]
+    /// Independent GGUF package with the pinned single-w3 weights.
+    #[arg(long, requires = "gguf_manifest_sha256", conflicts_with_all = ["real_bundle", "packed_manifest", "real_admission", "config", "weights"])]
     real_gguf: Option<PathBuf>,
     /// SHA-256 of the selected GGUF package manifest.
     #[arg(long, requires = "real_gguf")]
@@ -139,25 +139,29 @@ fn run(args: Args) -> Result<Report> {
         bail!("--packed-manifest is mutually exclusive with dense inputs and CUDA");
     }
     let started = Instant::now();
-    let (config, model, packed_metadata) = if args.real_admission.is_some() {
+    let (config, model, packed_metadata) = if args.real_admission.is_some()
+        || args.real_gguf.is_some()
+        || args.real_bundle.is_some()
+    {
         if args.cuda.is_some() && !cfg!(feature = "cuda") {
             bail!("real packed LFM3 --cuda requires a build with the cuda feature");
         }
-        let checkpoint = open_real(&args)?;
+        let checkpoint = if let Some(path) = args.real_gguf.as_ref().or(args.real_bundle.as_ref()) {
+            let checkpoint = match args.gguf_manifest_sha256.as_deref() {
+                Some(digest) => RealW3Checkpoint::open_gguf_bundle(path, digest)
+                    .with_context(|| format!("load real LFM3 GGUF bundle {}", path.display()))?,
+                None => RealW3Checkpoint::open_bundle(path)
+                    .with_context(|| format!("load real LFM3 bundle {}", path.display()))?,
+            };
+            validate_inputs(&args, checkpoint.config())?;
+            checkpoint
+        } else {
+            open_real(&args)?
+        };
         let (config, model, metadata) = match args.cuda {
             Some(ordinal) => checkpoint.into_model_on_device(&Device::new_cuda(ordinal)?)?,
             None => checkpoint.into_model()?,
         };
-        (config, model, Some(metadata))
-    } else if let Some(path) = args.real_gguf.as_ref().or(args.real_bundle.as_ref()) {
-        let checkpoint = match args.gguf_manifest_sha256.as_deref() {
-            Some(digest) => RealW3Checkpoint::open_gguf_bundle(path, digest)
-                .with_context(|| format!("load real LFM3 GGUF bundle {}", path.display()))?,
-            None => RealW3Checkpoint::open_bundle(path)
-                .with_context(|| format!("load real LFM3 bundle {}", path.display()))?,
-        };
-        validate_inputs(&args, checkpoint.config())?;
-        let (config, model, metadata) = checkpoint.into_model()?;
         (config, model, Some(metadata))
     } else if let Some(path) = &args.packed_manifest {
         let bundle = PackedBundle::load(path)
@@ -204,7 +208,7 @@ fn run(args: Args) -> Result<Report> {
         DeviceLocation::Metal { .. } => bail!("LFM3 text probe requires CPU or CUDA"),
     };
     let packed_device =
-        (args.real_admission.is_some() && device.is_cuda()).then(|| device_label.clone());
+        (packed_metadata.is_some() && device.is_cuda()).then(|| device_label.clone());
     device.synchronize()?;
     let load_ms = started.elapsed().as_millis();
 
@@ -486,7 +490,7 @@ mod tests {
     }
 
     #[test]
-    fn gguf_trace_requires_a_digest_and_refuses_other_inputs_or_cuda() -> Result<()> {
+    fn gguf_trace_accepts_cuda_with_a_digest_and_refuses_other_inputs() -> Result<()> {
         let trace = [
             "lfm3-text",
             "--tokens",
@@ -504,11 +508,17 @@ mod tests {
         assert!(args.check_cache);
         assert_eq!(args.real_gguf, Some(PathBuf::from("bundle")));
         assert_eq!(args.gguf_manifest_sha256.as_deref(), Some("digest"));
+        let cuda_args =
+            Args::try_parse_from(trace.into_iter().chain(input).chain(["--cuda", "0"]))?;
+        assert_eq!(cuda_args.cuda, Some(0));
+        #[cfg(not(feature = "cuda"))]
+        assert!(run(cuda_args)
+            .err()
+            .is_some_and(|error| error.to_string().contains("build with the cuda feature")));
         for incomplete in ["--real-gguf", "--gguf-manifest-sha256"] {
             assert!(Args::try_parse_from(trace.into_iter().chain([incomplete, "value"])).is_err());
         }
         for conflict in [
-            ["--cuda", "0"],
             ["--weights", "source.safetensors"],
             ["--config", "config.json"],
             ["--real-bundle", "raw"],

@@ -232,6 +232,36 @@ class BundleRunTest(TestCase):
                 with self.assertRaisesRegex(ValueError, "does not prove stock quiet-host admission"):
                     self.check_result()
 
+    def test_worker_exception_requires_matching_plan_sample_and_identities(self):
+        self.seal_run()
+        approval_path, worker_path = self.root / "approval.json", self.root / "workers.json"
+        approval = {"schema": "candle.lfm3.cpu-worker-approval.v1", "scope": "verified-genace-python-only",
+                    "plan_sha256": self.plan_sha, "classifier_sha256": "e" * 64}
+        approval_sha = self.put(approval_path, approval)["sha256"]
+        host, _ = read_object(self.host)
+        host["admission"].update(status="blocked", quiet_host=False, python_processes_absent=False)
+        record = {"pid": 123, "parent_pid": 456, "started_at_utc": "2026-11-30T19:00:00Z"}
+        host["python_processes"] = [{**record, "name": "python", "path": sys.executable}]
+        proof = {"schema": "candle.lfm3.cpu-worker-admission.v1", "preflight_sha256": self.put(self.host, host)["sha256"],
+                 "verified_at_utc": "2026-11-30T20:00:01Z", "admitted": True, "refusals": [],
+                 "approval_sha256": approval_sha, "plan_sha256": self.plan_sha,
+                 "classifier_sha256": approval["classifier_sha256"], "workers": [{**record, "executable": sys.executable}]}
+        inputs = dict(worker_path=worker_path, approval_path=approval_path, approval_sha=approval_sha, plan_sha=self.plan_sha)
+        arguments = (self.plan, self.case, self.reference, self.job, self.log, self.host, 3)
+        worker_sha = self.put(worker_path, proof)["sha256"]
+        result = verify_result(*arguments, **inputs)
+        self.assertEqual(result["worker_admission_sha256"], worker_sha)
+        self.assertEqual(result["worker_approval_sha256"], approval_sha)
+        self.assertEqual(result["preflight_status"], "blocked")
+        for field, value in (("plan_sha256", "0" * 64), ("preflight_sha256", "0" * 64),
+                             ("verified_at_utc", "2026-11-30T20:00:03Z"), ("refusals", [123]), ("workers", [])):
+            with self.subTest(field=field):
+                self.put(worker_path, {**proof, field: value})
+                with self.assertRaisesRegex(ValueError, "CPU worker admission does not"):
+                    verify_result(*arguments, **inputs)
+        with self.assertRaisesRegex(ValueError, "requires the approval file and its digest"):
+            verify_result(*arguments, worker_path=worker_path)
+
     def test_cli_refuses_invalid_preflight_without_writing_a_result(self):
         self.seal_run()
         output = self.root / "verification.json"

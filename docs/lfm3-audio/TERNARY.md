@@ -214,8 +214,11 @@ shared table, one 3,440,640-byte PTQ1_0 tensor, and 285 dense F32 tensors.
 The Job cap must be a positive integer byte count. The host reserve,
 available physical memory, and commit headroom must be nonnegative integer
 byte counts. The verifier checks these before comparing headroom to the
-approved floor. It also requires the stock `review` status, both quiet-host
-and Python-absence flags, and an empty Python census.
+approved floor. Stock verification requires `review`, quiet-host and
+Python-absence flags, and an empty Python census. An approved concurrent
+CPU run supplies `--worker-admission`, `--worker-approval`, and
+`--worker-approval-sha256`. The verifier binds the approval to the plan,
+then matches the classified workers to the saved preflight census.
 It compares all five top IDs and 40 finite logits to the saved Candle trace
 and reports peak Job memory. Keep the first terminal result for diagnosis.
 
@@ -256,12 +259,60 @@ checks the same five positions, resident weight counts, and Job cleanup.
 
 ### Run the frozen raw and GGUF CPU traces
 
-Use the [ordered Windows runner](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/run-frozen-trace-v3.ps1)
-with `-Lane Raw` first. `-Lane Gguf` requires a verified result bound to the
-raw plan and its terminal Job, runtime log, and preflight. Each lane creates
-its fixed attempt directory after fresh stock host admission, so a refusal
-leaves that attempt available. A concurrent worker exception requires
-separate approval and evidence bound to the exact plan.
+The [7 GiB raw runner](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/run-raw-7g-approved-workers.ps1)
+used the approved GenAce worker exception and sealed its first terminal result.
+The [7 GiB GGUF runner](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/run-gguf-7g-approved-workers.ps1)
+uses `-Lane Gguf` with its own approval and a 2 GiB host reserve. It rehashes
+the raw terminal evidence and the [direct raw reference](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/raw-to-gguf-cpu-handoff-7g.json),
+then verifies the live GenAce worker identities against its own preflight
+census. Admission refusal leaves the attempt available.
+
+### Verify an owned packed CUDA run offline
+
+For the unchanged GGUF package, the [bounded CUDA runner](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cuda-20261130/run-cuda-parity-v3.ps1)
+takes `-PlanSha` from the [resealed plan](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cuda-20261130/runtime-plan-v2.json).
+It uses the frozen GGUF arguments with `--cuda 0` and a direct reference from
+the verified GGUF CPU Job. The runner keeps a 7 GiB Job cap, 2 GiB host
+reserve, and 16 GiB device-wide VRAM ceiling. Its worker approval, if used,
+must bind this CUDA plan. The verifier checks residency on the selected
+CUDA device and compares the saved trace after the Job releases.
+If a sample exceeds the ceiling, the runner signals the owned Job and
+keeps the triggering sample in `vram-stop.json` beside the terminal receipt.
+
+Use `python -B -m tools.lfm3.verify_device_run case --help` to derive a
+comparison case from the sealed CPU handoff. Supply the selected CUDA ordinal.
+The command preserves the CPU Candle trace, including five positions, eight
+probe columns, chunk size four, and the `0.001` tolerance. It changes the
+candidate device label to `cuda:<ordinal>`.
+
+Before an approved launch, freeze and hash a `candle.lfm3.device-run-plan.v1`
+object with these fields.
+
+| Field | Required record |
+| --- | --- |
+| `cpu_handoff` | Path and SHA-256 of the verified handoff |
+| `source_receipt`, `executable` | Absolute paths, byte counts, and SHA-256s for the build source receipt and the selected executable |
+| `working_directory` | Absolute directory recorded by the bounded launcher |
+| `device` | `ordinal`, `name`, `uuid`, `driver_version`, and `runtime_version` |
+| `limits` | `timeout_seconds`, `max_job_memory_bytes`, `host_reserve_bytes`, `min_gpu_free_bytes`, `max_gpu_used_bytes`, and `max_preflight_age_seconds` for the selected run |
+
+The CUDA command uses the frozen CPU candidate arguments, including
+`--check-cache`, followed by `--cuda` and the approved ordinal. The owner
+records the exact Job and log and a `candle.lfm3.device-run-observations.v1`
+object with `plan_sha256`, `job_sha256`, Job `pid`, and the observed `device`.
+Its `preflight` has `observed_at_utc`, `available_physical_bytes`,
+`commit_headroom_bytes`, and `gpu_free_bytes`. Set the maximum preflight age
+as a positive integer in the approved plan. The sample must be taken at or
+before the Job start and within that age limit. Capture
+`device_memory_samples` with `observed_at_utc` and `used_bytes` during that
+Job. The samples measure total device usage. The separate packed placement
+and byte counts come from the program's report.
+
+Run `python -B -m tools.lfm3.verify_device_run verify --help` for the plan,
+Job, log, observations, and output arguments. The verifier extracts the
+candidate report from the hashed Job log, checks reset, placement, storage,
+tied allocation, and cleanup, then compares it against the CPU report. Keep
+the first terminal evidence even when a check fails.
 
 ## Run the LFM3-1.7B FFN sensitivity pilot
 
@@ -456,3 +507,11 @@ AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-cpu-trace | change=doc
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-host-counter-verification | change=document integer-only resource receipt validation
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-frozen-trace-order | change=document ordered launch and retry after admission refusal
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-admission-recheck | change=align launch and offline verification with stock admission
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-device-acceptance | change=document the offline CUDA acceptance inputs and evidence contract
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-device-preflight-freshness | change=document the approved preflight window
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-raw-7g | change=point the ordered CPU trace at the resealed raw plan
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-verified-workers | change=document the verified-worker receipt and the separate GGUF launch
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-raw-parity | change=document the GGUF plan bound to the raw Job report
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-cuda | change=document the bounded 4090 runner and GGUF CPU reference
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cuda-recheck | change=route launches through the typed host-counter verifier
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cuda-stop-evidence | change=document the retained VRAM ceiling sample

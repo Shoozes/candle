@@ -15,11 +15,13 @@ The separate LFM3 single-w3 packed checkpoint passed Windows CPU parity.
 The independent bundle export passed byte readback and the focused Windows
 build. At `350933ea` its CPU run inputs were reverified offline. The
 [LFM3 queue](../lfm3-audio/TODO.md#lfm3-single-w3-follow-ups) records the
-remaining host admission and CPU parity check. The unchanged GGUF package
+remaining 4090 admission and CUDA parity check. The unchanged GGUF package
 also passed native Windows admission with all 286 tensors accounted for,
-and the GGUF CPU trace command is bound to that package. The result verifier
-requires integer byte counters and a stock quiet-host preflight. The two
-inference comparisons await host admission. CUDA is held.
+and the GGUF CPU trace command is bound to that package. The independent
+raw-bundle CPU run passed at 7 GiB under the verified GenAce worker exception.
+The unchanged GGUF matched the raw run exactly at the same cap and with its
+own verified worker admission. The GGUF CUDA build passed and the 4090
+runtime awaits host admission.
 
 Published Candle `b6ebaad7` includes the four [packed CPU formats](../fork-compat/BONSAI_CPU.md),
 original Qwen3 packed text fixtures and the Bonsai hybrid CPU transform
@@ -582,3 +584,7 @@ AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-native-gguf-admission | cha
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-cpu-trace | change=surface the bound GGUF trace and remaining inference gates
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-host-counter-verification | change=surface verified host counter checks and pending CPU admission
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-admission-recheck | change=surface the verified stock preflight requirement
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-device-preflight-freshness | change=surface the separate packed CPU proof and held CUDA gate
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-verified-workers | change=surface verified raw CPU parity and pending GGUF admission
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-raw-parity | change=surface the completed GGUF-to-raw CPU comparison
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-cuda | change=surface the passing CUDA build and remaining admission gate

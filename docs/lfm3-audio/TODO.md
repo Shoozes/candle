@@ -26,39 +26,27 @@ implementation, catalog repair or qualification packet remains in this slice.
 
 ## LFM3 single-w3 follow-ups
 
-- **First priority — Windows CPU parity from the independent real bundle.**
-  The [offline input binding](D:/Compact_Evidence/candle/runs/lfm3-single-w3-bundle-proof-20261130/input-binding.json)
-  confirms the binary, source, all nine bundle members and saved Candle trace.
-  Run the [frozen CPU plan](D:/Compact_Evidence/candle/runs/lfm3-single-w3-real-export-20261130/runtime-plan.json)
-  after fresh stock host admission under the 8 GiB Job cap. The latest
-  [census](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/worker-census-recheck.json)
-  matched all 13 active Python workers to GenAce, with sufficient physical
-  and commit headroom. Stock admission remains blocked. Concurrent use
-  requires separate approval and fresh identity proof for each exact plan.
-  Use `-Lane Raw` with the [ordered Windows runner](TERNARY.md#run-the-frozen-raw-and-gguf-cpu-traces).
-  Done when four prefill rows and one decode row
-  match all five top IDs and 40 selected logits within `0.001`, and the
-  [offline verifier](TERNARY.md#verify-the-independent-cpu-bundle-trace)
-  confirms cache reset, residency, the shared table, valid integer memory
-  counters within the approved limits, and Job cleanup.
-- **Second priority — GGUF CPU parity.** The GGUF route now uses the same
-  CPU trace and cache checks. The [frozen GGUF plan](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/runtime-plan.json)
-  and [input binding](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/input-binding.json)
-  select the exact executable, package, and retained CPU trace. After the
-  raw-bundle trace and a fresh stock GGUF preflight pass, run `-Lane Gguf`
-  and compare all five top
-  IDs and 40 selected logits within `0.001` and verify reset, dense and packed
-  residency, the shared table, and Job cleanup. Keep the original shard
-  out of the invocation and finish the comparison before changing precision.
-- Next device gate, held until separately selected. The [CPU evidence handoff](TERNARY.md#verify-the-cpu-baseline-for-the-next-device-comparison)
-  binds the checkpoint, sidecar, tied table, and five-position trace. Use
-  the device-aware real packed loader and bind the exact CUDA executable,
-  selected GPU, and unchanged CPU inputs before launch.
-  Done when CUDA prefill and cached decode agree with the measured CPU
-  trace, reset replay and packed device residency verify, and the bounded
-  Job releases its processes. Admit GPU and host limits for that run.
+The raw bundle and unchanged GGUF passed the frozen Windows CPU comparison.
+[GGUF-to-raw parity receipt](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/inference-gguf-7g/parity.json).
+
+- **First priority — single-w3 GGUF CUDA runtime.** The Windows CUDA build
+  and five CLI tests passed. The [resealed 4090 plan](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cuda-20261130/runtime-plan-v2.json)
+  keeps the compiled executable, pinned GGUF, verified CPU Job, and GPU. Its
+  verifier requires integer byte counters in the retained host report.
+  The [native admission control](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cuda-20261130/native-admission-control/check.json)
+  verified all 286 tensors through that executable before model allocation.
+  Fresh stock admission or an exact CUDA worker exception is still required.
+  The [admission record](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cuda-20261130/admission-recheck.json)
+  records eight verified GenAce workers and sufficient host and VRAM headroom.
+  Use the [bounded CUDA runner](TERNARY.md#verify-an-owned-packed-cuda-run-offline)
+  with the 7 GiB Job cap, 2 GiB host reserve, and 16 GiB VRAM ceiling. The
+  [stop control](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cuda-20261130/gpu-stop-control.json)
+  verified process cleanup and retention of the sample that triggered a stop.
+  Done when all five top IDs match and all 40 selected logits are within
+  `0.001` across prefill and cached decode, reset and packed GPU residency
+  verify, and the bounded Job releases its processes.
 - **Later milestone — constrained GGUF derivatives.** Preserve the pinned
-  original bundle and qualify the unchanged GGUF first.
+  original bundle and the qualified unchanged GGUF.
   A synthetic derivative must bind the parent, preserve roles, the tied
   table, transform and trit bytes, and permit only the declared FP16 scale
   changes. Run native parity before claiming support for the real container.
@@ -119,3 +107,12 @@ AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-host-counter-verification |
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-frozen-trace-order | change=route the next CPU attempt through the ordered runner
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-admission-recheck | change=record the live blocker and keep raw before GGUF
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-worker-census | change=record the verified worker census and exact admission decision
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-device-acceptance | change=record the offline proof and queue the independent real export
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-device-preflight-freshness | change=prioritize the held CUDA packet and specify fresh resource admission
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-raw-7g | change=select the lower-cap raw CPU plan and retain the admission blocker
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-verified-workers | change=close raw CPU parity and queue the separately admitted GGUF run
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-raw-parity | change=close GGUF CPU parity and retain the CUDA hold
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-cuda | change=queue the sealed 4090 runtime after the passing build and CLI tests
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cuda-recheck | change=bind the next 4090 run to the corrected verifier
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cuda-stop-evidence | change=record the verified stop control for the pending 4090 run
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cuda-native-admission | change=record the exact CUDA executable admission control

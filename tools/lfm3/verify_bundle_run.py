@@ -130,7 +130,33 @@ def time_with_offset(value):
     return moment
 
 
-def verify_result(plan, case, reference, job_path, log_path, host_path, max_preflight_age):
+def check_worker_admission(host, host_sha, started, worker_path, approval_path, approval_sha, plan_sha):
+    approval = bound_object(approval_path, approval_sha)
+    proof, proof_sha = read_object(worker_path)
+    admission = host["admission"]
+    if (approval["schema"] != "candle.lfm3.cpu-worker-approval.v1"
+            or approval["scope"] != "verified-genace-python-only" or approval["plan_sha256"] != plan_sha
+            or proof["schema"] != "candle.lfm3.cpu-worker-admission.v1"
+            or proof["plan_sha256"] != plan_sha or proof["approval_sha256"] != approval_sha
+            or proof["classifier_sha256"] != approval["classifier_sha256"] or proof["preflight_sha256"] != host_sha
+            or proof["admitted"] is not True or proof["refusals"] != []
+            or admission["status"] != "blocked" or admission.get("quiet_host") is not False
+            or admission.get("python_processes_absent") is not False
+            or not time_with_offset(host["generated_at_utc"]) <= time_with_offset(proof["verified_at_utc"]) <= started):
+        raise ValueError("CPU worker admission does not bind this approval, plan, and preflight")
+
+    census = [(item["pid"], item["parent_pid"], item["path"].casefold(), item["started_at_utc"])
+              for item in host["python_processes"] if item["name"].casefold() == "python"]
+    verified = [(item["pid"], item["parent_pid"], item["executable"].casefold(), item["started_at_utc"])
+                for item in proof["workers"]]
+    if (not census or len(census) != len(host["python_processes"]) or len({row[0] for row in census}) != len(census)
+            or sorted(census) != sorted(verified)):
+        raise ValueError("CPU worker admission does not cover the exact Python census")
+    return {"worker_admission_sha256": proof_sha, "worker_approval_sha256": approval_sha}
+
+
+def verify_result(plan, case, reference, job_path, log_path, host_path, max_preflight_age, *,
+                  worker_path=None, approval_path=None, approval_sha=None, plan_sha=None):
     job, job_sha = read_object(job_path)
     executable, limits = plan["executable"], plan["limits"]
     cap, reserve = limits["max_job_memory_bytes"], limits["host_reserve_bytes"]
@@ -160,8 +186,14 @@ def verify_result(plan, case, reference, job_path, log_path, host_path, max_pref
                    "build_processes_absent", "physical_memory_probe_complete", "commit_probe_complete"))
             or available < floor or headroom < floor):
         raise ValueError("host report does not prove the CPU resource envelope")
-    if (admission["status"] != "review" or admission.get("quiet_host") is not True
-            or admission.get("python_processes_absent") is not True or host.get("python_processes") != []):
+    worker_binding = {}
+    if any(item is not None for item in (worker_path, approval_path, approval_sha)):
+        if not all((worker_path, approval_path, approval_sha, plan_sha)):
+            raise ValueError("CPU worker admission requires the approval file and its digest")
+        worker_binding = check_worker_admission(host, host_sha, started, worker_path, approval_path,
+                                                approval_sha, plan_sha)
+    elif (admission["status"] != "review" or admission.get("quiet_host") is not True
+          or admission.get("python_processes_absent") is not True or host.get("python_processes") != []):
         raise ValueError("CPU preflight does not prove stock quiet-host admission")
     candidate = report_from_job(job_path, case, "candidate", executable_sha256=executable["sha256"],
                                 log_path=log_path, job_sha256=job_sha)
@@ -170,7 +202,8 @@ def verify_result(plan, case, reference, job_path, log_path, host_path, max_pref
             "accounting": {field: candidate[field] for field in ACCOUNTING}, "job_sha256": job_sha,
             "log_sha256": job["combined_log_sha256"], "preflight_sha256": host_sha,
             "max_preflight_age_seconds": max_preflight_age, "preflight_age_seconds": age,
-            "preflight_status": admission["status"], "peak_job_memory_bytes": peak, "job_cleanup_verified": True}
+            "preflight_status": admission["status"], "peak_job_memory_bytes": peak, "job_cleanup_verified": True,
+            **worker_binding}
 
 
 def main():
@@ -185,13 +218,18 @@ def main():
     for name in ("job", "log", "preflight"):
         verify.add_argument(f"--{name}", type=Path, required=True)
     verify.add_argument("--max-preflight-age-seconds", type=int, required=True)
+    verify.add_argument("--worker-admission", type=Path)
+    verify.add_argument("--worker-approval", type=Path)
+    verify.add_argument("--worker-approval-sha256")
     args = parser.parse_args()
     try:
         plan, case, reference, result = bind_inputs(args.plan, args.plan_sha256, args.cpu_handoff)
         result.update(schema="candle.lfm3.bundle-cpu-verification.v1", status="bundle-cpu-inputs-bound")
         if args.action == "verify":
             result.update(verify_result(plan, case, reference, args.job, args.log, args.preflight,
-                                        args.max_preflight_age_seconds))
+                                        args.max_preflight_age_seconds, worker_path=args.worker_admission,
+                                        approval_path=args.worker_approval, approval_sha=args.worker_approval_sha256,
+                                        plan_sha=args.plan_sha256))
         write_json(args.output, result)
     except (OSError, KeyError, TypeError, ValueError, OverflowError) as error:
         parser.exit(1, f"{error}\n")

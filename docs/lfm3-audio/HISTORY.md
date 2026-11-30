@@ -1,5 +1,15 @@
 # LFM3-Audio completion history
 
+## Frozen LFM3 single-w3 raw and GGUF matched on Windows CPU
+
+The raw bundle and unchanged GGUF matched all five top IDs and 40 selected
+logits exactly. Both verified cache reset, one packed PTQ1_0 weight, 285
+dense F32 tensors, and a shared embedding/output table. Both Jobs exited
+`0` and released under the 7 GiB cap and 2 GiB host reserve with eight
+freshly verified GenAce workers admitted for each exact plan.
+[Raw CPU parity](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/inference-raw-7g/parity.json) ·
+[GGUF CPU parity](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/inference-gguf-7g/parity.json).
+
 ## Unchanged LFM3 single-w3 GGUF export, admission, and CPU trace routing
 
 The GGUF package preserved the 285 BF16 tensors, one packed projection, and

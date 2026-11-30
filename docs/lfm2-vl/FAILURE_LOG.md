@@ -1832,8 +1832,8 @@ process to obtain admission.
 ### Q: Why can a smaller LFM3 Job cap still fail admission?
 
 **Story ID / status / search synopsis:** F-0050, LFM3 follow-up. Resolved for
-the selected Windows CPU packet. Search `plenty of mem`, `Job commit peak`,
-or `refused the packet-specific
+the selected Windows CPU packet. Search `quiet host not always needed`,
+`plenty of mem`, `Job commit peak`, or `refused the packet-specific
 verified-worker admission`.
 
 **Sources and context:** Candle's LFM3-1.7B single-w3 Windows CPU packet
@@ -1854,10 +1854,22 @@ threads, a 900-second timeout for each serial stage, and 2 GiB of physical
 and commit headroom beyond the active cap. Keep the first [refusal receipt](D:/Compact_Evidence/candle/runs/lfm3-cb5fe2ae-cpu-20g8g-20261130/result/reference.admission.json).
 
 **Current solution and prevention:** Derive caps from measured Job peaks for
-the same workload. Recheck the live census before each Job, and allow GenAce
-workers only with packet-specific approval and matching identity. Let an
-unrelated process exit under its owner. Verify both Job terminals and the
-parity report before qualifying the lower caps. [LFM3 runbook](../lfm3-audio/TERNARY.md#run-the-frozen-single-w3-cpu-parity-packet).
+the same workload. A quiet host is unnecessary for a bounded CPU packet
+that has an approved exception covering every freshly verified GenAce worker.
+Keep the measured cap, host reserve, timeout, and model/build exclusions.
+Compare the live worker identities with the saved census and retain the
+approval and admission records beside the Job. Let an unrelated process exit
+under its owner. Verify Job cleanup and parity before qualifying the cap.
+[LFM3 runbook](../lfm3-audio/TERNARY.md#run-the-frozen-raw-and-gguf-cpu-traces).
+
+The resealed raw-bundle successor's 7 GiB cap and 2 GiB reserve passed the
+host memory checks while eight Python workers were active. Stock admission
+refused. The separately approved runner matched all eight live identities
+and ran under the same limits. The Job peaked at 6.409 GiB, exited `0`, and
+released its process. All five top IDs and 40 logits matched exactly.
+[Stock refusal](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/raw-7g-disposition.json) ·
+[Verified worker admission](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/inference-raw-7g/worker-admission.json) ·
+[Raw CPU parity receipt](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/inference-raw-7g/parity.json).
 
 **Effectiveness and relevance:** Current. The guards refused an unverified
 worker despite passing memory floors. One retry after that process exited
@@ -2335,3 +2347,4 @@ AI-edited: 2026-10-10 | agent=Codex/root | model=unknown | effort=unknown | task
 AI-edited: 2026-11-18 | agent=Codex/root | task=moe-ordered-attention | change=record crossed attention and expert fold pitfalls
 AI-edited: 2026-11-18 | agent=Codex/root | task=moe-arithmetic-mixture | change=record the two-factor replay and the copied probe-count pitfall
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-cap-admission | change=record measured Job peaks and fresh verified-worker admission
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-verified-workers | change=record when bounded CPU can admit verified workers without an empty census
