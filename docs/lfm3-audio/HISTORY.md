@@ -1,5 +1,15 @@
 # LFM3-Audio completion history
 
+## Unchanged LFM3 single-w3 GGUF export, admission, and CPU trace routing
+
+The GGUF package preserved the 285 BF16 tensors, one packed projection, and
+the pinned prompt assets. Native Windows admission verified all 286 tensors
+and refused the wrong manifest, changed template, and misaligned extent.
+The bound CPU trace command also admitted the package before refusing a
+deliberately invalid token. The owned Jobs released. The raw-bundle and
+GGUF inference comparisons remain in TODO.
+[Trace closeout](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/closeout.json).
+
 ## Independent LFM3 single-w3 bundle exported and admitted on Windows
 
 The export preserved all 285 retained BF16 tensors and the pinned PTQ1_0
@@ -642,3 +652,4 @@ AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-review-source-bindings | ch
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-cap-admission | change=record the completed resealed CPU parity and retained admission refusal
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-device-loader | change=record the tested source change and separate CUDA runtime gate
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-export | change=record the verified export and native admission controls
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-publication | change=record GGUF conversion and model-free native proof

@@ -8,8 +8,10 @@ from pathlib import Path
 from .compare_probes import check_case, read_object, reject_constant, unique_object, validate_report
 
 
-def report_from_job(job_path, case, side, *, executable_sha256=None, log_path=None):
-    job, _ = read_object(job_path)
+def report_from_job(job_path, case, side, *, executable_sha256=None, log_path=None, job_sha256=None):
+    job, digest = read_object(job_path)
+    if job_sha256 is not None and digest != job_sha256:
+        raise ValueError("launcher receipt changed during verification")
     if (
         job["contract"] != "candle-lfm2-vl-bounded-oracle-v1"
         or type(job["child_exit_code"]) is not int

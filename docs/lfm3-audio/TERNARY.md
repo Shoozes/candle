@@ -199,6 +199,56 @@ projection and runtime as the source-plus-sidecar path. The bounded launch
 requires fresh host admission. Compare its retained report with the Candle
 CPU handoff.
 
+### Verify the independent CPU bundle trace
+
+Use `python -B -m tools.lfm3.verify_bundle_run bind --help` to verify the
+retained plan, executable, source receipt, bundle members, and saved Candle
+CPU trace. The binding requires the bundle-only command and writes an
+offline receipt. Host admission remains a separate owner decision.
+
+After an admitted Job, use `python -B -m tools.lfm3.verify_bundle_run verify --help`.
+Supply the same plan and handoff, the Job receipt and hashed combined log,
+and the preflight record with the approved maximum age in seconds. The
+verifier checks the command, host headroom, Job limits, cleanup, reset, the
+shared table, one 3,440,640-byte PTQ1_0 tensor, and 285 dense F32 tensors.
+It compares all five top IDs and 40 finite logits to the saved Candle trace
+and reports peak Job memory. Keep the first terminal result for diagnosis.
+
+### Package the unchanged single-w3 weights as GGUF
+
+Run `python -B -m tools.lfm3.ternary export-real-gguf --help` with the
+exported bundle, its retained export receipt and pinned receipt SHA-256,
+and a fresh destination outside the source bundle. The versioned package
+contains GGUF v3 weights, the original path-independent admission, and the
+pinned configuration and prompt assets. The weights store 285 BF16 tensors
+(type 30) and one PTQ1_0 tensor (type 143) in original extent order with
+32-byte alignment.
+
+Run `python -B -m tools.lfm3.ternary verify-real-gguf --help` with the package
+and the selected manifest SHA-256. Readback checks exact tensor coverage,
+types, shapes, aligned extents, padding, and the pinned dense and packed
+payload digests. It requires the source export digest and path-independent
+admission and checks the prompt assets against that admission.
+The native Windows example admits the package through the same pinned
+single-w3 checkpoint contract.
+
+```powershell
+lfm3-text.exe verify-real-gguf '<package>' --manifest-sha256 '<selected-sha256>'
+```
+
+The command verifies the manifest, pinned sidecars and tensor directory,
+then checks the dense BF16 and packed PTQ1_0 bytes through the verified
+Windows read handle. The result records the admitted tensor count before
+model allocation.
+
+For the frozen CPU trace, use `--real-gguf <package> --gguf-manifest-sha256
+<selected-sha256>` with the saved token and probe IDs, context, chunk size,
+and `--check-cache`. The GGUF path uses the existing CPU cache and packed
+execution. Use the [bound plan](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/runtime-plan.json)
+and the [offline verifier](#verify-the-independent-cpu-bundle-trace) after
+fresh host admission. The verifier binds the selected GGUF manifest and
+checks the same five positions, resident weight counts, and Job cleanup.
+
 ## Run the LFM3-1.7B FFN sensitivity pilot
 
 The [frozen cases](../../tools/lfm3/ffn_pilot_cases.json) contain eight
@@ -384,3 +434,8 @@ AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-cap-admission | change=
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-handoff | change=document the offline handoff verifier and exact CPU source
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-device-loader | change=document selected device placement and the frozen CPU source boundary
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-export | change=document the independent pinned CPU bundle
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-bundle-run-proof | change=document the bound Windows CPU inference proof
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-gguf-baseline | change=document unchanged payload conversion and offline readback
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-package-review | change=record destination isolation and required manifest provenance
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-native-gguf-admission | change=document the native model-free GGUF check
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-cpu-trace | change=document the pinned GGUF CPU trace entry point

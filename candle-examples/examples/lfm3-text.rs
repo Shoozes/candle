@@ -3,12 +3,15 @@ use anyhow::{bail, Context, Result};
 use candle::{DType, Device, DeviceLocation, Tensor, D};
 use candle_nn::VarBuilder;
 use candle_transformers::models::lfm3::{Cache, Config, Model, PackedBundle, RealW3Checkpoint};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use serde::Serialize;
 use std::{collections::HashMap, fs, path::PathBuf, time::Instant};
 
 #[derive(Parser)]
+#[command(subcommand_negates_reqs = true, args_conflicts_with_subcommands = true)]
 struct Args {
+    #[command(subcommand)]
+    command: Option<Command>,
     /// Local standalone LFM3 configuration.
     #[arg(long, conflicts_with = "packed_manifest")]
     config: Option<PathBuf>,
@@ -26,6 +29,12 @@ struct Args {
     /// Independent Windows CPU bundle with the pinned BF16 and PTQ1_0 weights.
     #[arg(long, conflicts_with_all = ["packed_manifest", "real_admission", "config", "weights", "cuda"])]
     real_bundle: Option<PathBuf>,
+    /// Independent Windows CPU GGUF package with the pinned single-w3 weights.
+    #[arg(long, requires = "gguf_manifest_sha256", conflicts_with_all = ["real_bundle", "packed_manifest", "real_admission", "config", "weights", "cuda"])]
+    real_gguf: Option<PathBuf>,
+    /// SHA-256 of the selected GGUF package manifest.
+    #[arg(long, requires = "real_gguf")]
+    gguf_manifest_sha256: Option<String>,
     /// Verify the real checkpoint and exit before allocating model tensors.
     #[arg(long, requires = "real_admission", conflicts_with_all = ["check_cache", "cuda"])]
     verify_real_inputs: bool,
@@ -38,13 +47,32 @@ struct Args {
     /// Vocabulary columns to report at every input position.
     #[arg(long, value_delimiter = ',', required = true)]
     probes: Vec<u32>,
-    #[arg(long)]
-    context: usize,
-    #[arg(long)]
-    chunk: usize,
+    #[arg(long, required = true)]
+    context: Option<usize>,
+    #[arg(long, required = true)]
+    chunk: Option<usize>,
     /// CUDA ordinal. Omit for CPU.
     #[arg(long)]
     cuda: Option<usize>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Verify a pinned GGUF package before allocating model tensors.
+    VerifyRealGguf {
+        package: PathBuf,
+        #[arg(long)]
+        manifest_sha256: String,
+    },
+}
+
+impl Args {
+    fn trace_dimensions(&self) -> Result<(usize, usize)> {
+        Ok((
+            self.context.context("missing --context")?,
+            self.chunk.context("missing --chunk")?,
+        ))
+    }
 }
 
 #[derive(Serialize)]
@@ -97,11 +125,13 @@ fn open_real(args: &Args) -> Result<RealW3Checkpoint> {
 }
 
 fn run(args: Args) -> Result<Report> {
+    let (context, chunk_size) = args.trace_dimensions()?;
     let packed_mode = args.packed_manifest.is_some()
         || args.real_admission.is_some()
-        || args.real_bundle.is_some();
+        || args.real_bundle.is_some()
+        || args.real_gguf.is_some();
     if args.check_cache && !packed_mode {
-        bail!("--check-cache requires --packed-manifest, --real-admission, or --real-bundle");
+        bail!("--check-cache requires --packed-manifest, --real-admission, --real-bundle, or --real-gguf");
     }
     if args.packed_manifest.is_some()
         && (args.config.is_some() || !args.weights.is_empty() || args.cuda.is_some())
@@ -119,9 +149,13 @@ fn run(args: Args) -> Result<Report> {
             None => checkpoint.into_model()?,
         };
         (config, model, Some(metadata))
-    } else if let Some(path) = &args.real_bundle {
-        let checkpoint = RealW3Checkpoint::open_bundle(path)
-            .with_context(|| format!("load real LFM3 bundle {}", path.display()))?;
+    } else if let Some(path) = args.real_gguf.as_ref().or(args.real_bundle.as_ref()) {
+        let checkpoint = match args.gguf_manifest_sha256.as_deref() {
+            Some(digest) => RealW3Checkpoint::open_gguf_bundle(path, digest)
+                .with_context(|| format!("load real LFM3 GGUF bundle {}", path.display()))?,
+            None => RealW3Checkpoint::open_bundle(path)
+                .with_context(|| format!("load real LFM3 bundle {}", path.display()))?,
+        };
         validate_inputs(&args, checkpoint.config())?;
         let (config, model, metadata) = checkpoint.into_model()?;
         (config, model, Some(metadata))
@@ -175,11 +209,11 @@ fn run(args: Args) -> Result<Report> {
     let load_ms = started.elapsed().as_millis();
 
     let started = Instant::now();
-    let mut cache = Cache::new(&config, args.context)?;
+    let mut cache = Cache::new(&config, context)?;
     let columns = Tensor::from_slice(&args.probes, args.probes.len(), device)?;
     let mut top_ids = Vec::with_capacity(args.tokens.len());
     let mut probe_logits = Vec::with_capacity(args.tokens.len());
-    for chunk in args.tokens.chunks(args.chunk) {
+    for chunk in args.tokens.chunks(chunk_size) {
         let input = Tensor::from_slice(chunk, (1, chunk.len()), device)?;
         let logits = model.forward(&input, &mut cache)?.squeeze(0)?;
         let values = logits.index_select(&columns, 1)?.to_vec2::<f32>()?;
@@ -193,7 +227,15 @@ fn run(args: Args) -> Result<Report> {
         top_ids.extend(logits.argmax(D::Minus1)?.to_vec1::<u32>()?);
     }
     let cache_check_passed = if args.check_cache {
-        check_cache_contract(&model, &config, &args, &columns, &top_ids, &probe_logits)?;
+        check_cache_contract(
+            &model,
+            &config,
+            &args,
+            (context, chunk_size),
+            &columns,
+            &top_ids,
+            &probe_logits,
+        )?;
         Some(true)
     } else {
         None
@@ -202,8 +244,8 @@ fn run(args: Args) -> Result<Report> {
     Ok(Report {
         device: device_label,
         dtype: "f32",
-        context: args.context,
-        chunk: args.chunk,
+        context,
+        chunk: chunk_size,
         tokens: args.tokens,
         probes: args.probes,
         top_ids,
@@ -221,9 +263,10 @@ fn run(args: Args) -> Result<Report> {
 }
 
 fn validate_inputs(args: &Args, config: &Config) -> Result<()> {
-    if !(1..=4096.min(config.max_position_embeddings)).contains(&args.context)
-        || !(1..=128.min(args.context)).contains(&args.chunk)
-        || !(1..=args.context).contains(&args.tokens.len())
+    let (context, chunk) = args.trace_dimensions()?;
+    if !(1..=4096.min(config.max_position_embeddings)).contains(&context)
+        || !(1..=128.min(context)).contains(&chunk)
+        || !(1..=context).contains(&args.tokens.len())
         || !(1..=64).contains(&args.probes.len())
         || args
             .tokens
@@ -240,28 +283,29 @@ fn check_cache_contract(
     model: &Model,
     config: &Config,
     args: &Args,
+    (context, chunk_size): (usize, usize),
     probes: &Tensor,
     expected_top_ids: &[u32],
     expected: &[Vec<f32>],
 ) -> Result<()> {
     let device = model.backbone.device();
-    let fill = (0..args.context)
+    let fill = (0..context)
         .map(|index| args.tokens[index % args.tokens.len()])
         .collect::<Vec<_>>();
-    let mut cache = Cache::new(config, args.context)?;
-    for chunk_tokens in fill.chunks(args.chunk) {
+    let mut cache = Cache::new(config, context)?;
+    for chunk_tokens in fill.chunks(chunk_size) {
         model.forward(
             &Tensor::from_slice(chunk_tokens, (1, chunk_tokens.len()), device)?,
             &mut cache,
         )?;
     }
-    if cache.position() != args.context {
+    if cache.position() != context {
         bail!("packed cache check did not fill the declared context");
     }
     let extra = Tensor::from_slice(&[args.tokens[0]], (1, 1), device)?;
     let lengths = cache.attention_lengths()?;
     if model.forward(&extra, &mut cache).is_ok()
-        || cache.position() != args.context
+        || cache.position() != context
         || cache.attention_lengths()? != lengths
     {
         bail!("packed cache limit rejection changed the full cache");
@@ -271,7 +315,7 @@ fn check_cache_contract(
         bail!("packed cache clear did not release retained positions");
     }
     let mut position = 0;
-    for chunk in args.tokens.chunks(args.chunk) {
+    for chunk in args.tokens.chunks(chunk_size) {
         let replay = model
             .forward(
                 &Tensor::from_slice(chunk, (1, chunk.len()), device)?,
@@ -309,7 +353,18 @@ fn check_replay_chunk(
 
 fn main() -> Result<()> {
     let args = Args::parse();
-    if args.verify_real_inputs {
+    if let Some(Command::VerifyRealGguf {
+        package,
+        manifest_sha256,
+    }) = args.command
+    {
+        let checkpoint = RealW3Checkpoint::open_gguf_bundle(&package, &manifest_sha256)
+            .with_context(|| format!("verify real LFM3 GGUF bundle {}", package.display()))?;
+        println!(
+            "{{\"real_gguf_verified\":true,\"model_tensors_allocated\":false,\"tensor_count\":{}}}",
+            checkpoint.retained_tensor_count()
+        );
+    } else if args.verify_real_inputs {
         open_real(&args)?;
         println!("{{\"real_checkpoint_verified\":true,\"model_tensors_allocated\":false}}");
     } else {
@@ -343,6 +398,36 @@ mod tests {
         "--cuda",
         "0",
     ];
+
+    #[test]
+    fn verify_real_gguf_has_no_trace_or_device_arguments() -> Result<()> {
+        let args = [
+            "lfm3-text",
+            "verify-real-gguf",
+            "bundle",
+            "--manifest-sha256",
+            "digest",
+        ];
+        let parsed = Args::try_parse_from(args)?;
+        assert!(matches!(
+            parsed.command,
+            Some(Command::VerifyRealGguf { .. })
+        ));
+        assert!(Args::try_parse_from(args.into_iter().chain(["--cuda", "0"])).is_err());
+        assert!(Args::try_parse_from(args.into_iter().chain(["--weights", "source"])).is_err());
+        assert!(Args::try_parse_from(["lfm3-text", "verify-real-gguf", "bundle"]).is_err());
+        assert!(Args::try_parse_from([
+            "lfm3-text",
+            "--tokens",
+            "1",
+            "--probes",
+            "1",
+            "--chunk",
+            "1"
+        ])
+        .is_err());
+        Ok(())
+    }
 
     #[test]
     fn only_real_packed_execution_accepts_cuda() -> Result<()> {
@@ -396,6 +481,40 @@ mod tests {
             ["--packed-manifest", "fixture"],
         ] {
             assert!(Args::try_parse_from(args.into_iter().chain(conflict)).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn gguf_trace_requires_a_digest_and_refuses_other_inputs_or_cuda() -> Result<()> {
+        let trace = [
+            "lfm3-text",
+            "--tokens",
+            "1",
+            "--probes",
+            "1",
+            "--context",
+            "5",
+            "--chunk",
+            "4",
+            "--check-cache",
+        ];
+        let input = ["--real-gguf", "bundle", "--gguf-manifest-sha256", "digest"];
+        let args = Args::try_parse_from(trace.into_iter().chain(input))?;
+        assert!(args.check_cache);
+        assert_eq!(args.real_gguf, Some(PathBuf::from("bundle")));
+        assert_eq!(args.gguf_manifest_sha256.as_deref(), Some("digest"));
+        for incomplete in ["--real-gguf", "--gguf-manifest-sha256"] {
+            assert!(Args::try_parse_from(trace.into_iter().chain([incomplete, "value"])).is_err());
+        }
+        for conflict in [
+            ["--cuda", "0"],
+            ["--weights", "source.safetensors"],
+            ["--config", "config.json"],
+            ["--real-bundle", "raw"],
+            ["--packed-manifest", "fixture"],
+        ] {
+            assert!(Args::try_parse_from(trace.into_iter().chain(input).chain(conflict)).is_err());
         }
         Ok(())
     }

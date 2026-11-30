@@ -69,6 +69,42 @@ still needs fresh host admission. The stock census reported a concurrent
 build and Python processes outside the verified GenAce worker set.
 [Export closeout](D:/Compact_Evidence/candle/runs/lfm3-single-w3-real-export-20261130/closeout.json).
 
+At published `350933ea` the offline verifier rehashed all nine bundle members,
+the executable and source inputs, and the saved Candle trace. The focused Windows
+Python suite passed. The refreshed stock preflight
+found no competing model or build and still refused inference because 13
+Python processes were running. All 13 matched the independent GenAce worker
+identity check. This bundle plan awaits its own admission. CUDA is held.
+[Input binding](D:/Compact_Evidence/candle/runs/lfm3-single-w3-bundle-proof-20261130/input-binding.json) ·
+[Host disposition](D:/Compact_Evidence/candle/runs/lfm3-single-w3-bundle-proof-20261130/host-disposition.json).
+
+At base `350933ea`, the unchanged single-w3 bundle exported to a
+3,447,574,811-byte GGUF package. Offline readback verified all 286 tensor
+extents, both pinned payload hashes, and the original prompt assets. Its
+manifest and payload hashes reverified after the exporter began refusing
+nested destinations, missing source receipt digests and path-bearing
+admissions. The local Windows suite passed 65 model-free tests.
+[GGUF readback](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-baseline-20261130/verification-final.json).
+
+At base `350933ea`, the native Windows command admitted all 286 tensors
+from the pinned GGUF package before allocating model tensors. It refused
+the wrong manifest digest, a re-sealed changed template, and a misaligned
+packed extent. All four admission Jobs released. The example build,
+strict Clippy, 16 LFM3 library tests, and five example tests passed.
+The accepted readback took 125.6 seconds and peaked at 4,665,344 Job bytes.
+The separate frozen inference plan still awaits host admission. RAM and
+commit headroom cleared its budget, and stock preflight refused the 13
+active Python workers, all identified as GenAce. CUDA remains held.
+[Native admission results](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-native-20261130/attempt-02/admission-results.json).
+
+The GGUF CPU trace is wired and bound to the unchanged package and saved
+Candle comparison. Through the regular trace command, the pinned package
+passed native admission and the deliberate invalid-token control refused
+before model allocation. The Job released. The Windows example build,
+strict Clippy, six example tests, and the focused Python suite passed. Both
+production CPU traces still require host admission.
+[Trace routing receipt](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/trace-routing.json).
+
 ## LFM3-1.7B single-w3 checkpoint admission
 
 The model-free Windows scan verified the pinned `1da06bec6` BF16 shard,
@@ -728,3 +764,8 @@ AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-cap-admission | change=
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-handoff | change=record the verified CPU baseline for the held device comparison
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-device-loader | change=record local device routing without extending runtime qualification
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-export | change=record verified bundle bytes and the remaining CPU run
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-bundle-run-proof | change=record bound inputs and the current host admission blocker
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-gguf-baseline | change=record the real package and the remaining native gate
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-package-review | change=record the repaired package checks and unchanged readback
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-native-gguf-admission | change=record verified Windows admission and the separate inference gate
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-cpu-trace | change=record the bound trace and native routing control

@@ -26,6 +26,24 @@ implementation, catalog repair or qualification packet remains in this slice.
 
 ## LFM3 single-w3 follow-ups
 
+- **First priority — Windows CPU parity from the independent real bundle.**
+  The [offline input binding](D:/Compact_Evidence/candle/runs/lfm3-single-w3-bundle-proof-20261130/input-binding.json)
+  confirms the binary, source, all nine bundle members and saved Candle trace.
+  Run the [frozen CPU plan](D:/Compact_Evidence/candle/runs/lfm3-single-w3-real-export-20261130/runtime-plan.json)
+  after fresh host admission under the 8 GiB Job cap. Stock admission still
+  refuses the active Python workers. Any GenAce worker exception must be
+  approved for this exact plan. Done when four prefill rows and one decode
+  row match all five top IDs and 40 selected logits within `0.001`, and the
+  [offline verifier](TERNARY.md#verify-the-independent-cpu-bundle-trace)
+  confirms cache reset, residency, the shared table, and Job cleanup.
+- **Second priority — GGUF CPU parity.** The GGUF route now uses the same
+  CPU trace and cache checks. The [frozen GGUF plan](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/runtime-plan.json)
+  and [input binding](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/input-binding.json)
+  select the exact executable, package, and retained CPU trace. After the
+  raw-bundle trace and fresh GGUF host admission pass, compare all five top
+  IDs and 40 selected logits within `0.001` and verify reset, dense and packed
+  residency, the shared table, and Job cleanup. Keep the original shard
+  out of the invocation and finish the comparison before changing precision.
 - Next device gate, held until separately selected. The [CPU evidence handoff](TERNARY.md#verify-the-cpu-baseline-for-the-next-device-comparison)
   binds the checkpoint, sidecar, tied table, and five-position trace. Use
   the device-aware real packed loader and bind the exact CUDA executable,
@@ -33,16 +51,15 @@ implementation, catalog repair or qualification packet remains in this slice.
   Done when CUDA prefill and cached decode agree with the measured CPU
   trace, reset replay and packed device residency verify, and the bounded
   Job releases its processes. Admit GPU and host limits for that run.
-- **Second priority — Windows CPU parity from the independent real bundle.**
-  The [bundle producer](TERNARY.md#export-the-pinned-single-w3-windows-cpu-bundle)
-  and byte readback are complete. Once fresh host admission passes, launch the
-  [bound CPU runtime plan](D:/Compact_Evidence/candle/runs/lfm3-single-w3-real-export-20261130/runtime-plan.json)
-  under the 8 GiB Job cap. Done when the bundle reproduces the accepted trace
-  and reset, reports the expected dense and packed residency and shared table,
-  and releases the Job. Keep the original shard out of the invocation.
-  Broader precision adoption needs its own
-  [capability comparison](TERNARY.md#bind-a-new-comparison-to-its-launches).
-  Keep the 24 held-out cases sealed pending separate selection.
+- **Later milestone — constrained GGUF derivatives.** Preserve the pinned
+  original bundle and qualify the unchanged GGUF first.
+  A synthetic derivative must bind the parent, preserve roles, the tied
+  table, transform and trit bytes, and permit only the declared FP16 scale
+  changes. Run native parity before claiming support for the real container.
+  GenUni owns training and checkpoint recovery after the exchange contract.
+  Compact execution and native generation require their own capability proof.
+  Preserve the 24-case lock for exact replay. Reserve a fresh final split
+  for choices informed by those existing results.
 - A future [generic sensitivity replay](TERNARY.md#run-the-lfm3-17b-ffn-sensitivity-pilot)
   needs its own selection and a CPU completion record bound to the current
   producer and the same reference source bytes. The existing single-w3
@@ -87,3 +104,8 @@ AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-cap-admission | change=
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-handoff | change=close the model-free source and receipt binding before the held CUDA gate
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-device-loader | change=focus remaining work on the CUDA executable and device qualification
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-export | change=queue only the remaining independent CPU parity check
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-bundle-run-proof | change=prioritize the bound CPU run and preserve the later contract boundary
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-gguf-baseline | change=queue native GGUF admission after verified conversion
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-package-review | change=make model-free native admission the next available implementation
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-native-gguf-admission | change=close native admission and queue the GGUF CPU trace
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-cpu-trace | change=bind the GGUF trace command and retain the ordered inference gates

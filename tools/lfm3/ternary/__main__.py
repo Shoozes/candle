@@ -11,7 +11,7 @@ from pathlib import Path
 from tools.lfm3.compare_probes import compare, read_object
 from tools.lfm3.extract_bounded_report import report_from_job
 
-from . import admit, fixture, real_bundle, reference
+from . import admit, fixture, real_bundle, real_gguf, reference
 from .contract import MIXED_POLICY, POLICY, ROOT, canonical, check_bound, child, identity, require_stage, seal, write_json
 from .source import scan_shard
 
@@ -218,6 +218,13 @@ def parser():
     production = commands.add_parser("export-real", help="export the verified pinned single-w3 checkpoint")
     production.add_argument("--admission", required=True, type=Path)
     production.add_argument("--bundle", required=True, type=Path)
+    gguf = commands.add_parser("export-real-gguf", help="package the unchanged single-w3 bundle as GGUF")
+    for flag in ("bundle", "receipt", "output"):
+        gguf.add_argument(f"--{flag}", required=True, type=Path)
+    gguf.add_argument("--receipt-sha256", required=True)
+    verification = commands.add_parser("verify-real-gguf", help="verify a selected real single-w3 GGUF package")
+    verification.add_argument("--package", required=True, type=Path)
+    verification.add_argument("--manifest-sha256", required=True)
     inspection = commands.add_parser("inspect")
     inspection.add_argument("source", type=Path)
     inspection.add_argument("--config", type=Path, help="Explicit config when stored outside the weights directory")
@@ -252,6 +259,10 @@ def main():
                 result = admit.admission(args)
             case "export-real":
                 result = real_bundle.export(args.admission, args.bundle)
+            case "export-real-gguf":
+                result = real_gguf.export(args.bundle, args.receipt, args.receipt_sha256, args.output)
+            case "verify-real-gguf":
+                result = real_gguf.verify(args.package, args.manifest_sha256)
             case "inspect":
                 result = inspect(args.source, args.config)
             case "plan":

@@ -46,7 +46,7 @@
       ]
     },
     "feature__lfm3_packed_text": {
-      "description": "Standalone LFM3 single-w3 admission, real bundle export, Windows CPU loading, packed teacher and synthetic PTQ1 fixtures. Open feature__lfm3_audio for the dense model, or workflow__lfm3_offline_evidence for evaluation and sensitivity.",
+      "description": "Standalone LFM3 single-w3 admission, real bundle export, Windows CPU loading, packed teacher and synthetic PTQ1 fixtures. Open workflow__lfm3_gguf_export for GGUF admission and CPU tracing, feature__lfm3_audio for the dense model, or workflow__lfm3_offline_evidence for evaluation and sensitivity.",
       "status": "active",
       "paths": [
         "docs/lfm3-audio/TERNARY.md",
@@ -58,7 +58,7 @@
         "tools/lfm3/extract_bounded_report.py",
         "tools/lfm3/verify_cpu_handoff.py",
         "tools/lfm3/test_cpu_handoff.py",
-        "tools/lfm3/ffn_q4_compare.py",
+        "tools/lfm3/verify_bundle_run.py",
         "tools/lfm3/ternary/__main__.py",
         "tools/lfm3/ternary/admit.py",
         "tools/lfm3/ternary/contract.py",
@@ -71,12 +71,29 @@
         "tools/lfm3/ternary/test_real_oracle.py"
       ]
     },
+    "workflow__lfm3_gguf_export": {
+      "description": "Unchanged single-w3 GGUF conversion, byte readback, native Windows admission, and bound CPU trace verification. Open feature__lfm3_packed_text for the original bundle and shared packed execution.",
+      "status": "active",
+      "paths": [
+        "docs/lfm3-audio/TERNARY.md",
+        "candle-examples/examples/lfm3-text.rs",
+        "candle-transformers/src/models/lfm3/real/gguf.rs",
+        "tools/lfm3/verify_bundle_run.py",
+        "tools/lfm3/test_bundle_run.py",
+        "tools/lfm3/ternary/__main__.py",
+        "tools/lfm3/ternary/real_bundle.py",
+        "tools/lfm3/ternary/real_gguf.py",
+        "tools/lfm3/ternary/test_real_gguf.py",
+        "tools/lfm2_vl/reference/inspect_gguf_header.py"
+      ]
+    },
     "workflow__lfm3_offline_evidence": {
       "description": "LFM3 prompt lineage, development and sensitivity admission, comparison launch receipts, offline grading and output ownership. Expand to feature__lfm3_packed_text for packed CPU execution.",
       "status": "active",
       "paths": [
         "docs/lfm3-audio/TERNARY.md",
         "tools/lfm3/ffn_chat_quality.py",
+        "tools/lfm3/ffn_q4_compare.py",
         "tools/lfm3/ffn_pilot_cases.json",
         "tools/lfm3/ffn_sensitivity.py",
         "tools/lfm3/ffn_w3_recovery.py",

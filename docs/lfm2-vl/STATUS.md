@@ -13,8 +13,12 @@ No native verification or model execution is claimed by this record.
 
 The separate LFM3 single-w3 packed checkpoint passed Windows CPU parity.
 The independent bundle export passed byte readback and the focused Windows
-build. The [LFM3 queue](../lfm3-audio/TODO.md#lfm3-single-w3-follow-ups)
-records the remaining standalone CPU parity check and the held CUDA check.
+build. At `350933ea` its CPU run inputs were reverified offline. The
+[LFM3 queue](../lfm3-audio/TODO.md#lfm3-single-w3-follow-ups) records the
+remaining host admission and CPU parity check. The unchanged GGUF package
+also passed native Windows admission with all 286 tensors accounted for,
+and the GGUF CPU trace command is bound to that package. The two inference
+comparisons await host admission. CUDA is held.
 
 Published Candle `b6ebaad7` includes the four [packed CPU formats](../fork-compat/BONSAI_CPU.md),
 original Qwen3 packed text fixtures and the Bonsai hybrid CPU transform
@@ -570,3 +574,8 @@ AI-edited: 2026-11-15 | agent=Codex/root | task=moe-down-seal-review | change=ro
 AI-edited: 2026-11-29 | agent=Codex/root | task=bonsai2-review-cleanup | change=surface the exact CPU and CUDA proofs and route delivery review
 AI-edited: 2026-11-29 | agent=Codex/root | task=bonsai2-supplier-candidate | change=record the exact clean-source proof and route guarded delivery
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-export | change=surface bundle verification and pending CPU parity
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-bundle-run-proof | change=surface the bound CPU inputs and host gate
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-gguf-baseline | change=surface verified conversion and pending native GGUF loading
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-package-review | change=surface the verified package repairs and pending native admission
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-native-gguf-admission | change=surface verified GGUF admission and pending CPU inference
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-cpu-trace | change=surface the bound GGUF trace and remaining inference gates

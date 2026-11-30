@@ -14,6 +14,8 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::Arc;
 
+mod gguf;
+
 const SCHEMA: &str = "candle.lfm3.real-checkpoint-admission.v1";
 pub const REAL_W3_CANDIDATE_SHA256: &str =
     "06d7f8b112f007991a9dc9f12a179b908ce43367ea8a6d92c07ae5927e46b343";
@@ -22,6 +24,13 @@ const BUNDLE_DENSE_SHA256: &str =
     "08b78d9b2ee62ea5586c59363cb42375b49fd5881c8bcd6762a180f9ab0ad56d";
 const W3: &str = "model.layers.0.feed_forward.w3.weight";
 const TABLE: &str = "model.embed_tokens.weight";
+const PROMPT_ASSETS: [(&str, &str); 5] = [
+    ("tokenizer", "tokenizer.json"),
+    ("tokenizer_config", "tokenizer_config.json"),
+    ("chat_template", "chat_template.jinja"),
+    ("generation_config", "generation_config.json"),
+    ("packed_manifest", "packed-manifest.json"),
+];
 
 #[derive(Debug, Deserialize, PartialEq)]
 struct Extent {
@@ -46,8 +55,7 @@ struct Candidate {
     tied_embedding_output_role: String,
 }
 
-fn decode_admission(bytes: &[u8]) -> Result<Candidate> {
-    let mut value: serde_json::Value = serde_json::from_slice(bytes).map_err(Error::wrap)?;
+fn decode_admission(mut value: serde_json::Value) -> Result<Candidate> {
     if value["schema"].as_str() != Some(SCHEMA)
         || value["candidate_sha256"].as_str() != Some(REAL_W3_CANDIDATE_SHA256)
         || value["inputs_verified"].as_bool() != Some(true)
@@ -194,13 +202,7 @@ impl RealW3Checkpoint {
             &root.join("config.json"),
             &root.join("w3.ptq1"),
         )?;
-        for (role, name) in [
-            ("tokenizer", "tokenizer.json"),
-            ("tokenizer_config", "tokenizer_config.json"),
-            ("chat_template", "chat_template.jinja"),
-            ("generation_config", "generation_config.json"),
-            ("packed_manifest", "packed-manifest.json"),
-        ] {
+        for (role, name) in PROMPT_ASSETS {
             open_verified(&root.join(name), &candidate.assets[role], 32 << 20)?;
         }
         let source_payload =
@@ -228,7 +230,8 @@ impl RealW3Checkpoint {
         if !cfg!(windows) {
             bail!("the retained LFM3 checkpoint requires Windows read-only file sharing")
         }
-        decode_admission(&read_bounded(admission, 128 * 1024)?)
+        let bytes = read_bounded(admission, 128 * 1024)?;
+        decode_admission(serde_json::from_slice(&bytes).map_err(Error::wrap)?)
     }
 
     fn read_config_and_packed(
@@ -236,6 +239,13 @@ impl RealW3Checkpoint {
         config: &Path,
         packed_w3: &Path,
     ) -> Result<(Config, Vec<u8>)> {
+        let (config, packed_len) = Self::read_config(candidate, config)?;
+        let mut packed_file = open_verified(packed_w3, &candidate.replaced_tensor.packed, 8 << 20)?;
+        let raw_w3 = read_bounded_file(&mut packed_file, packed_len)?;
+        Ok((config, raw_w3))
+    }
+
+    fn read_config(candidate: &Candidate, config: &Path) -> Result<(Config, usize)> {
         let mut config_file = open_verified(config, &candidate.assets["config"], 1 << 20)?;
         let config: Config = serde_json::from_slice(&read_bounded_file(&mut config_file, 1 << 20)?)
             .map_err(Error::wrap)?;
@@ -260,13 +270,16 @@ impl RealW3Checkpoint {
         {
             bail!("retained LFM3 requires the declared layer-0 w3 PTQ1_0 projection")
         }
-        let mut packed_file = open_verified(packed_w3, packed, 8 << 20)?;
-        let raw_w3 = read_bounded_file(&mut packed_file, packed_len)?;
-        Ok((config, raw_w3))
+        Ok((config, packed_len))
     }
 
     pub fn config(&self) -> &Config {
         &self.config
+    }
+
+    /// Count the admitted dense tensors and the one packed replacement.
+    pub fn retained_tensor_count(&self) -> usize {
+        self.order.iter().filter(|name| name.as_str() != W3).count() + 1
     }
 
     /// Load the admitted model on CPU.
