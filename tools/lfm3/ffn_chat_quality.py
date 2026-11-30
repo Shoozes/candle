@@ -146,21 +146,29 @@ def checked_lock(args):
     return lock
 
 
-def measure_reference(torch, model, case, tokenizer):
+def generate_reference(torch, model, ids):
     def forward(ids, cache=None):
         return model(input_ids=torch.tensor([ids]), use_cache=True, past_key_values=cache, logits_to_keep=1)
 
-    choice = forward(case["ids"] + case["prefix"]).logits[0, -1, case["choice_ids"]].tolist()
-    step = forward(case["ids"])
+    step = forward(ids)
     generated = []
     for i in range(LIMIT):
         token = step.logits[0, -1].argmax().item()
         if token == EOS:
-            return grade(case, choice, generated, True, tokenizer)
+            return generated, True
         generated.append(token)
         if i + 1 < LIMIT:
             step = forward([token], step.past_key_values)
-    return grade(case, choice, generated, False, tokenizer)
+    return generated, False
+
+
+def measure_reference(torch, model, case, tokenizer):
+    ids = case["ids"]
+    choice = model(input_ids=torch.tensor([ids + case["prefix"]]), use_cache=True, logits_to_keep=1)
+    scores = choice.logits[0, -1, case["choice_ids"]].tolist()
+    del choice
+    generated, stopped = generate_reference(torch, model, ids)
+    return grade(case, scores, generated, stopped, tokenizer)
 
 
 def reference(args):

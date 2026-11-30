@@ -114,6 +114,65 @@ completeness on these two development cases. Keep baseline precision and
 check broader development coverage before qualifying the prompt contract.
 [Prompt and generation evidence](D:/Compact_Evidence/candle/runs/lfm3-prompt-control-20261129/summary.json).
 
+## LFM3 prompt contract breadth
+
+Eight fresh development cases compared ordinary JSON prompts and explicit
+required-key and type prompts on Windows CPU. The lock pinned both prompts
+per case, with identical facts and expected outputs.
+
+| Lane | Exact answers out of 8 | All required fields present out of 8 |
+| --- | ---: | ---: |
+| BF16 | 3 → 5 | 6 → 8 |
+| Retained PTQ1 | 4 → 6 | 6 → 8 |
+| Official Q4_K_M | 2 → 5 | 4 → 8 |
+
+The required-key prompt recovered the abstention fields on both cases across
+all three lanes and the nested tool arguments on both Q4_K_M cases. BF16 and
+Q4_K_M each gained one exact parsing answer on the case-sensitive sequence.
+Both tool-result cases stayed exact on every lane. Seven paired answers became
+exact and none regressed. The required-key runs had no extra fields or text.
+Wrong values remained, including the loading-bay status on BF16 and Q4_K_M,
+the filter tool name on all three lanes, and `Panel B` where the parsing rubric
+expected `B` without requesting that normalization explicitly.
+
+Both bounded Windows Jobs exited 0 and released their processes. Keep the
+baseline precision and the original 24 held-out cases sealed. The next
+qualification should use a separately authored set with explicit rules for
+literal identifiers and absent values in both prompt arms.
+[Paired Windows CPU evidence](D:/Compact_Evidence/candle/runs/lfm3-prompt-breadth-20261129/summary.json).
+
+The review regraded all 48 retained answers and checked both Job terminals.
+Both CPU runners now reject unmatched arms, changed expectations or common
+instructions, and changes to pair order before inference. The retained
+development lock passes the new check. The Windows inference receipt stays
+bound to the source used for that run.
+
+## LFM3 prompt contract qualified on Windows CPU
+
+Eight cases authored independently of the development run used two prompt
+arms per case and the same strict JSON grader. Two freezes produced the same
+lock, SHA-256 `86b26af040161b7269e31c5cd683ce03f93ec5a10e871e7a75b2424efac3b22f`.
+
+| Lane | Exact answers out of 8 | All required fields present out of 8 |
+| --- | ---: | ---: |
+| BF16 reference | 6 → 8 | 6 → 8 |
+| Retained layer 0 `w3` PTQ1 | 5 → 8 | 5 → 8 |
+| Official Q4_K_M | 6 → 8 | 6 → 8 |
+
+On both simulated tool calls, all three ordinary lanes emitted `parameters`
+where the rubric required `arguments`. The required-key prompt recovered
+the wrapper and all nested fields. It also recovered the retained PTQ1
+batch-result answer that hit the 48-token limit under the ordinary prompt.
+The required-key answers had zero missing or extra fields, extra text,
+wrong values or paired exact-answer regressions.
+
+Use the [required-key prompt](TERNARY.md#compare-prompt-contracts-across-development-cases)
+for the qualified Windows CPU structured-JSON profile. This adopts the
+prompt template at the tested model, tokenizer and greedy decoding settings.
+Baseline precision and the original 24-case hold remain in place. Both
+Jobs exited 0, and the Q4_K_M process and numeric loopback listener were
+released. [Qualification receipt](D:/Compact_Evidence/candle/runs/lfm3-prompt-qualification-20261129/summary.json).
+
 ## Native text and audio status
 
 The shared LFM3 backbone has an independent CPU F32 ShortConv fixture.

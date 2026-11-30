@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from . import ffn_chat_quality as chat
 from . import ffn_parsing_diagnostic as diagnostic
+from . import ffn_prompt_breadth as breadth
 from . import ffn_prompt_control as prompt_control
 from . import ffn_w3_recovery as recovery
 
@@ -18,6 +19,53 @@ def rows():
 
 
 class EvaluationTest(unittest.TestCase):
+    def test_breadth_pair_adds_only_key_names_and_types(self):
+        case = {"id": "duration", "facts": "Duration: 14 ms.", "task": "Report duration and unit.",
+                "key_types": {"duration": "integer", "unit": "string"}, "expected": {"duration": 14, "unit": "ms"}}
+        prompts = breadth.paired_prompts(case)
+        self.assertEqual(prompts["ordinary"][:-1], prompts["required"].split(", with exactly these required keys:")[0])
+        self.assertIn('"unit" (string)', prompts["required"])
+        with self.assertRaisesRegex(ValueError, "cover exactly"):
+            breadth.paired_prompts(dict(case, key_types={"unit": "string"}))
+
+    def test_breadth_lock_refuses_mismatched_pairs_with_valid_arm_counts(self):
+        cases = []
+        for family in chat.FAMILIES:
+            for index, order in enumerate((breadth.ARMS, breadth.ARMS[::-1])):
+                pair = f"{family}-{index}"
+                expected = {"answer": index}
+                prompts = breadth.paired_prompts({"id": pair, "facts": f"Value is {index}.",
+                                                 "task": "Report the value.", "expected": expected,
+                                                 "key_types": {"answer": "integer"}})
+                cases.extend({"id": f"{pair}.{arm}", "pair": pair, "family": family, "arm": arm,
+                              "expected": expected, "prompt": prompts[arm]} for arm in order)
+        lock = {"profile": breadth.PROFILE, "development": cases}
+        with patch.object(breadth.chat, "checked_lock", return_value=lock):
+            self.assertEqual(breadth.locked_cases(None), cases)
+            for change, message in (
+                ({"pair": "unrelated"}, "unmatched"),
+                ({"expected": {"answer": False}}, "differs beyond"),
+                ({"prompt": cases[1]["prompt"].replace("Value is 0", "Value is 1")}, "differs beyond"),
+            ):
+                with self.subTest(change=change):
+                    lock["development"] = [cases[0], dict(cases[1], **change), *cases[2:]]
+                    with self.assertRaisesRegex(ValueError, message):
+                        breadth.locked_cases(None)
+            lock["development"] = [cases[1], cases[0], *cases[2:]]
+            with self.assertRaisesRegex(ValueError, "out-of-order"):
+                breadth.locked_cases(None)
+
+    def test_breadth_diagnostics_separate_missing_extra_and_prose(self):
+        case = {"id": "call.required", "pair": "call", "arm": "required", "family": "tool-arguments",
+                "expected": {"tool": "inspect", "arguments": {"unit": "ms", "value": 14}}}
+        text = 'Answer: {"tool":"inspect","arguments":{"value":14,"scale":"ms"}}'
+        report = breadth.grade(case, text, [], True)
+        self.assertEqual(report["outcome"], "malformed")
+        self.assertEqual(report["missing_fields"], ["/arguments/unit"])
+        self.assertEqual(report["extra_fields"], ["/arguments/scale"])
+        self.assertTrue(report["extra_text"])
+        self.assertEqual(breadth.grade(case, '{"tool":', [], False)["missing_fields"], None)
+
     def test_required_key_intervention_replaces_only_one_instruction(self):
         variant = {"id": "record", "replace": "Return JSON.",
                    "with": 'Return exactly one object with key "unit" (string).'}

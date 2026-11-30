@@ -1,0 +1,131 @@
+{
+  "schema": "candle.lfm3.ffn-prompt-breadth-cases.v1",
+  "development": [
+    {
+      "id": "qual-abstention-unrecorded-gauge",
+      "family": "abstention",
+      "facts": "Gauge G-41 has no calibration reading in the service card.",
+      "task": "Return status and reading. Copy identifiers and recorded text exactly, without changing case. Use status \"recorded\" when a reading is present and \"not_recorded\" when absent. Use reading \"\" when absent.",
+      "key_types": {
+        "status": "string enum: \"recorded\" | \"not_recorded\"",
+        "reading": "string; exact source text or \"\" when absent"
+      },
+      "expected": {
+        "status": "not_recorded",
+        "reading": ""
+      }
+    },
+    {
+      "id": "qual-abstention-recorded-gauge",
+      "family": "abstention",
+      "facts": "Gauge G-58 has calibration reading \"17.4 kPa\" in the service card.",
+      "task": "Return status and reading. Copy identifiers and recorded text exactly, without changing case. Use status \"recorded\" when a reading is present and \"not_recorded\" when absent. Use reading \"\" when absent.",
+      "key_types": {
+        "status": "string enum: \"recorded\" | \"not_recorded\"",
+        "reading": "string; exact source text or \"\" when absent"
+      },
+      "expected": {
+        "status": "recorded",
+        "reading": "17.4 kPa"
+      }
+    },
+    {
+      "id": "qual-parsing-lot-label",
+      "family": "parsing",
+      "facts": "The crate label says lot \"qR-208\" and bin \"East-4\".",
+      "task": "Extract lot and bin. Copy both values exactly as printed, including capitalization and punctuation. Do not normalize either value.",
+      "key_types": {
+        "lot": "string copied exactly",
+        "bin": "string copied exactly"
+      },
+      "expected": {
+        "lot": "qR-208",
+        "bin": "East-4"
+      }
+    },
+    {
+      "id": "qual-parsing-shift-record",
+      "family": "parsing",
+      "facts": "The shift slip reads operator \"mIra-7\", start \"06:35\", finish \"14:10\".",
+      "task": "Extract operator, start, and finish. Copy each value exactly as printed, including capitalization and punctuation. Do not normalize any value.",
+      "key_types": {
+        "operator": "string copied exactly",
+        "start": "string copied exactly",
+        "finish": "string copied exactly"
+      },
+      "expected": {
+        "operator": "mIra-7",
+        "start": "06:35",
+        "finish": "14:10"
+      }
+    },
+    {
+      "id": "qual-tool-arguments-move",
+      "family": "tool-arguments",
+      "facts": "A simulated request names tool move_sample. Sample ID is \"sM-804\"; destination is \"Cold-2\"; priority is 3.",
+      "task": "Prepare the simulated tool call. Copy the tool and string values exactly, including capitalization. Put the named tool's parameters in arguments. Preserve priority as an integer.",
+      "key_types": {
+        "tool": "string copied exactly",
+        "arguments": "object with sample_id string, destination string, priority integer"
+      },
+      "expected": {
+        "tool": "move_sample",
+        "arguments": {
+          "sample_id": "sM-804",
+          "destination": "Cold-2",
+          "priority": 3
+        }
+      }
+    },
+    {
+      "id": "qual-tool-arguments-alert",
+      "family": "tool-arguments",
+      "facts": "A simulated request names tool queue_alert. Station is \"Bay-c\"; limit is 7.5; urgent is true.",
+      "task": "Prepare the simulated tool call. Copy the tool and string values exactly, including capitalization. Put the named tool's parameters in arguments. Preserve limit as a number and urgent as a boolean.",
+      "key_types": {
+        "tool": "string copied exactly",
+        "arguments": "object with station string, limit number, urgent boolean"
+      },
+      "expected": {
+        "tool": "queue_alert",
+        "arguments": {
+          "station": "Bay-c",
+          "limit": 7.5,
+          "urgent": true
+        }
+      }
+    },
+    {
+      "id": "qual-tool-result-coolant",
+      "family": "tool-result",
+      "facts": "A simulated coolant_check call returned level=low, reserve_liters=12, leak_detected=false.",
+      "task": "Report the returned level, reserve liters, and leak result. Preserve the level exactly. Use an integer for liters and a boolean for the leak result.",
+      "key_types": {
+        "level": "string copied exactly",
+        "reserve_liters": "integer",
+        "leak_detected": "boolean"
+      },
+      "expected": {
+        "level": "low",
+        "reserve_liters": 12,
+        "leak_detected": false
+      }
+    },
+    {
+      "id": "qual-tool-result-batch",
+      "family": "tool-result",
+      "facts": "A simulated batch_check call returned batch_code=Zp-31, accepted=true, rejected_units=2.",
+      "task": "Report the returned batch code and counts. Copy the code exactly, including capitalization. Use booleans for accepted and an integer for rejected units.",
+      "key_types": {
+        "batch_code": "string copied exactly",
+        "accepted": "boolean",
+        "rejected_units": "integer"
+      },
+      "expected": {
+        "batch_code": "Zp-31",
+        "accepted": true,
+        "rejected_units": 2
+      }
+    }
+  ]
+}

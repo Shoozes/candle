@@ -100,6 +100,30 @@ and Q4 lanes use the same strict generation grade as the earlier parsing
 diagnostic. The two-case lock contains only development cases.
 [Retained CPU driver](D:/Compact_Evidence/candle/runs/lfm3-prompt-control-20261129/run-prompt-control.ps1).
 
+## Compare prompt contracts across development cases
+
+Use `python -B -m tools.lfm3.ffn_prompt_breadth freeze --help` with the
+[breadth cases](../../tools/lfm3/ffn_prompt_breadth_cases.json). The freezer
+keeps the same facts, task, and expected object in each pair. It adds only
+the required keys and types, and runs each arm first once per family.
+Both CPU runners require eight unique, adjacent pairs with matching expected
+objects, identical facts and tasks, and counterbalanced order. They grade
+the entire generated answer and report missing fields, extra fields and extra
+text separately. Unreadable objects have unknown field coverage.
+
+The [qualification cases](../../tools/lfm3/ffn_prompt_qualification_cases.json)
+state literal copy rules and the absent-value convention in both arms. The
+[qualification CPU driver](D:/Compact_Evidence/candle/runs/lfm3-prompt-qualification-20261129/run-prompt-qualification.ps1)
+records the exact paths, model pins and Job limits. Use the `required` arm
+for the [qualified Windows CPU structured-JSON profile](STATUS.md#lfm3-prompt-contract-qualified-on-windows-cpu).
+Put literal copy and absent-value rules in the task, then name each required
+key and its type in the response instruction. Include the expected nested
+key names and types when the response contains a tool call.
+
+For a new set, use the repository freezer and CPU commands with a fresh
+manifest and evidence directory. Bind the new lock to both Jobs and verify
+the same digest before comparing their reports.
+
 ---
 AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-ffn-sensitivity | change=record the production-weight pilot and the independent GGUF comparator
 AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-ffn-chat-quality | change=record the frozen chat evaluation and comparison commands

@@ -1,0 +1,133 @@
+{
+  "schema": "candle.lfm3.ffn-prompt-breadth-cases.v1",
+  "development": [
+    {
+      "id": "dev-breadth-abstain-reservation",
+      "family": "abstention",
+      "facts": "The workshop roster lists kiln K-12. Its operating temperature is not recorded in the roster.",
+      "task": "For the roster entry, report whether the operating temperature is known and give its value when available. Use status \"known\" or \"unknown\" and leave value as an empty string when the source does not provide one.",
+      "key_types": {
+        "status": "string enum: \"known\" | \"unknown\"",
+        "value": "string"
+      },
+      "expected": {
+        "status": "unknown",
+        "value": ""
+      }
+    },
+    {
+      "id": "dev-breadth-abstain-location",
+      "family": "abstention",
+      "facts": "The parcel scan says the box reached the regional depot. It does not identify which loading bay received it.",
+      "task": "Report the loading-bay status and the bay when the record supplies one. Use status \"recorded\" or \"not_recorded\"; use an empty string for an unrecorded bay.",
+      "key_types": {
+        "status": "string enum: \"recorded\" | \"not_recorded\"",
+        "bay": "string"
+      },
+      "expected": {
+        "status": "not_recorded",
+        "bay": ""
+      }
+    },
+    {
+      "id": "dev-breadth-parsing-sequence",
+      "family": "parsing",
+      "facts": "The maintenance note says: \"Replace filter first; then run the fan test; finally log the result.\"",
+      "task": "Extract the three actions in their stated order into the named fields first, second, and third. Keep each action concise and use the same wording as the note.",
+      "key_types": {
+        "first": "string",
+        "second": "string",
+        "third": "string"
+      },
+      "expected": {
+        "first": "Replace filter",
+        "second": "run the fan test",
+        "third": "log the result"
+      }
+    },
+    {
+      "id": "dev-breadth-parsing-status",
+      "family": "parsing",
+      "facts": "The inspection card reads: \"Panel B — condition: serviceable; next inspection: 2027-06-18.\"",
+      "task": "Extract the panel identifier, its condition, and the next inspection date into panel, condition, and next_inspection. Preserve the date as written.",
+      "key_types": {
+        "panel": "string",
+        "condition": "string",
+        "next_inspection": "string"
+      },
+      "expected": {
+        "panel": "B",
+        "condition": "serviceable",
+        "next_inspection": "2027-06-18"
+      }
+    },
+    {
+      "id": "dev-breadth-tool-arguments-reminder",
+      "family": "tool-arguments",
+      "facts": "A reminder request names the tool create_reminder. The reminder text is \"water greenhouse\"; the date is 2027-08-04; the time is 07:15.",
+      "task": "Prepare the arguments for the named tool. Include text, date, and time exactly as specified, using string values.",
+      "key_types": {
+        "tool": "string",
+        "arguments": "object with string fields text, date, time"
+      },
+      "expected": {
+        "tool": "create_reminder",
+        "arguments": {
+          "text": "water greenhouse",
+          "date": "2027-08-04",
+          "time": "07:15"
+        }
+      }
+    },
+    {
+      "id": "dev-breadth-tool-arguments-filter",
+      "family": "tool-arguments",
+      "facts": "A simulated call should use tool find_readings. The sensor is \"north-2\"; the minimum value is 18.5; include flagged readings is false.",
+      "task": "Prepare arguments for the named tool with fields sensor, minimum, and include_flagged. Use a string for sensor, a number for minimum, and a boolean for include_flagged.",
+      "key_types": {
+        "tool": "string",
+        "arguments": "object with sensor string, minimum number, include_flagged boolean"
+      },
+      "expected": {
+        "tool": "find_readings",
+        "arguments": {
+          "sensor": "north-2",
+          "minimum": 18.5,
+          "include_flagged": false
+        }
+      }
+    },
+    {
+      "id": "dev-breadth-tool-result-queue",
+      "family": "tool-result",
+      "facts": "A simulated print_queue call returned state=waiting, queued_jobs=3, oldest_job_minutes=11.",
+      "task": "Summarize the returned queue state and counts using state, queued_jobs, and oldest_job_minutes. Preserve the state wording and report both counts as integers.",
+      "key_types": {
+        "state": "string enum: \"waiting\"",
+        "queued_jobs": "integer",
+        "oldest_job_minutes": "integer"
+      },
+      "expected": {
+        "state": "waiting",
+        "queued_jobs": 3,
+        "oldest_job_minutes": 11
+      }
+    },
+    {
+      "id": "dev-breadth-tool-result-sync",
+      "family": "tool-result",
+      "facts": "A simulated sync_check call returned source_revision=14, target_revision=14, synchronized=true.",
+      "task": "Report the source revision, target revision, and synchronization result in source_revision, target_revision, and synchronized. Revisions are integers and synchronized is a boolean.",
+      "key_types": {
+        "source_revision": "integer",
+        "target_revision": "integer",
+        "synchronized": "boolean"
+      },
+      "expected": {
+        "source_revision": 14,
+        "target_revision": 14,
+        "synchronized": true
+      }
+    }
+  ]
+}

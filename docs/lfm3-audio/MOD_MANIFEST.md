@@ -33,6 +33,9 @@ MVP inventories or consumer pins.
 - `tools/lfm3/ffn_parsing_diagnostic.py`
 - `tools/lfm3/ffn_prompt_control.py`
 - `tools/lfm3/ffn_prompt_control_cases.json`
+- `tools/lfm3/ffn_prompt_breadth.py`
+- `tools/lfm3/ffn_prompt_breadth_cases.json`
+- `tools/lfm3/ffn_prompt_qualification_cases.json`
 - `tools/lfm3/ffn_pilot_cases.json`
 - `tools/lfm3/ffn_q4_compare.py`
 - `tools/lfm3/ffn_quality_cases.json`

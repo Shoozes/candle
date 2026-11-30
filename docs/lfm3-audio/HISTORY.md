@@ -1,5 +1,25 @@
 # LFM3-Audio completion history
 
+## LFM3 required-key prompt qualified on Windows CPU
+
+The independently authored eight-case qualification passed on the pinned
+BF16 reference, retained layer 0 `w3` PTQ1, and official Q4_K_M. The
+required-key prompt gained seven exact answers across the three lanes
+with no regressions. The matched lock and both Windows Job terminals
+bind the adoption decision to the tested profile. The separate 24-case
+hold remained in place.
+[Qualification receipt](D:/Compact_Evidence/candle/runs/lfm3-prompt-qualification-20261129/summary.json).
+
+## LFM3 prompt contract breadth completed on Windows CPU
+
+The development-only lock reproduced byte-for-byte. BF16, retained PTQ1
+and official Q4_K_M ran all eight ordinary and all eight required-key prompts.
+The comparison recovered the required fields in all eight previously
+incomplete answers and produced seven additional exact answers. Both Jobs
+exited 0 and released their processes. The original 24-case hold stayed in
+place.
+[Breadth evidence](D:/Compact_Evidence/candle/runs/lfm3-prompt-breadth-20261129/summary.json).
+
 ## LFM3 required-key prompt control completed on Windows CPU
 
 The pinned required-key variants recovered the missing `unit` field on

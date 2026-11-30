@@ -16,21 +16,6 @@ The portable receipt/catalog reconciliation is closed. [HISTORY](HISTORY.md)
 records the verified registration and ownership resolution. No Candle
 implementation, catalog repair or qualification packet remains in this slice.
 
-## Next bounded Candle batch: LFM3 prompt contract breadth
-
-1. Freeze eight fresh development cases, two each for abstention, parsing,
-   tool arguments and tool results. For each case, pin an ordinary prompt
-   and an explicit required-key variant with identical facts and answer
-   values. Reuse the template and strict JSON grading from the
-   [two-case prompt control](STATUS.md#lfm3-required-key-prompt-control).
-2. Run the matched pairs on Windows CPU with BF16, the retained PTQ1
-   projection and official Q4_K_M. Record exact structured answers,
-   missing and extra fields, and extra text by family and backend.
-3. Done when the result identifies where the key list improves schema
-   completeness and where exact answers regress or stay the same. Use the
-   result to decide whether to freeze a separate prompt qualification set.
-   Preserve the original 24 held-out cases and baseline precision.
-
 ## Standalone LFM3 text qualification
 
 - Next bounded Candle step: obtain exact authorization for the inert packet
