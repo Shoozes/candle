@@ -14,6 +14,8 @@ use std::collections::HashMap;
 use std::io::{Read, Seek};
 use std::path::Path;
 
+mod scale_derivative;
+
 const SCHEMA: &str = "candle.lfm3.single-w3-gguf.v1";
 const ALIGNMENT: usize = 32;
 const MANIFEST: &str = "manifest.json";
@@ -288,10 +290,12 @@ fn bind_weights(
 mod tests {
     use super::*;
     use crate::models::lfm3::real::{Extent, Replacement, TABLE};
-    use candle::quantized::{gguf_file, QStorage, QTensor};
-    use candle::Device;
+    use candle::quantized::{gguf_file, QMatMul, QStorage, QTensor};
+    use candle::{Device, Module, Tensor};
+    use scale_derivative::ScaleDerivative;
     use std::borrow::Cow;
     use std::io::Cursor;
+    use std::sync::Arc;
 
     fn digest(bytes: &[u8]) -> FileDigest {
         FileDigest {
@@ -409,6 +413,185 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("payload bytes differ"));
+        Ok(())
+    }
+
+    const PARENT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    // Canonical v1 record for four identical fixture blocks encoded by the Python packer.
+    const DERIVATIVE: &str = concat!(
+        r#"{"edits":[[0,14336]],"packed_sha256":"0dd5719ab3704079388ccd2d3fc2986f8e3d6279ffba160accc039735e7247f6","parent_manifest_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","role":"model.layers.0.feed_forward.w3.weight","schema":"candle.lfm3.single-w3-gguf-scale-derivative.v1"}"#,
+        "\n"
+    );
+    const FIXTURE_BLOCK: [u8; 28] = [
+        128, 255, 0, 255, 128, 255, 0, 255, 128, 255, 0, 255, 128, 255, 0, 255, 128, 255, 0, 255,
+        128, 255, 0, 255, 95, 253, 0, 52,
+    ];
+
+    fn replay_packed_projection(bytes: &[u8], rows: usize) -> Result<Vec<Vec<f32>>> {
+        let mut input = vec![0f32; 2 * 512];
+        input[..128].fill(127.0);
+        input[512 + 128..512 + 256].fill(127.0);
+        let input = Tensor::from_vec(input, (2, 512), &Device::Cpu)?;
+        let storage = QStorage::from_data(Cow::Borrowed(bytes), &Device::Cpu, GgmlDType::PTQ1_0)?;
+        let weights = QTensor::new(storage, (rows, 512))?;
+        assert_eq!(weights.storage_size_in_bytes(), bytes.len());
+        QMatMul::QTensor(Arc::new(weights))
+            .forward(&input)?
+            .to_vec2()
+    }
+
+    #[test]
+    fn scale_derivative_preserves_parent_bytes_and_changes_only_one_projection_block() -> Result<()>
+    {
+        let (mut file, mut candidate, dense, _) = fixture()?;
+        let parent = FIXTURE_BLOCK.repeat(4);
+        let header = Content::read(&mut file)?.tensor_data_offset as usize;
+        let packed_offset = header + ALIGNMENT;
+        file.get_mut()[packed_offset..packed_offset + parent.len()].copy_from_slice(&parent);
+        file.set_position(0);
+        candidate.replaced_tensor.packed = digest(&parent);
+        let length = file.get_ref().len() as u64;
+        let order = vec![TABLE.to_owned(), W3.to_owned()];
+        let (_, mut packed) = bind_weights(
+            &mut file,
+            &mut candidate,
+            &order,
+            parent.len(),
+            length,
+            &dense,
+        )?;
+        let derivative = ScaleDerivative::decode(
+            DERIVATIVE.as_bytes(),
+            "12233a5cbebbd712f53881f9a577652b9ae5d55aeecc187b544e7004a9f91b5e",
+            PARENT,
+        )?;
+        derivative.apply(&mut packed)?;
+        assert_eq!(&packed[..26], &parent[..26]);
+        assert_eq!(&packed[26..28], &[0, 56]);
+        assert_eq!(&packed[28..], &parent[28..]);
+        assert_eq!(
+            &file.get_ref()[packed_offset..packed_offset + parent.len()],
+            &parent
+        );
+
+        assert_eq!(
+            replay_packed_projection(&parent, 1)?,
+            vec![vec![1016.0], vec![1016.0]]
+        );
+        assert_eq!(
+            replay_packed_projection(&packed, 1)?,
+            vec![vec![2032.0], vec![1016.0]]
+        );
+
+        file.get_mut()[packed_offset] ^= 1;
+        file.set_position(0);
+        assert!(bind_weights(
+            &mut file,
+            &mut candidate,
+            &order,
+            parent.len(),
+            length,
+            &dense
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("payload bytes differ"));
+        Ok(())
+    }
+
+    #[test]
+    fn scale_derivative_replays_the_python_recovery_exchange() -> Result<()> {
+        let manifest = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../tests/fixtures/lfm3_scale_exchange/parent-manifest.json"
+        ));
+        let derivative = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../tests/fixtures/lfm3_scale_exchange/derivative.json"
+        ));
+        let original = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../tests/fixtures/lfm3_scale_exchange/parent.ptq1"
+        ));
+        let parent: Manifest = serde_json::from_slice(manifest).map_err(Error::wrap)?;
+        require_digest(&parent.payloads.packed, &digest(original), W3)?;
+        let edit = ScaleDerivative::decode(
+            derivative,
+            &digest(derivative).sha256,
+            &digest(manifest).sha256,
+        )?;
+        let mut reloaded = original.to_vec();
+        edit.apply(&mut reloaded)?;
+        assert_eq!(&reloaded[..26], &original[..26]);
+        assert_eq!(&reloaded[28..], &original[28..]);
+        assert_eq!(
+            replay_packed_projection(original, 2)?,
+            vec![vec![1016.0, 2032.0], vec![1270.0, 2286.0]]
+        );
+        assert_eq!(
+            replay_packed_projection(&reloaded, 2)?,
+            vec![vec![2032.0, 2032.0], vec![1270.0, 2286.0]]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn scale_derivative_refuses_wrong_parent_role_and_invalid_edits() {
+        let valid = digest(DERIVATIVE.as_bytes());
+        assert!(
+            ScaleDerivative::decode(DERIVATIVE.as_bytes(), &valid.sha256, &"0".repeat(64)).is_err()
+        );
+        for text in [
+            DERIVATIVE.replace(W3, TABLE),
+            DERIVATIVE.replace(r#""edits":"#, r#""transform":{},"edits":"#),
+        ] {
+            assert!(ScaleDerivative::decode(
+                text.as_bytes(),
+                &digest(text.as_bytes()).sha256,
+                PARENT
+            )
+            .is_err());
+        }
+        for (edits, diagnostic) in [
+            ("[]", "edit count"),
+            ("[[0,14336],[0,15360]]", "strictly increasing"),
+            ("[[1,14336],[0,15360]]", "strictly increasing"),
+            ("[[4,14336]]", "in-range"),
+            ("[[0,31744]]", "finite and nonnegative"),
+            ("[[0,48128]]", "finite and nonnegative"),
+            ("[[0,0]]", "does not change"),
+            ("[[0,14336]]", "payload SHA-256 differs"),
+        ] {
+            let text = DERIVATIVE.replace("[[0,14336]]", edits);
+            let record =
+                ScaleDerivative::decode(text.as_bytes(), &digest(text.as_bytes()).sha256, PARENT)
+                    .unwrap();
+            let error = record.apply(&mut [0; 112]).unwrap_err();
+            assert!(error.to_string().contains(diagnostic), "{edits}: {error}");
+        }
+    }
+
+    #[test]
+    fn scale_derivative_requires_a_json_object() -> Result<()> {
+        let record: serde_json::Value = serde_json::from_str(DERIVATIVE).map_err(Error::wrap)?;
+        let positional = serde_json::to_vec(&serde_json::json!([
+            record["schema"],
+            record["parent_manifest_sha256"],
+            record["role"],
+            record["packed_sha256"],
+            record["edits"],
+        ]))
+        .map_err(Error::wrap)?;
+        let error = ScaleDerivative::decode(&positional, &digest(&positional).sha256, PARENT)
+            .err()
+            .expect("a positional derivative must be refused");
+        assert!(error.to_string().contains("JSON object"), "{error}");
+        let with_whitespace = format!("\n\t {DERIVATIVE}");
+        ScaleDerivative::decode(
+            with_whitespace.as_bytes(),
+            &digest(with_whitespace.as_bytes()).sha256,
+            PARENT,
+        )?;
         Ok(())
     }
 }

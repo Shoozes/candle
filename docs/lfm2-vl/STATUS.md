@@ -14,14 +14,24 @@ No native verification or model execution is claimed by this record.
 The separate LFM3 single-w3 packed checkpoint passed Windows CPU parity.
 The independent bundle export passed byte readback and the focused Windows
 build. At `350933ea` its CPU run inputs were reverified offline. The
-[LFM3 queue](../lfm3-audio/TODO.md#lfm3-single-w3-follow-ups) records the
-remaining 4090 admission and CUDA parity check. The unchanged GGUF package
+[LFM3 queue](../lfm3-audio/TODO.md#lfm3-single-w3-follow-ups) owns the
+remaining CUDA parity check. The unchanged GGUF package
 also passed native Windows admission with all 286 tensors accounted for,
 and the GGUF CPU trace command is bound to that package. The independent
 raw-bundle CPU run passed at 7 GiB under the verified GenAce worker exception.
 The unchanged GGUF matched the raw run exactly at the same cap and with its
-own verified worker admission. The GGUF CUDA build passed and the 4090
-runtime awaits host admission.
+own verified worker admission. The GGUF CUDA build passed. Both approved
+4090 runs failed during CUDA allocation near the 7 GiB Job cap and released.
+The [checkout runner](../lfm3-audio/TERNARY.md#verify-an-owned-packed-cuda-run-offline)
+now prepares the selected plan offline and has model-free lifecycle proof.
+The [LFM3 scale-derivative contract](../lfm3-audio/TERNARY.md#export-and-verify-a-gguf-scale-derivative)
+passed synthetic CPU admission and packed projection tests against its parent
+binding. Real-model derivative parity remains separate from that result.
+The follow-up recheck repaired derivative JSON admission and added an exact
+CPU Job command check to the offline CUDA preparer.
+The Candle-side [scale exchange](../lfm3-audio/TERNARY.md#check-a-recovery-checkpoint-exchange)
+passed paired synthetic export, fixture intake, and native replay. GenUni
+producer evidence remains pending.
 
 Published Candle `b6ebaad7` includes the four [packed CPU formats](../fork-compat/BONSAI_CPU.md),
 original Qwen3 packed text fixtures and the Bonsai hybrid CPU transform
@@ -588,3 +598,8 @@ AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-device-preflight-freshness 
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-verified-workers | change=surface verified raw CPU parity and pending GGUF admission
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-raw-parity | change=surface the completed GGUF-to-raw CPU comparison
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-cuda | change=surface the passing CUDA build and remaining admission gate
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-reproduction | change=surface the observed CUDA cap failure and model-free runner proof
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-scale-derivative | change=link the synthetic scale admission result from the fork status
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-review-cleanup | change=surface the derivative and CUDA preparation recheck repairs
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-scale-exchange | change=link the synthetic exchange proof and remaining producer boundary
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-scale-exchange-intake | change=record fixture intake readiness at the producer boundary

@@ -5,7 +5,12 @@ use candle_nn::VarBuilder;
 use candle_transformers::models::lfm3::{Cache, Config, Model, PackedBundle, RealW3Checkpoint};
 use clap::{Parser, Subcommand};
 use serde::Serialize;
-use std::{collections::HashMap, fs, path::PathBuf, time::Instant};
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 #[derive(Parser)]
 #[command(subcommand_negates_reqs = true, args_conflicts_with_subcommands = true)]
@@ -35,6 +40,11 @@ struct Args {
     /// SHA-256 of the selected GGUF package manifest.
     #[arg(long, requires = "real_gguf")]
     gguf_manifest_sha256: Option<String>,
+    /// Apply a separately verified scale-only derivative to the selected GGUF.
+    #[arg(long, requires_all = ["real_gguf", "scale_derivative_sha256"])]
+    scale_derivative: Option<PathBuf>,
+    #[arg(long, requires = "scale_derivative")]
+    scale_derivative_sha256: Option<String>,
     /// Verify the real checkpoint and exit before allocating model tensors.
     #[arg(long, requires = "real_admission", conflicts_with_all = ["check_cache", "cuda"])]
     verify_real_inputs: bool,
@@ -63,6 +73,10 @@ enum Command {
         package: PathBuf,
         #[arg(long)]
         manifest_sha256: String,
+        #[arg(long, requires = "scale_derivative_sha256")]
+        scale_derivative: Option<PathBuf>,
+        #[arg(long, requires = "scale_derivative")]
+        scale_derivative_sha256: Option<String>,
     },
 }
 
@@ -73,6 +87,15 @@ impl Args {
             self.chunk.context("missing --chunk")?,
         ))
     }
+}
+
+#[derive(Serialize)]
+struct GgufAdmissionReport<'a> {
+    real_gguf_verified: bool,
+    model_tensors_allocated: bool,
+    tensor_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scale_derivative_sha256: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -124,6 +147,20 @@ fn open_real(args: &Args) -> Result<RealW3Checkpoint> {
     Ok(checkpoint)
 }
 
+fn open_gguf(
+    package: &Path,
+    manifest_sha256: &str,
+    derivative: Option<(&Path, &str)>,
+) -> Result<RealW3Checkpoint> {
+    let checkpoint = match derivative {
+        Some((path, sha256)) => {
+            RealW3Checkpoint::open_gguf_scale_derivative(package, manifest_sha256, path, sha256)
+        }
+        None => RealW3Checkpoint::open_gguf_bundle(package, manifest_sha256),
+    };
+    checkpoint.with_context(|| format!("admit real LFM3 GGUF bundle {}", package.display()))
+}
+
 fn run(args: Args) -> Result<Report> {
     let (context, chunk_size) = args.trace_dimensions()?;
     let packed_mode = args.packed_manifest.is_some()
@@ -148,8 +185,13 @@ fn run(args: Args) -> Result<Report> {
         }
         let checkpoint = if let Some(path) = args.real_gguf.as_ref().or(args.real_bundle.as_ref()) {
             let checkpoint = match args.gguf_manifest_sha256.as_deref() {
-                Some(digest) => RealW3Checkpoint::open_gguf_bundle(path, digest)
-                    .with_context(|| format!("load real LFM3 GGUF bundle {}", path.display()))?,
+                Some(digest) => open_gguf(
+                    path,
+                    digest,
+                    args.scale_derivative
+                        .as_deref()
+                        .zip(args.scale_derivative_sha256.as_deref()),
+                )?,
                 None => RealW3Checkpoint::open_bundle(path)
                     .with_context(|| format!("load real LFM3 bundle {}", path.display()))?,
             };
@@ -360,14 +402,24 @@ fn main() -> Result<()> {
     if let Some(Command::VerifyRealGguf {
         package,
         manifest_sha256,
+        scale_derivative,
+        scale_derivative_sha256,
     }) = args.command
     {
-        let checkpoint = RealW3Checkpoint::open_gguf_bundle(&package, &manifest_sha256)
-            .with_context(|| format!("verify real LFM3 GGUF bundle {}", package.display()))?;
-        println!(
-            "{{\"real_gguf_verified\":true,\"model_tensors_allocated\":false,\"tensor_count\":{}}}",
-            checkpoint.retained_tensor_count()
-        );
+        let checkpoint = open_gguf(
+            &package,
+            &manifest_sha256,
+            scale_derivative
+                .as_deref()
+                .zip(scale_derivative_sha256.as_deref()),
+        )?;
+        let verification = GgufAdmissionReport {
+            real_gguf_verified: true,
+            model_tensors_allocated: false,
+            tensor_count: checkpoint.retained_tensor_count(),
+            scale_derivative_sha256: scale_derivative_sha256.as_deref(),
+        };
+        println!("{}", serde_json::to_string(&verification)?);
     } else if args.verify_real_inputs {
         open_real(&args)?;
         println!("{{\"real_checkpoint_verified\":true,\"model_tensors_allocated\":false}}");
@@ -526,6 +578,65 @@ mod tests {
         ] {
             assert!(Args::try_parse_from(trace.into_iter().chain(input).chain(conflict)).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn scale_derivative_requires_a_gguf_parent_and_its_own_digest() -> Result<()> {
+        let trace = [
+            "lfm3-text",
+            "--tokens",
+            "1",
+            "--probes",
+            "1",
+            "--context",
+            "5",
+            "--chunk",
+            "4",
+        ];
+        let gguf = [
+            "--real-gguf",
+            "parent",
+            "--gguf-manifest-sha256",
+            "parent-digest",
+        ];
+        let edit = [
+            "--scale-derivative",
+            "scale-edits.json",
+            "--scale-derivative-sha256",
+            "edit-digest",
+        ];
+        let verify = [
+            "lfm3-text",
+            "verify-real-gguf",
+            "parent",
+            "--manifest-sha256",
+            "parent-digest",
+        ];
+        assert!(Args::try_parse_from(trace.into_iter().chain(edit)).is_err());
+        for missing in [0..2, 2..4] {
+            assert!(Args::try_parse_from(
+                trace
+                    .into_iter()
+                    .chain(gguf)
+                    .chain(edit[missing.clone()].iter().copied())
+            )
+            .is_err());
+            assert!(
+                Args::try_parse_from(verify.into_iter().chain(edit[missing].iter().copied()))
+                    .is_err()
+            );
+        }
+        let args = Args::try_parse_from(trace.into_iter().chain(gguf).chain(edit))?;
+        assert_eq!(args.scale_derivative_sha256.as_deref(), Some("edit-digest"));
+        assert!(matches!(
+            Args::try_parse_from(verify.into_iter().chain(edit))?.command,
+            Some(Command::VerifyRealGguf {
+                scale_derivative: Some(_),
+                scale_derivative_sha256: Some(_),
+                ..
+            })
+        ));
         Ok(())
     }
 

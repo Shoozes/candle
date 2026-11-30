@@ -2,9 +2,13 @@
 
 from copy import deepcopy
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 
+from .prepare_device_run import prepare
 from .ternary.contract import canonical, identity
 from .verify_device_run import OBSERVATIONS, PLAN, RESIDENCY, device_case, verify
 
@@ -85,17 +89,24 @@ class DeviceRunTest(unittest.TestCase):
         self.assertEqual(receipt["residency"]["packed_device"], "cuda:1")
         self.assertEqual(receipt["sampled_peak_device_used_bytes"], 35)
 
-    def test_accepts_gguf_cuda_only_against_the_bound_gguf_cpu_job(self):
+    def bind_gguf_cpu_job(self, *, extra_plan_args=(), extra_job_args=()):
         root = self.root
-        package = {"path": str(root / "gguf"), "manifest_sha256": "a" * 64}
+        package_path = root / "gguf"
+        package_path.mkdir()
+        manifest = self.put(package_path / "manifest.json", {"fixture": True})
+        package = {"path": str(package_path), "manifest_sha256": manifest["sha256"]}
         self.cpu_args = ["--real-gguf", package["path"], "--gguf-manifest-sha256", package["manifest_sha256"],
-                         "--check-cache"]
+                         "--tokens", ",".join(map(str, self.case["tokens"])),
+                         "--probes", ",".join(map(str, self.case["probes"])),
+                         "--context", str(self.case["context"]),
+                         "--chunk", str(self.case["candidate"]["chunk"]), "--check-cache", *extra_plan_args]
         case = {"path": str(root / "case.json"), **identity(root / "case.json")}
         cpu_plan = self.put(root / "cpu-plan.json", {"case": case, "executable": self.plan["executable"],
                                                      "gguf_package": package, "arguments": self.cpu_args})
         cuda_log, cuda_job = self.log, self.job_path
         self.log, self.job_path = root / "cpu.log", root / "cpu-job.json"
-        self.seal_run(self.cpu, job_updates={"arguments": self.cpu_args, "concurrency_scope": "Executable"})
+        self.seal_run(self.cpu, job_updates={"arguments": [*self.cpu_args, *extra_job_args],
+                                           "concurrency_scope": "Executable"})
         job = {"path": str(self.job_path), **identity(self.job_path)}
         log = {"path": str(self.log), **identity(self.log)}
         parity = {"schema": "candle.lfm3.bundle-cpu-verification.v1", "status": "bundle-cpu-parity-verified",
@@ -106,6 +117,72 @@ class DeviceRunTest(unittest.TestCase):
         self.plan["gguf_cpu_run"] = {"plan": cpu_plan, "job": job, "log": log, "parity": self.put(parity_path, parity)}
         self.log, self.job_path = cuda_log, cuda_job
         self.plan_sha = self.put(self.plan_path, self.plan)["sha256"]
+        return package, parity, parity_path
+
+    def prepare_fixture_plan(self, **cpu_args):
+        package, _, _ = self.bind_gguf_cpu_job(**cpu_args)
+        repo = Path(__file__).resolve().parents[2]
+        launcher, verifier = repo / "scripts/lfm2-vl/run-bounded-oracle.ps1", repo / "tools/lfm3/verify_device_run.py"
+        runtime = self.root / "cudart-fixture.dll"
+        runtime.write_bytes(b"fixture CUDA runtime")
+        self.plan.update(launcher={"path": str(launcher), **identity(launcher)},
+                         verifier={"path": str(verifier), **identity(verifier)},
+                         cuda_runtime_sha256=identity(runtime)["sha256"],
+                         arguments=[*self.cpu_args, "--cuda", "0"])
+        self.plan["limits"].update(max_job_memory_bytes=7 * 1024**3, host_reserve_bytes=2 * 1024**3)
+        self.plan["device"]["ordinal"] = 0
+        self.plan_sha = self.put(self.plan_path, self.plan)["sha256"]
+        return runtime, package
+
+    def test_prepare_binds_gguf_plan_without_a_launch(self):
+        runtime, package = self.prepare_fixture_plan()
+        self.assertEqual(prepare(self.plan_path, self.plan_sha, runtime), self.plan)
+        self.assertFalse(self.job_path.exists())
+        with self.assertRaisesRegex(ValueError, "input digest differs"):
+            prepare(self.plan_path, "0" * 64, runtime)
+        modified = {**self.plan, "arguments": [*self.plan["arguments"], "--verify-real-inputs"]}
+        sha = self.put(self.plan_path, modified)["sha256"]
+        with self.assertRaisesRegex(ValueError, "arguments must equal"):
+            prepare(self.plan_path, sha, runtime)
+        manifest = Path(package["path"]) / "manifest.json"
+        manifest.write_bytes(b"changed manifest")
+        sha = self.put(self.plan_path, self.plan)["sha256"]
+        with self.assertRaisesRegex(ValueError, "package manifest identity differs"):
+            prepare(self.plan_path, sha, runtime)
+
+    def test_prepare_rejects_a_derivative_in_the_unchanged_cpu_lane(self):
+        runtime, _ = self.prepare_fixture_plan(extra_plan_args=(
+            "--scale-derivative", "scales.json", "--scale-derivative-sha256", "a" * 64,
+        ))
+        with self.assertRaisesRegex(ValueError, "unchanged GGUF CPU command"):
+            prepare(self.plan_path, self.plan_sha, runtime)
+
+    def test_prepare_rejects_a_cpu_job_with_a_different_command(self):
+        runtime, _ = self.prepare_fixture_plan(extra_job_args=("--chunk", "2"))
+        with self.assertRaisesRegex(ValueError, "retained CPU Job command differs"):
+            prepare(self.plan_path, self.plan_sha, runtime)
+
+    @unittest.skipUnless(sys.platform == "win32" and shutil.which("pwsh"), "requires Windows and PowerShell 7")
+    def test_windows_runner_refuses_host_floor_without_claiming_the_attempt(self):
+        runtime, _ = self.prepare_fixture_plan()
+        # The executable is deliberately an inert file. The run must never try it.
+        self.plan["limits"]["host_reserve_bytes"] = 1 << 60
+        self.plan_sha = self.put(self.plan_path, self.plan)["sha256"]
+        repo = Path(__file__).resolve().parents[2]
+        args = ["pwsh", "-NoProfile", "-File", str(repo / "scripts/lfm3/run-gguf-cuda.ps1"),
+                "-Plan", str(self.plan_path), "-PlanSha256", self.plan_sha, "-CudaRuntime", str(runtime),
+                "-RunDirectory", str(self.root)]
+        prepared = subprocess.run([*args, "-PrepareOnly"], capture_output=True, text=True, timeout=20, check=True)
+        self.assertIn('"status": "inputs-verified"', prepared.stdout)
+        refused = subprocess.run(args, capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("CUDA host lacks verified memory floors", refused.stderr)
+        self.assertFalse((self.root / "inference").exists())
+        self.assertEqual(list(self.root.glob(".cuda-admission-*")), [])
+
+    def test_accepts_gguf_cuda_only_against_the_bound_gguf_cpu_job(self):
+        package, parity, parity_path = self.bind_gguf_cpu_job()
+        root = self.root
         admission = {key: True for key in ("quiet_host", "python_processes_absent", "llama_processes_absent",
                      "model_processes_absent", "build_processes_absent", "physical_memory_probe_complete",
                      "commit_probe_complete")}

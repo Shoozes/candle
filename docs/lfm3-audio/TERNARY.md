@@ -257,6 +257,82 @@ and the [offline verifier](#verify-the-independent-cpu-bundle-trace) after
 fresh host admission. The verifier binds the selected GGUF manifest and
 checks the same five positions, resident weight counts, and Job cleanup.
 
+### Export and verify a GGUF scale derivative
+
+A derivative is a separate JSON record applied to the verified parent GGUF
+when Candle builds the retained `model.layers.0.feed_forward.w3.weight`
+projection. Keep the parent package intact. The exporter reads a retuned
+raw PTQ1_0 payload of the same length and compares all 26 trit-code bytes of
+every 28-byte block against the parent's admitted payload.
+
+```powershell
+python -B -m tools.lfm3.ternary export-real-gguf-scale-derivative `
+  --package $parent --manifest-sha256 $parentSha --retuned $retunedPtq1 --output $derivative
+python -B -m tools.lfm3.ternary verify-real-gguf-scale-derivative `
+  --package $parent --manifest-sha256 $parentSha --derivative $derivative --derivative-sha256 $derivativeSha
+lfm3-text.exe verify-real-gguf $parent --manifest-sha256 $parentSha `
+  --scale-derivative $derivative --scale-derivative-sha256 $derivativeSha
+```
+
+Use a fresh output path outside the parent. The exporter returns the SHA-256
+for independently selecting that derivative. The record schema is
+`candle.lfm3.single-w3-gguf-scale-derivative.v1`. It carries the exact
+`parent_manifest_sha256`, the fixed tensor `role`, the resulting raw
+`packed_sha256`, and `edits`. Each edit is a pair of the zero-based block
+index and new unsigned 16-bit FP16 bit pattern. Block indices follow the
+parent's row-major packed order and must be strictly increasing. Each edit
+replaces bytes 26 and 27 in little-endian order with a finite, nonnegative
+scale that differs from the parent bits. The record limit is 2 MiB.
+
+Candle checks both digests and verifies the parent's payloads, layout, and
+sidecars before reconstructing the selected projection in memory. The
+parent's trits, shapes, transform, tied table, and prompt assets
+carry through to the derivative. It still uses one PTQ1_0 allocation of the
+same size. For a separately selected trace, supply the same two derivative
+flags with `--real-gguf` and its parent digest. Synthetic CPU tests qualify
+the contract. Real-model parity and recovery quality require their own proof.
+
+### Check a recovery checkpoint exchange
+
+Use `--reloaded` with the existing export command to compare separately
+written raw PTQ1_0 files before and after checkpoint reload. The exporter
+requires identical packed bytes before it writes a derivative and reports
+their common digest as `packed_sha256` and `reloaded_packed_sha256`. Carry
+the producer's checkpoint and reload receipt alongside the exporter output.
+
+```powershell
+python -B -m tools.lfm3.ternary export-real-gguf-scale-derivative `
+  --package $parent --manifest-sha256 $parentSha --retuned $beforeReload `
+  --reloaded $afterReload --output $derivative
+```
+
+The [2×512 synthetic parent](../../tests/fixtures/lfm3_scale_exchange/parent.ptq1)
+has eight blocks. For the exchange fixture, fit only scale slot 0 from
+`0.25` to `0.5`. The objective uses the first output row of the first probe,
+whose first 128 inputs are `127` and whose remaining inputs are zero. The
+expected output moves from `1016` to `2032`. The second probe puts `127`
+in inputs 128 through 255 and leaves both outputs unchanged. The Python
+fixture saves a midpoint checkpoint and compares uninterrupted fitting
+with fitting after reload. The Windows native test consumes the resulting
+canonical derivative and the same packed parent.
+
+Use the fixture intake command on the producer's two raw outputs. It checks
+the producer's selected synthetic parent digest and derives the v1 record
+from the submitted bytes. It writes a result only when the record is
+byte-for-byte identical to the derivative in the Windows native replay.
+Review the checkpoint and reload receipt alongside that result.
+
+```powershell
+python -B -m tools.lfm3.ternary verify-scale-recovery-fixture `
+  --parent-manifest-sha256 $producerParentSha --retuned $beforeReload `
+  --reloaded $afterReload --output $verifiedFixtureDerivative
+```
+
+```powershell
+python -B -m unittest tools.lfm3.ternary.test_real_gguf
+cargo test --locked --offline -j 2 -p candle-transformers --lib scale_derivative_replays_the_python_recovery_exchange
+```
+
 ### Run the frozen raw and GGUF CPU traces
 
 The [7 GiB raw runner](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/run-raw-7g-approved-workers.ps1)
@@ -269,15 +345,32 @@ census. Admission refusal leaves the attempt available.
 
 ### Verify an owned packed CUDA run offline
 
-For the unchanged GGUF package, the [bounded CUDA runner](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cuda-20261130/run-cuda-parity-v3.ps1)
-takes `-PlanSha` from the [resealed plan](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cuda-20261130/runtime-plan-v2.json).
-It uses the frozen GGUF arguments with `--cuda 0` and a direct reference from
-the verified GGUF CPU Job. The runner keeps a 7 GiB Job cap, 2 GiB host
-reserve, and 16 GiB device-wide VRAM ceiling. Its worker approval, if used,
-must bind this CUDA plan. The verifier checks residency on the selected
-CUDA device and compares the saved trace after the Job releases.
-If a sample exceeds the ceiling, the runner signals the owned Job and
-keeps the triggering sample in `vram-stop.json` beside the terminal receipt.
+Use the [checkout CUDA runner](../../scripts/lfm3/run-gguf-cuda.ps1) from
+PowerShell 7.4 or later. Supply the exact local plan and digest, the CUDA
+runtime DLL selected by the plan, and an existing evidence directory. The
+original [plan and runner](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cuda-20261130)
+remain bound to their historical attempt. Use a new evidence directory for a
+separately approved replay. The frozen profile uses a 7 GiB Job cap, 2 GiB
+host reserve, and a 16 GiB sampled device-wide VRAM stop threshold.
+
+```powershell
+pwsh -NoProfile -File scripts/lfm3/run-gguf-cuda.ps1 `
+  -Plan $plan -PlanSha256 $selectedSha -CudaRuntime $cudart `
+  -RunDirectory $runDirectory -PrepareOnly
+```
+
+`-PrepareOnly` validates the source, executable, supplied runtime DLL, CPU
+receipt chain, manifest, command, and limits without claiming an attempt or
+taking host or GPU samples. It requires the unchanged-GGUF CPU trace command
+from the frozen case and checks the recorded CPU Job command for equality.
+Derivative traces use their own proof. A launch separately needs current
+authorization and fresh admission. With worker approval, also supply `-WorkerApprovalSha256`
+and `-WorkerClassifier`. Put the approval at `$runDirectory/worker-approval.json`.
+It uses schema `candle.lfm3.cpu-worker-approval.v1`, scope
+`verified-genace-python-only`, and the exact `plan_sha256` and
+`classifier_sha256`. Supply the owner-reviewed classifier that implements
+`Get-GenAceAdmission` and matches that digest. The runner checks the proof
+against the preflight census and rechecks the live workers before launch.
 
 Use `python -B -m tools.lfm3.verify_device_run case --help` to derive a
 comparison case from the sealed CPU handoff. Supply the selected CUDA ordinal.
@@ -291,28 +384,48 @@ object with these fields.
 | Field | Required record |
 | --- | --- |
 | `cpu_handoff` | Path and SHA-256 of the verified handoff |
+| `gguf_cpu_run` | Bound `plan`, `parity`, `job`, and `log` file records from the same successful GGUF CPU Job |
 | `source_receipt`, `executable` | Absolute paths, byte counts, and SHA-256s for the build source receipt and the selected executable |
+| `launcher`, `verifier` | The same file record shape for the checkout's bounded launcher and offline device verifier |
+| `cuda_runtime_sha256` | Digest of the explicit CUDA runtime DLL |
 | `working_directory` | Absolute directory recorded by the bounded launcher |
-| `device` | `ordinal`, `name`, `uuid`, `driver_version`, and `runtime_version` |
+| `arguments` | The verified GGUF CPU Job arguments followed by `--cuda`, `0` |
+| `device` | `ordinal`, `name`, `uuid`, `driver_version`, and `runtime_version`. The runner exposes only the selected UUID at ordinal 0 |
 | `limits` | `timeout_seconds`, `max_job_memory_bytes`, `host_reserve_bytes`, `min_gpu_free_bytes`, `max_gpu_used_bytes`, and `max_preflight_age_seconds` for the selected run |
 
-The CUDA command uses the frozen CPU candidate arguments, including
-`--check-cache`, followed by `--cuda` and the approved ordinal. The owner
-records the exact Job and log and a `candle.lfm3.device-run-observations.v1`
-object with `plan_sha256`, `job_sha256`, Job `pid`, and the observed `device`.
-Its `preflight` has `observed_at_utc`, `available_physical_bytes`,
-`commit_headroom_bytes`, and `gpu_free_bytes`. Set the maximum preflight age
-as a positive integer in the approved plan. The sample must be taken at or
-before the Job start and within that age limit. Capture
-`device_memory_samples` with `observed_at_utc` and `used_bytes` during that
-Job. The samples measure total device usage. The separate packed placement
+Each GGUF CPU file record contains `path`, `bytes`, and `sha256`. The CPU
+command includes `--real-gguf`, `--gguf-manifest-sha256`, and `--check-cache`.
+Use positive integer limits in the selected plan.
+
+The runner claims `$runDirectory/inference` only after admission. It saves
+`runner.json`, `preflight.json`, `job.json`, `job.log`, `postflight.json`, and
+`gpu-samples.json`. If a sample crosses the ceiling, the runner signals the
+owned Job and also saves `vram-stop.json` with the triggering sample. The
+samples describe total device usage at the recorded times. Packed placement
 and byte counts come from the program's report.
+
+For a successful child, `observations.json` uses
+`candle.lfm3.device-run-observations.v1` with `plan_sha256`, `job_sha256`,
+`pid`, `device`, and `device_memory_samples` containing only in-Job
+`observed_at_utc` and `used_bytes` records. For GGUF, its `preflight` also
+binds the adjacent `preflight.json` with `host_report_sha256`. It contains
+`observed_at_utc`, `available_physical_bytes`, `commit_headroom_bytes`,
+`gpu_free_bytes`, and `gpu_sampled_at_utc`. The host report precedes the GPU
+sample, and both must fall within the approved age at Job start. A worker
+exception adds `worker-admission.json` beside the observations and
+`worker_admission_sha256` and `worker_approval_sha256` to the observations.
+The verifier reads the approval one directory above the observations.
 
 Run `python -B -m tools.lfm3.verify_device_run verify --help` for the plan,
 Job, log, observations, and output arguments. The verifier extracts the
 candidate report from the hashed Job log, checks reset, placement, storage,
 tied allocation, and cleanup, then compares it against the CPU report. Keep
 the first terminal evidence even when a check fails.
+
+Exercise the model-free acceptance and refusal cases with
+`python -B -m unittest tools.lfm3.test_device_run`. Under PowerShell 7, run
+`scripts/lfm3/test-monitored-job.ps1 -EvidenceDirectory $freshFixtureDirectory`
+for harmless-child completion, child error, VRAM stop, and sampler failure.
 
 ## Run the LFM3-1.7B FFN sensitivity pilot
 
@@ -515,3 +628,8 @@ AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-raw-parity | change=do
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-cuda | change=document the bounded 4090 runner and GGUF CPU reference
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cuda-recheck | change=route launches through the typed host-counter verifier
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cuda-stop-evidence | change=document the retained VRAM ceiling sample
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-reproduction | change=document checkout runner inputs, GGUF observation files, and model-free controls
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-scale-derivative | change=document the parent-bound scale record and offline admission
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-review-cleanup | change=document the frozen CPU command check at CUDA preparation
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-scale-exchange | change=document paired checkpoint exports and the shared synthetic replay
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-scale-exchange-intake | change=document verification of separately supplied synthetic producer outputs

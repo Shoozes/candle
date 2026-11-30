@@ -11,7 +11,7 @@ from pathlib import Path
 from tools.lfm3.compare_probes import compare, read_object
 from tools.lfm3.extract_bounded_report import report_from_job
 
-from . import admit, fixture, real_bundle, real_gguf, reference
+from . import admit, fixture, real_bundle, real_gguf, reference, scale_derivative
 from .contract import MIXED_POLICY, POLICY, ROOT, canonical, check_bound, child, identity, require_stage, seal, write_json
 from .source import scan_shard
 
@@ -225,6 +225,21 @@ def parser():
     verification = commands.add_parser("verify-real-gguf", help="verify a selected real single-w3 GGUF package")
     verification.add_argument("--package", required=True, type=Path)
     verification.add_argument("--manifest-sha256", required=True)
+    derivative = commands.add_parser("export-real-gguf-scale-derivative", help="seal an LFM3 GGUF scale-only derivative")
+    derivative.add_argument("--retuned", required=True, type=Path, help="raw PTQ1_0 payload before checkpoint reload")
+    derivative.add_argument("--reloaded", type=Path, help="optional independently written payload after checkpoint reload")
+    derivative.add_argument("--output", required=True, type=Path)
+    verify_derivative = commands.add_parser("verify-real-gguf-scale-derivative", help="verify a sealed scale derivative")
+    verify_derivative.add_argument("--derivative", required=True, type=Path)
+    verify_derivative.add_argument("--derivative-sha256", required=True)
+    exchange = commands.add_parser("verify-scale-recovery-fixture",
+                                   help="verify producer outputs against the synthetic native replay fixture")
+    exchange.add_argument("--parent-manifest-sha256", required=True)
+    for flag in ("retuned", "reloaded", "output"):
+        exchange.add_argument(f"--{flag}", required=True, type=Path)
+    for command in (derivative, verify_derivative):
+        command.add_argument("--package", required=True, type=Path)
+        command.add_argument("--manifest-sha256", required=True)
     inspection = commands.add_parser("inspect")
     inspection.add_argument("source", type=Path)
     inspection.add_argument("--config", type=Path, help="Explicit config when stored outside the weights directory")
@@ -263,6 +278,14 @@ def main():
                 result = real_gguf.export(args.bundle, args.receipt, args.receipt_sha256, args.output)
             case "verify-real-gguf":
                 result = real_gguf.verify(args.package, args.manifest_sha256)
+            case "export-real-gguf-scale-derivative":
+                result = scale_derivative.export(args.package, args.manifest_sha256, args.retuned, args.output,
+                                                 reloaded=args.reloaded)
+            case "verify-real-gguf-scale-derivative":
+                result = scale_derivative.verify(args.package, args.manifest_sha256, args.derivative, args.derivative_sha256)
+            case "verify-scale-recovery-fixture":
+                result = scale_derivative.verify_exchange_fixture(args.parent_manifest_sha256, args.retuned,
+                                                                 args.reloaded, args.output)
             case "inspect":
                 result = inspect(args.source, args.config)
             case "plan":

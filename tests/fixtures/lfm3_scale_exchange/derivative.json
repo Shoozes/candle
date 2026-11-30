@@ -1,0 +1,1 @@
+{"edits":[[0,14336]],"packed_sha256":"d715becaaf959fdb21e87aafa62e486a9a1248582ec2cc2fc38e61b417cf760a","parent_manifest_sha256":"1662141188cdd4b170d53d5a5cdfa28e7c2b4b906e08c563cfca296b3749e172","role":"model.layers.0.feed_forward.w3.weight","schema":"candle.lfm3.single-w3-gguf-scale-derivative.v1"}

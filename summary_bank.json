@@ -46,7 +46,7 @@
       ]
     },
     "feature__lfm3_packed_text": {
-      "description": "Standalone LFM3 single-w3 admission, real bundle export, Windows CPU loading, packed teacher and synthetic PTQ1 fixtures. Open workflow__lfm3_device_acceptance for device comparison, feature__lfm3_audio for the dense model, or workflow__lfm3_offline_evidence for evaluation and sensitivity.",
+      "description": "Standalone LFM3 single-w3 admission, raw bundle export, Windows CPU loading, packed teacher, and synthetic PTQ1 fixtures. Open workflow__lfm3_gguf_export for GGUF and scale derivatives or workflow__lfm3_device_acceptance for the verified CPU handoff and device comparison.",
       "status": "active",
       "paths": [
         "docs/lfm3-audio/TERNARY.md",
@@ -56,8 +56,6 @@
         "scripts/lfm3/run-owned-probe.ps1",
         "tools/lfm3/reference_probe.py",
         "tools/lfm3/extract_bounded_report.py",
-        "tools/lfm3/verify_cpu_handoff.py",
-        "tools/lfm3/test_cpu_handoff.py",
         "tools/lfm3/verify_bundle_run.py",
         "tools/lfm3/ternary/__main__.py",
         "tools/lfm3/ternary/admit.py",
@@ -72,29 +70,39 @@
       ]
     },
     "workflow__lfm3_gguf_export": {
-      "description": "Unchanged single-w3 GGUF conversion, byte readback, native Windows admission, and bound CPU trace verification. Open workflow__lfm3_device_acceptance for CUDA comparison or feature__lfm3_packed_text for shared packed execution.",
+      "description": "Single-w3 GGUF conversion, byte readback, native Windows admission, parent-bound FP16 scale derivatives, recovery fixture intake, and CPU trace verification. Open workflow__lfm3_device_acceptance for CUDA comparison or feature__lfm3_packed_text for shared packed execution.",
       "status": "active",
       "paths": [
         "docs/lfm3-audio/TERNARY.md",
         "candle-examples/examples/lfm3-text.rs",
         "candle-transformers/src/models/lfm3/real/gguf.rs",
+        "candle-transformers/src/models/lfm3/real/gguf/scale_derivative.rs",
         "tools/lfm3/verify_bundle_run.py",
         "tools/lfm3/test_bundle_run.py",
         "tools/lfm3/ternary/__main__.py",
         "tools/lfm3/ternary/real_bundle.py",
         "tools/lfm3/ternary/real_gguf.py",
+        "tools/lfm3/ternary/scale_derivative.py",
         "tools/lfm3/ternary/test_real_gguf.py",
+        "tests/fixtures/lfm3_scale_exchange/parent-manifest.json",
+        "tests/fixtures/lfm3_scale_exchange/derivative.json",
         "tools/lfm2_vl/reference/inspect_gguf_header.py"
       ]
     },
     "workflow__lfm3_device_acceptance": {
-      "description": "Offline validation of the retained LFM3 CPU handoff or verified GGUF CPU Job against a separately selected CUDA Job. Owns exact asset and device binding, packed placement, reset, host and VRAM observations, and terminal verification.",
+      "description": "Preparation and bounded Windows execution of a selected LFM3 GGUF CUDA plan, and offline verification against the retained CPU result. Owns identity, placement, reset, resource sampling, and terminal evidence.",
       "status": "active",
       "paths": [
         "docs/lfm3-audio/TERNARY.md",
         "tools/lfm3/verify_cpu_handoff.py",
+        "tools/lfm3/test_cpu_handoff.py",
         "tools/lfm3/verify_device_run.py",
+        "tools/lfm3/prepare_device_run.py",
         "tools/lfm3/test_device_run.py",
+        "scripts/lfm3/run-gguf-cuda.ps1",
+        "scripts/lfm3/monitored-job.psm1",
+        "scripts/lfm3/test-monitored-job.ps1",
+        "scripts/lfm2-vl/run-bounded-oracle.ps1",
         "tools/lfm3/verify_bundle_run.py",
         "scripts/lfm2-vl/preflight.ps1",
         "tools/lfm3/compare_probes.py",

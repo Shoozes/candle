@@ -1,5 +1,37 @@
 # LFM3-Audio completion history
 
+## Single-w3 synthetic recovery intake verified on Windows
+
+The local fixture produced byte-identical packed payloads before and after
+checkpoint reload. Candle derived the exact v1 record used by native replay.
+The selected projection moved from 1016 to 2032 and the other three outputs
+matched. The fixture intake also checked independently supplied paths and
+refused an incorrect parent, projection, or reload pair. The synthetic
+proof leaves the independent GenUni producer handoff in the owning queue.
+[Exchange proof](D:/Compact_Evidence/candle/runs/lfm3-scale-exchange-20261130/closeout.json) ·
+[Intake proof](D:/Compact_Evidence/candle/runs/lfm3-scale-exchange-intake-20261130/closeout.json).
+
+## Single-w3 GGUF scale derivative passed synthetic Windows proof
+
+The versioned JSON record binds the parent manifest and the digest of the
+resulting packed projection. Its sorted edits supply only new FP16 scale bits.
+The model-free fixtures preserved trit bytes and the 112-byte synthetic
+PTQ1_0 allocation. The selected CPU output doubled from 1016 to 2032. The
+unmodified block still produced 1016. The refusal suite checked wrong parent
+and role, altered parent data, duplicate and out-of-range edits, invalid
+scales, and a mismatched packed digest.
+[Synthetic proof](D:/Compact_Evidence/candle/runs/lfm3-gguf-scale-derivative-20261130/closeout.json).
+
+## GGUF CUDA reproduction through a checkout runner
+
+The portable PowerShell runner verified the sealed plan without launching
+inference. Windows fixtures exercised refusal without consuming an attempt,
+successful exit, child failure, sampled VRAM stop, and sampler failure. The
+existing offline verifier still binds five IDs, 40 logits, reset, packed
+placement, storage counts, and process release. The local evidence preserves
+the original CUDA, streamed trial, raw CPU, and GGUF CPU wrapper identities.
+[Reproduction proof](D:/Compact_Evidence/candle/runs/lfm3-gguf-runner-20261130/closeout.json).
+
 ## Frozen LFM3 single-w3 raw and GGUF matched on Windows CPU
 
 The raw bundle and unchanged GGUF matched all five top IDs and 40 selected
@@ -9,6 +41,134 @@ dense F32 tensors, and a shared embedding/output table. Both Jobs exited
 freshly verified GenAce workers admitted for each exact plan.
 [Raw CPU parity](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/inference-raw-7g/parity.json) ·
 [GGUF CPU parity](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/inference-gguf-7g/parity.json).
+
+## Single-w3 Windows CPU packet and admission history
+
+These checkpoints precede the completed raw and GGUF CPU runs above.
+
+The local Windows CPU loader admits the exact shard and raw layer-0 `w3`
+sidecar before constructing model tensors. It streams all other BF16 weights
+to F32, skips the original dense `w3` allocation, and shares the embedding
+and output table. The independent pinned teacher applies the 512-wide signed
+Hadamard, Q8_0 activation quantization, and PTQ1_0 dot products at the same
+projection. Both synthetic bundle policies retain their fixture bounds.
+
+The Windows example build and 12 LFM3 Rust tests passed. The Python suite
+passed 36 tests. Real-width projection fixtures exercised prompt rows and
+single-row decode. The native executable verified the full real shard with
+zero model tensor allocations and refused five altered admissions covering
+role, precision, extent, transform and tie. The compiler and Windows Job
+receipts exited cleanly. Packet verification rehashed 3,482 reference files.
+
+The real-checkpoint Windows CPU run at `b87e9ab0` matched all five top IDs
+against the packed teacher. Maximum error across 40 selected logits was
+`1.43365e-5` for four prefill rows and `1.27139e-5` for one cached decode
+row. The frozen limit was `0.001`. The teacher reproduced full logits on
+reset. Candle reproduced the selected logits and reported one packed tensor
+at 3,440,640 bytes, 285 F32 tensors at 6,852,291,584 bytes, and one shared
+embedding/output table.
+Both Jobs exited 0 and released their processes. The run-specific admission
+verified the GenAce workers and kept the packet's resource checks. CUDA
+remains held and all 24 held-out cases remain sealed.
+[CPU parity receipt](D:/Compact_Evidence/candle/runs/lfm3-real-w3-cpu-parity-20261129-genace/closeout.json).
+
+The resealed successor fixes FP32 half-neighbor rounding in the Q8_0 oracle,
+requires the executing reference and oracle files in the manifest, and
+checks Candle's replay winners and row count alongside the selected logits.
+It verified 3,482 files and the rebuilt example passed synthetic replay.
+[Successor reseal receipt](D:/Compact_Evidence/candle/runs/lfm3-cpu-proof-reseal-20261129/closeout.json).
+
+The Windows CPU run of those exact inputs passed with 20 GiB for the teacher
+and 8 GiB for Candle. Job commit peaked at 18.095 and 6.408 GiB, respectively.
+All five top IDs matched across four prefill rows and one cached decode row.
+Maximum error across 40 selected logits was `1.43365e-5` within `0.001`.
+Reset replay, one 3,440,640-byte packed projection, 285 F32 tensors, and the
+shared embedding/output table verified. Both Jobs exited 0 and released
+their processes. The first preflight refused a transient Python worker before
+either model started. The retry admitted only the nine verified GenAce
+workers under the separately recorded lower-cap profile. CUDA stays held and
+the 24-case lock matched its recorded hash.
+[Lower-cap CPU closeout](D:/Compact_Evidence/candle/runs/lfm3-cb5fe2ae-cpu-20g8g-20261130/closeout.json).
+
+The [offline CPU handoff](D:/Compact_Evidence/candle/runs/lfm3-single-w3-cuda-handoff-20261130/cpu-handoff.json)
+binds that closeout and the exact Candle CPU report for the next device
+comparison. It reverified checkpoint, config, and packed projection hashes.
+The real packed loader now accepts a selected CPU or CUDA device while its
+existing `into_model` entry point still selects CPU. The example checks
+the packed storage device before reporting placement. The retained CPU
+receipts cover their exact source snapshot. On the local loader candidate,
+13 Windows library tests, three example tests, strict Clippy, and the
+compile-only CUDA feature check at SM 89 passed. CUDA runtime parity is held.
+[Loader closeout](D:/Compact_Evidence/candle/runs/lfm3-real-device-loader-20261130/closeout.json).
+
+The independent Windows CPU bundle contains 3,447,552,116 bytes. The export
+matched all 285 retained BF16 tensors byte for byte, kept the archived PTQ1_0
+projection, and included the pinned tokenizer and template. The locked,
+offline Windows build, 14 LFM3 library tests, four example tests and strict
+Clippy passed. The two native build Jobs released their processes. The
+focused Windows Python suite passed. Native admission read back the
+full bundle before rejecting an invalid token and refused a modified prompt
+template. Both control Jobs released. Production parity from the bundle
+still needs fresh host admission. The stock census reported a concurrent
+build and Python processes outside the verified GenAce worker set.
+[Export closeout](D:/Compact_Evidence/candle/runs/lfm3-single-w3-real-export-20261130/closeout.json).
+
+At published `350933ea` the offline verifier rehashed all nine bundle members,
+the executable and source inputs, and the saved Candle trace. The focused Windows
+Python suite passed. The refreshed stock preflight
+found no competing model or build and still refused inference because 13
+Python processes were running. All 13 matched the independent GenAce worker
+identity check. This bundle plan awaits its own admission. CUDA is held.
+[Input binding](D:/Compact_Evidence/candle/runs/lfm3-single-w3-bundle-proof-20261130/input-binding.json) ·
+[Host disposition](D:/Compact_Evidence/candle/runs/lfm3-single-w3-bundle-proof-20261130/host-disposition.json).
+
+At base `350933ea`, the unchanged single-w3 bundle exported to a
+3,447,574,811-byte GGUF package. Offline readback verified all 286 tensor
+extents, both pinned payload hashes, and the original prompt assets. Its
+manifest and payload hashes reverified after the exporter began refusing
+nested destinations, missing source receipt digests and path-bearing
+admissions. The local Windows suite passed 65 model-free tests.
+[GGUF readback](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-baseline-20261130/verification-final.json).
+
+At base `350933ea`, the native Windows command admitted all 286 tensors
+from the pinned GGUF package before allocating model tensors. It refused
+the wrong manifest digest, a re-sealed changed template, and a misaligned
+packed extent. All four admission Jobs released. The example build,
+strict Clippy, 16 LFM3 library tests, and five example tests passed.
+The accepted readback took 125.6 seconds and peaked at 4,665,344 Job bytes.
+The separate frozen inference plan still awaits host admission. RAM and
+commit headroom cleared its budget, and stock preflight refused the 13
+active Python workers, all identified as GenAce. CUDA remains held.
+[Native admission results](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-native-20261130/attempt-02/admission-results.json).
+
+The GGUF CPU trace is wired and bound to the unchanged package and saved
+Candle comparison. Through the regular trace command, the pinned package
+passed native admission and the deliberate invalid-token control refused
+before model allocation. The Job released. The Windows example build,
+strict Clippy, six example tests, and the focused Python suite passed. Both
+production CPU traces still require host admission.
+[Trace routing receipt](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/trace-routing.json).
+
+At base `140727ca`, the CPU result verifier now rejects malformed host
+memory counters and plan byte limits. The regression covers raw JSON
+`1e400`, booleans, floats, and negative counts. The CLI leaves no result
+file after refusal and accepts valid integer receipts. All 62 focused
+model-free Python tests passed. Both 8 GiB plans were pending host admission
+at that checkpoint, with the raw bundle first.
+
+Recheck reproduced an offline acceptance gap for a blocked preflight with
+active Python workers. The verifier now requires the stock quiet-host report,
+and the ordered runner checks the same census before launch. All 21 focused
+model-free tests passed. The runner refused GGUF before raw parity and left
+both attempts available. Fresh stock admission reported 13 Python workers,
+47.46 GiB available physical memory, and 48.82 GiB of commit headroom.
+[Recheck and runner receipt](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/runner-v3-checks.json).
+
+Model-free Windows controls confirmed that a late admission refusal clears
+staging without claiming an attempt. A harmless bounded child exited `0`
+and released its process. The runner retained its Job and postflight
+evidence and returned the fixture verifier's deliberate exit `23`.
+[Runner lifecycle controls](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/runner-v3-lifecycle-controls.json).
 
 ## Unchanged LFM3 single-w3 GGUF export, admission, and CPU trace routing
 
@@ -663,3 +823,5 @@ AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-cap-admission | change=
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-device-loader | change=record the tested source change and separate CUDA runtime gate
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-export | change=record the verified export and native admission controls
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-publication | change=record GGUF conversion and model-free native proof
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-reproduction | change=retain the former pending chronology and the portable runner evidence
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-scale-derivative | change=record the verified scale-only acceptance boundary

@@ -20,6 +20,7 @@ MVP inventories or consumer pins.
 - `candle-transformers/src/models/lfm3/packed.rs`
 - `candle-transformers/src/models/lfm3/real.rs`
 - `candle-transformers/src/models/lfm3/real/gguf.rs`
+- `candle-transformers/src/models/lfm3/real/gguf/scale_derivative.rs`
 - `candle-transformers/src/models/lfm3_audio/mod.rs`
 - `candle-transformers/src/models/lfm3_audio/encoder.rs`
 - `candle-transformers/src/models/lfm3_audio/features.rs`
@@ -35,6 +36,7 @@ MVP inventories or consumer pins.
 - `tools/lfm3/verify_bundle_run.py`
 - `tools/lfm3/test_bundle_run.py`
 - `tools/lfm3/verify_device_run.py`
+- `tools/lfm3/prepare_device_run.py`
 - `tools/lfm3/test_device_run.py`
 - `tools/lfm3/reference_probe.py`
 - `tools/lfm3/ffn_pilot_cases.json`
@@ -57,13 +59,21 @@ MVP inventories or consumer pins.
 - `tools/lfm3/ternary/fixture.py`
 - `tools/lfm3/ternary/real_bundle.py`
 - `tools/lfm3/ternary/real_gguf.py`
+- `tools/lfm3/ternary/scale_derivative.py`
 - `tools/lfm3/ternary/real_oracle.py`
 - `tools/lfm3/ternary/reference.py`
 - `tools/lfm3/ternary/source.py`
 - `tools/lfm3/ternary/test_pipeline.py`
 - `tools/lfm3/ternary/test_real_gguf.py`
 - `tools/lfm3/ternary/test_real_oracle.py`
+- `tests/fixtures/lfm3_scale_exchange/.gitattributes`
+- `tests/fixtures/lfm3_scale_exchange/parent-manifest.json`
+- `tests/fixtures/lfm3_scale_exchange/parent.ptq1`
+- `tests/fixtures/lfm3_scale_exchange/derivative.json`
 - `scripts/lfm3/run-owned-probe.ps1`
+- `scripts/lfm3/run-gguf-cuda.ps1`
+- `scripts/lfm3/monitored-job.psm1`
+- `scripts/lfm3/test-monitored-job.ps1`
 - `candle-examples/examples/lfm3-audio/asr.rs`
 - `candle-examples/examples/lfm3-audio/README.md`
 
@@ -96,3 +106,6 @@ AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-export | change=regist
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-bundle-run-proof | change=register the independent CPU bundle verifier and controls
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-gguf-baseline | change=register the unchanged GGUF exporter and controls
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-native-gguf-admission | change=register the native single-w3 GGUF loader
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-reproduction | change=register the bounded GGUF CUDA runner and fixture controls
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-scale-derivative | change=register the Python exporter and native admission owner
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-scale-exchange | change=register the shared Python and Rust recovery fixture

@@ -103,7 +103,7 @@ def write_weights(destination, records, dense, packed):
             raise ValueError("unexpected bytes after the retained tensor payloads")
 
 
-def verify_weights(path, records, payloads):
+def verify_weights(path, records, payloads, *, capture_packed=False):
     header = inspect_gguf_header(path, full_file=True, max_header_bytes=128 << 10)
     gguf = header["gguf"]
     if (gguf["version"] != 3 or gguf["alignment"] != 32 or gguf["metadata"] != metadata()
@@ -119,6 +119,7 @@ def verify_weights(path, records, payloads):
 
     hashes = {name: hashlib.sha256() for name in (DENSE, PACKED)}
     sizes = dict.fromkeys(hashes, 0)
+    packed = bytearray() if capture_packed else None
     with path.open("rb") as stream:
         stream.seek(gguf["header_end"])
         if any(stream.read(pad(gguf["header_end"]))):
@@ -128,6 +129,8 @@ def verify_weights(path, records, payloads):
             key = PACKED if name == SOURCE_ROLE else DENSE
             for data in tensor_chunks(stream, size, name):
                 hashes[key].update(data)
+                if packed is not None and key == PACKED:
+                    packed.extend(data)
             sizes[key] += size
             if stream.read(pad(size)) != bytes(pad(size)):
                 raise ValueError(f"GGUF tensor padding must be zero: {name}")
@@ -136,6 +139,7 @@ def verify_weights(path, records, payloads):
     for name, digest in hashes.items():
         if {"bytes": sizes[name], "sha256": digest.hexdigest()} != payloads[name]:
             raise ValueError(f"GGUF payload differs from the pinned input: {name}")
+    return packed
 
 
 def check_payload_bindings(candidate, payloads):
@@ -175,7 +179,7 @@ def export(bundle, receipt, receipt_sha256, destination):
             "artifact_bytes": sum(record["bytes"] for record in contents.values()) + len(canonical(manifest))}
 
 
-def verify(package, manifest_sha256):
+def verify_package(package, manifest_sha256, *, capture_packed=False):
     manifest, digest = read_object(child(package, MANIFEST))
     parent_digest = manifest.get("input_export_sha256")
     if (digest != manifest_sha256
@@ -189,6 +193,12 @@ def verify(package, manifest_sha256):
     check_bound(package, manifest["files"])
     candidate, records = candidate_records(package, manifest["files"])
     check_payload_bindings(candidate, manifest["payloads"])
-    verify_weights(child(package, WEIGHTS), records, manifest["payloads"])
-    return {"manifest_sha256": digest, "input_export_sha256": parent_digest,
-            "tensor_count": len(records), "payloads": manifest["payloads"]}
+    packed = verify_weights(child(package, WEIGHTS), records, manifest["payloads"], capture_packed=capture_packed)
+    report = {"manifest_sha256": digest, "input_export_sha256": parent_digest,
+              "tensor_count": len(records), "payloads": manifest["payloads"]}
+    return report, packed
+
+
+def verify(package, manifest_sha256):
+    report, _ = verify_package(package, manifest_sha256)
+    return report

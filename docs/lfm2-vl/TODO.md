@@ -16,11 +16,11 @@ were verified. Completed release proof is in
 
 ### LFM3 single-w3 follow-ups
 
-The resealed LFM3-1.7B single-w3 checkpoint passed Windows CPU prefill,
-cached decode and reset under 20 GiB teacher and 8 GiB Candle Job caps.
-CUDA remains held. The LFM3 owner queue tracks the separately selected
-device comparison, export, and capability proof.
-[LFM3 follow-ups](../lfm3-audio/TODO.md#lfm3-single-w3-follow-ups).
+The pinned single-w3 raw bundle and unchanged GGUF matched on Windows CPU.
+The Candle side of the synthetic scale recovery exchange passed. The next
+input is the GenUni checkpoint reload proof and its two packed outputs.
+The frozen RTX 4090 trace remains blocked at CUDA allocation under
+the 7 GiB Windows Job cap. [LFM3 owner queue](../lfm3-audio/TODO.md#lfm3-single-w3-follow-ups).
 
 ### Bonsai packed text follow-ups
 
@@ -554,3 +554,5 @@ AI-edited: 2026-11-29 | agent=Codex/root | task=bonsai2-supplier-candidate | cha
 AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-mixed-runtime-publish | change=save the scoped packed CPU, evidence and parity handoff
 AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-real-w3-cpu-parity | change=point to the remaining single-w3 follow-ups
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-cap-admission | change=link the resealed CPU closeout to the remaining LFM3 queue
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-review-cleanup | change=route to the synthetic recovery exchange and the blocked CUDA gate
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-scale-exchange | change=route to the remaining GenUni producer handoff
