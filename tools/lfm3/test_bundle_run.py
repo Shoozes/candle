@@ -3,6 +3,8 @@
 from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
@@ -83,9 +85,11 @@ class BundleRunTest(TestCase):
                "ended_at_utc": "2026-11-30T20:00:05Z"}
         self.put(self.job, {**job, **(job_updates or {})})
         admission = {field: True for field in ("llama_processes_absent", "model_processes_absent",
-                     "build_processes_absent", "physical_memory_probe_complete", "commit_probe_complete")}
+                     "build_processes_absent", "physical_memory_probe_complete", "commit_probe_complete",
+                     "quiet_host", "python_processes_absent")}
         host = {"schema": "candle-lfm2-vl-resource-preflight-v1", "generated_at_utc": "2026-11-30T20:00:00Z",
-                "admission": {**admission, "status": "review"}, "physical_memory": {"available_physical_bytes": 16},
+                "admission": {**admission, "status": "review"}, "python_processes": [],
+                "physical_memory": {"available_physical_bytes": 16},
                 "committed_memory": {"headroom_bytes": 16}}
         self.put(self.host, {**host, **(host_updates or {})})
 
@@ -94,6 +98,11 @@ class BundleRunTest(TestCase):
 
     def check_result(self, *, log=None):
         return verify_result(self.plan, self.case, self.reference, self.job, log or self.log, self.host, 3)
+
+    def set_host_counter_json(self, section, field, token):
+        host, _ = read_object(self.host)
+        host[section][field] = "raw-byte-counter"
+        self.host.write_bytes(canonical(host).replace(b'"raw-byte-counter"', token))
 
     def test_binds_inputs_and_accepts_the_matching_cpu_report(self):
         _, _, _, binding = self.check_inputs()
@@ -181,3 +190,73 @@ class BundleRunTest(TestCase):
         self.seal_run(job_updates={"peak_job_memory_bytes": 11})
         with self.assertRaisesRegex(ValueError, "limits differ"):
             self.check_result()
+
+    def test_requires_integer_host_counters_at_or_above_the_floor(self):
+        for section, field in (("physical_memory", "available_physical_bytes"),
+                               ("committed_memory", "headroom_bytes")):
+            for token in (b"1e400", b"true", b"16.0", b"-1"):
+                with self.subTest(field=field, token=token):
+                    self.seal_run()
+                    self.set_host_counter_json(section, field, token)
+                    with self.assertRaisesRegex(ValueError, "host memory counters must be nonnegative integer byte counts"):
+                        self.check_result()
+            self.seal_run()
+            self.set_host_counter_json(section, field, b"11")
+            with self.assertRaisesRegex(ValueError, "host report does not prove the CPU resource envelope"):
+                self.check_result()
+
+        self.seal_run(host_updates={"physical_memory": {"available_physical_bytes": 12},
+                                    "committed_memory": {"headroom_bytes": 12}})
+        self.assertEqual(self.check_result()["status"], "bundle-cpu-parity-verified")
+
+    def test_requires_integer_plan_memory_limits(self):
+        original = self.plan["limits"].copy()
+        for field, values in (("max_job_memory_bytes", (True, 0, 10.0)),
+                              ("host_reserve_bytes", (False, -1, 2.0))):
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    self.plan["limits"] = {**original, field: value}
+                    self.seal_run()
+                    with self.assertRaisesRegex(ValueError, "positive integer Job cap and nonnegative integer host reserve"):
+                        self.check_result()
+
+    def test_refuses_inconsistent_quiet_host_fields(self):
+        for field, value in (("status", "blocked"), ("quiet_host", 1), ("python_processes_absent", False),
+                             ("python_processes", [{"pid": 12345}]), ("python_processes", None)):
+            with self.subTest(field=field, value=value):
+                self.seal_run()
+                host, _ = read_object(self.host)
+                section = host if field == "python_processes" else host["admission"]
+                section[field] = value
+                self.put(self.host, host)
+                with self.assertRaisesRegex(ValueError, "does not prove stock quiet-host admission"):
+                    self.check_result()
+
+    def test_cli_refuses_invalid_preflight_without_writing_a_result(self):
+        self.seal_run()
+        output = self.root / "verification.json"
+        command = [sys.executable, "-B", "-m", "tools.lfm3.verify_bundle_run", "verify",
+                   "--plan", str(self.plan_path), "--plan-sha256", self.plan_sha,
+                   "--cpu-handoff", str(self.handoff), "--job", str(self.job), "--log", str(self.log),
+                   "--preflight", str(self.host), "--max-preflight-age-seconds", "3", "--output", str(output)]
+        self.set_host_counter_json("committed_memory", "headroom_bytes", b"1e400")
+        rejected = subprocess.run(command, capture_output=True, text=True, check=False, timeout=15)
+        self.assertEqual(rejected.returncode, 1)
+        self.assertIn("host memory counters must be nonnegative integer byte counts", rejected.stderr)
+        self.assertFalse(output.exists())
+
+        self.seal_run()
+        host, _ = read_object(self.host)
+        host["admission"].update(status="blocked", quiet_host=False, python_processes_absent=False)
+        host["python_processes"] = [{"pid": 12345}]
+        self.put(self.host, host)
+        rejected = subprocess.run(command, capture_output=True, text=True, check=False, timeout=15)
+        self.assertEqual(rejected.returncode, 1)
+        self.assertIn("CPU preflight does not prove stock quiet-host admission", rejected.stderr)
+        self.assertFalse(output.exists())
+
+        self.seal_run()
+        accepted = subprocess.run(command, capture_output=True, text=True, check=False, timeout=15)
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        result, _ = read_object(output)
+        self.assertEqual(result["status"], "bundle-cpu-parity-verified")

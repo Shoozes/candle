@@ -211,6 +211,11 @@ Supply the same plan and handoff, the Job receipt and hashed combined log,
 and the preflight record with the approved maximum age in seconds. The
 verifier checks the command, host headroom, Job limits, cleanup, reset, the
 shared table, one 3,440,640-byte PTQ1_0 tensor, and 285 dense F32 tensors.
+The Job cap must be a positive integer byte count. The host reserve,
+available physical memory, and commit headroom must be nonnegative integer
+byte counts. The verifier checks these before comparing headroom to the
+approved floor. It also requires the stock `review` status, both quiet-host
+and Python-absence flags, and an empty Python census.
 It compares all five top IDs and 40 finite logits to the saved Candle trace
 and reports peak Job memory. Keep the first terminal result for diagnosis.
 
@@ -248,6 +253,15 @@ execution. Use the [bound plan](D:/Compact_Evidence/candle/runs/lfm3-single-w3-g
 and the [offline verifier](#verify-the-independent-cpu-bundle-trace) after
 fresh host admission. The verifier binds the selected GGUF manifest and
 checks the same five positions, resident weight counts, and Job cleanup.
+
+### Run the frozen raw and GGUF CPU traces
+
+Use the [ordered Windows runner](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/run-frozen-trace-v3.ps1)
+with `-Lane Raw` first. `-Lane Gguf` requires a verified result bound to the
+raw plan and its terminal Job, runtime log, and preflight. Each lane creates
+its fixed attempt directory after fresh stock host admission, so a refusal
+leaves that attempt available. A concurrent worker exception requires
+separate approval and evidence bound to the exact plan.
 
 ## Run the LFM3-1.7B FFN sensitivity pilot
 
@@ -439,3 +453,6 @@ AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-gguf-baseline | change
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-package-review | change=record destination isolation and required manifest provenance
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-native-gguf-admission | change=document the native model-free GGUF check
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-cpu-trace | change=document the pinned GGUF CPU trace entry point
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-host-counter-verification | change=document integer-only resource receipt validation
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-frozen-trace-order | change=document ordered launch and retry after admission refusal
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-admission-recheck | change=align launch and offline verification with stock admission

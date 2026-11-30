@@ -133,7 +133,10 @@ def time_with_offset(value):
 def verify_result(plan, case, reference, job_path, log_path, host_path, max_preflight_age):
     job, job_sha = read_object(job_path)
     executable, limits = plan["executable"], plan["limits"]
-    cap, peak = limits["max_job_memory_bytes"], job["peak_job_memory_bytes"]
+    cap, reserve = limits["max_job_memory_bytes"], limits["host_reserve_bytes"]
+    if type(cap) is not int or cap <= 0 or type(reserve) is not int or reserve < 0:
+        raise ValueError("CPU plan requires a positive integer Job cap and nonnegative integer host reserve in bytes")
+    peak = job["peak_job_memory_bytes"]
     started = time_with_offset(job["started_at_utc"])
     if (job["arguments_redacted"] is not False or job["arguments"] != plan["arguments"]
             or Path(job["working_directory"]) != Path(plan["working_directory"])
@@ -143,7 +146,11 @@ def verify_result(plan, case, reference, job_path, log_path, host_path, max_pref
             or time_with_offset(job["ended_at_utc"]) <= started):
         raise ValueError("CPU Job command, executable or limits differ from the plan")
     host, host_sha = read_object(host_path)
-    floor = cap + limits["host_reserve_bytes"]
+    available = host["physical_memory"]["available_physical_bytes"]
+    headroom = host["committed_memory"]["headroom_bytes"]
+    if any(type(value) is not int or value < 0 for value in (available, headroom)):
+        raise ValueError("host memory counters must be nonnegative integer byte counts")
+    floor = cap + reserve
     age = (started - time_with_offset(host["generated_at_utc"])).total_seconds()
     if max_preflight_age <= 0 or not 0 <= age <= max_preflight_age:
         raise ValueError("CPU preflight falls outside the approved time window")
@@ -151,9 +158,11 @@ def verify_result(plan, case, reference, job_path, log_path, host_path, max_pref
     if (host["schema"] != "candle-lfm2-vl-resource-preflight-v1"
             or any(admission[field] is not True for field in ("llama_processes_absent", "model_processes_absent",
                    "build_processes_absent", "physical_memory_probe_complete", "commit_probe_complete"))
-            or host["physical_memory"]["available_physical_bytes"] < floor
-            or host["committed_memory"]["headroom_bytes"] < floor):
+            or available < floor or headroom < floor):
         raise ValueError("host report does not prove the CPU resource envelope")
+    if (admission["status"] != "review" or admission.get("quiet_host") is not True
+            or admission.get("python_processes_absent") is not True or host.get("python_processes") != []):
+        raise ValueError("CPU preflight does not prove stock quiet-host admission")
     candidate = report_from_job(job_path, case, "candidate", executable_sha256=executable["sha256"],
                                 log_path=log_path, job_sha256=job_sha)
     check_accounting(candidate, plan["acceptance"])

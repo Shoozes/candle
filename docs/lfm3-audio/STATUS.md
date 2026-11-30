@@ -105,6 +105,27 @@ strict Clippy, six example tests, and the focused Python suite passed. Both
 production CPU traces still require host admission.
 [Trace routing receipt](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/trace-routing.json).
 
+At base `140727ca`, the CPU result verifier now rejects malformed host
+memory counters and plan byte limits. The regression covers raw JSON
+`1e400`, booleans, floats, and negative counts. The CLI leaves no result
+file after refusal and accepts valid integer receipts. All 62 focused
+model-free Python tests passed. Both 8 GiB inference plans remain pending
+their host admission, with the raw bundle first.
+
+Recheck reproduced an offline acceptance gap for a blocked preflight with
+active Python workers. The verifier now requires the stock quiet-host report,
+and the ordered runner checks the same census before launch. All 21 focused
+model-free tests passed. The runner refused GGUF before raw parity and left
+both attempts available. Fresh stock admission reported 13 Python workers,
+47.46 GiB available physical memory, and 48.82 GiB of commit headroom.
+[Recheck and runner receipt](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/runner-v3-checks.json).
+
+Model-free Windows controls confirmed that a late admission refusal clears
+staging without claiming an attempt. A harmless bounded child exited `0`
+and released its process. The runner retained its Job and postflight
+evidence and returned the fixture verifier's deliberate exit `23`.
+[Runner lifecycle controls](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/runner-v3-lifecycle-controls.json).
+
 ## LFM3-1.7B single-w3 checkpoint admission
 
 The model-free Windows scan verified the pinned `1da06bec6` BF16 shard,
@@ -769,3 +790,7 @@ AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-gguf-baseline | change
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-package-review | change=record the repaired package checks and unchanged readback
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-native-gguf-admission | change=record verified Windows admission and the separate inference gate
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-cpu-trace | change=record the bound trace and native routing control
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-host-counter-verification | change=close the resource receipt validation finding
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-frozen-trace-order | change=record admission and raw-first refusal controls
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-admission-recheck | change=record blocked preflight regression and stock launch controls
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-runner-lifecycle | change=record late refusal cleanup and terminal Job evidence
