@@ -16,6 +16,21 @@ The portable receipt/catalog reconciliation is closed. [HISTORY](HISTORY.md)
 records the verified registration and ownership resolution. No Candle
 implementation, catalog repair or qualification packet remains in this slice.
 
+## Next bounded Candle batch: LFM3 w3 recovery
+
+1. Tighten the parsing cases before selecting any new weight policy. Specify
+   value types, unit spellings and enum values. Include signed-number and
+   identifier cases. Retain the [24-case screen](STATUS.md#lfm3-layer-0-w3-chat-quality)
+   as historical evidence and freeze fresh held-out cases.
+2. Compare the existing layer 0 `w3` bytes with one parsing-aware calibration
+   variant on development data. Keep the PTQ1 format and all other weights
+   fixed. Carry one candidate forward only if development choice loss
+   improves on parsing and exact structured answers are preserved.
+3. Done when a bounded CPU replay either meets the paired-answer and
+   choice-loss gate against BF16 and Q4_K_M on the fresh held-out cases or
+   records the specific failure and keeps baseline precision. Mixed export,
+   native packed residency, CUDA and VL remain separate gates.
+
 ## Standalone LFM3 text qualification
 
 - Next bounded Candle step: obtain exact authorization for the inert packet

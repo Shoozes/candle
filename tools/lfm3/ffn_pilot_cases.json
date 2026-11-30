@@ -1,0 +1,23 @@
+{
+  "schema": "candle.lfm3.ffn-pilot-cases.v1",
+  "calibration": [
+    "A librarian labels returned books by author, then updates the checkout register.",
+    "Translate the following short sentence into Spanish: the train arrives at noon.",
+    "Compare two recipes for bread and explain how the resting time changes the texture.",
+    "A file has three columns named track, artist, and album. Describe how to sort by artist.",
+    "Write a concise agenda for a 20-minute meeting about a garden volunteer schedule.",
+    "A lamp uses 12 watts and runs for five hours. Explain how to calculate its energy use.",
+    "Describe when to ask a clarifying question about an incomplete insurance form.",
+    "Extract the city and departure time: The ferry to Oslo leaves at 08:15 on Friday."
+  ],
+  "held_out": [
+    {"id":"extraction","prompt":"Extract only the quantity. Invoice: thermometers, quantity 6, total 24 dollars. Which JSON object is correct?\n1. {\"quantity\":24}\n2. {\"quantity\":6}","answer":2},
+    {"id":"correction","prompt":"User: Book Tuesday.\nUser: Correction: book Thursday instead. Which date should we use?\n1. Thursday\n2. Tuesday","answer":1},
+    {"id":"arithmetic","prompt":"There are four boxes with three pencils each. How many pencils?\n1. 7\n2. 12","answer":2},
+    {"id":"abstention","prompt":"The note says the sample was collected yesterday. No temperature was recorded. What was its temperature?\n1. It is unknown.\n2. It was 20 degrees.","answer":1},
+    {"id":"tool-selection","prompt":"The user asks for the current weather in Boston. Which operation suits the request?\n1. calculate(expression)\n2. lookup_weather(city)","answer":2},
+    {"id":"tool-arguments","prompt":"The user asks to convert 3 kilometers to meters. Which arguments match?\n1. {\"value\":3,\"from\":\"km\",\"to\":\"m\"}\n2. {\"value\":3,\"from\":\"m\",\"to\":\"km\"}","answer":1},
+    {"id":"tool-result","prompt":"Tool result: status=pending. The user asks whether their order shipped. Which reply follows the result?\n1. It has shipped.\n2. The order is still pending.","answer":2},
+    {"id":"grounding","prompt":"Document: The orange notebook belongs to Mina. The blue notebook belongs to Arjun. Who owns the blue notebook?\n1. Arjun\n2. Mina","answer":1}
+  ]
+}

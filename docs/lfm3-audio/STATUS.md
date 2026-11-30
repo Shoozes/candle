@@ -1,5 +1,61 @@
 # LFM3-Audio implementation
 
+## LFM3-1.7B FFN sensitivity
+
+The Windows CPU pilot and RTX 4090 replay measured the pinned 1.7B teacher
+and nine PTQ1_0 projections from layers 0, 12 and 23. The largest observed
+pre-quantization rotation error was `4.77e-7`. The nine packed files total
+30,965,760 bytes. The reference decodes them to F32 to measure quality.
+
+| Lane | Correct out of 8 | Mean choice NLL | Job peak commit |
+| --- | ---: | ---: | ---: |
+| CPU teacher / PTQ1 pilot | 4 each | 1.1394 / 1.3474 | 15.51 GiB |
+| RTX 4090 teacher / PTQ1 pilot | 4 each | 1.1394 / 1.3474 | 13.70 GiB |
+| Official Q4_K_M CPU | 5 | 1.2954 | 1.12 GiB |
+| Official Q4_K_M RTX 4090 | 5 | 1.2937 | 2.30 GiB |
+
+The reference CUDA allocator peaked at 6.49 GiB allocated and 6.55 GiB
+reserved across the teacher and pilot. The Q4_K_M CUDA run added 1,450 MiB
+over the sampled idle GPU baseline. The two GPU measurements use different
+counters. Both backends made the same choices as their CPU runs. A second
+CPU pilot reproduced all nine packed files byte-for-byte and all held-out
+scores exactly. All five final Windows Jobs exited 0 and released their
+processes.
+
+The nine-projection policy raised choice loss and lost the abstention case
+that Q4_K_M passed. Layer 0 `w3` was the strongest isolated result on this
+small screen and proceeded to the chat quality batch. [Terminal evidence](D:/Compact_Evidence/candle/runs/lfm3-ffn-sensitivity-20261129/summary.json).
+
+## LFM3 layer 0 w3 chat quality
+
+The CPU gate reused the retained layer 0 `w3` bytes and the pinned LiquidAI
+template. Eight development cases exercised the evaluator before the 24
+held-out cases. An independent replay reproduced every generated token,
+grade and choice score. All three lanes returned the same 20 exact answers, one
+schema mismatch and three wrong values. No lane produced malformed or
+truncated JSON. Choice loss is the mean NLL at the first token that
+distinguishes the expected answer from its frozen alternative.
+
+| Windows CPU lane | Exact answers | Mean choice NLL |
+| --- | ---: | ---: |
+| BF16 teacher with F32 arithmetic | 20/24 | 0.04848 |
+| Layer 0 `w3` PTQ1 reference | 20/24 | 0.03014 |
+| Official Q4_K_M | 20/24 | 0.01225 |
+
+The candidate improved tool-result choice loss against both baselines and
+regressed on parsing against both. The tool-argument loss rose slightly
+against the teacher. A sensitivity check excluded three underspecified
+output formats and preserved the exact-answer tie and choice-loss order.
+The remaining shared failure was a signed debit extraction.
+
+Retain the baseline precision. The candidate reduces the raw projection
+payload from 31,457,280 to 3,440,640 bytes. This reference reconstructs the
+projection in F32. The comparison has no native packed residency result.
+Follow the [next CPU task](TODO.md#next-bounded-candle-batch-lfm3-w3-recovery).
+See the [terminal evidence](D:/Compact_Evidence/candle/runs/lfm3-ffn-quality-20261129/summary.json).
+
+## Native text and audio status
+
 The shared LFM3 backbone has an independent CPU F32 ShortConv fixture.
 PyTorch generated 18 outputs for biased, width-seven causal convolution.
 Candle matched them across cached chunks of 4, 4, and 1 tokens within 1e-7.

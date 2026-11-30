@@ -1,5 +1,27 @@
 # LFM3-Audio completion history
 
+## LFM3 layer 0 w3 precision decision
+
+The 24-case Windows CPU chat comparison reproduced token sequences,
+exact grades and choice scores across independent launches. The retained
+layer 0 `w3` PTQ1_0 tied both baselines at 20/24. Its choice loss was lower
+than the BF16 teacher and higher than the official Q4_K_M. The precision
+policy stayed at the baseline because the parsing regression survived a
+separate check excluding three underspecified response formats. All six
+development and held-out Jobs exited 0. [Terminal evidence](D:/Compact_Evidence/candle/runs/lfm3-ffn-quality-20261129/summary.json).
+
+## LFM3-1.7B three-layer FFN sensitivity measured
+
+The CPU pilot compared 512-wide rotations and nine individual PTQ1_0
+projections, then combined the projections and replayed the packed artifact
+on RTX 4090. The official LiquidAI Q4_K_M ran on both devices through
+llama.cpp b11960 at `8642541b`. All quality lanes used the same eight
+held-out token sequences. The combined ternary policy scored 4/8 with
+mean choice NLL 1.3474, compared with 4/8 and 1.1394 for the teacher and
+5/8 and 1.2954 for official Q4_K_M on CPU. Layer 0 `w3` alone scored
+6/8 and 0.6795, sufficient to select it for a wider screen.
+[Terminal evidence](D:/Compact_Evidence/candle/runs/lfm3-ffn-sensitivity-20261129/summary.json).
+
 ## 2026-10-29: five-record catalog-closure delivery
 
 The paired Closeout/Publish covers only the five reviewed root/audio records.

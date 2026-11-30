@@ -1,0 +1,66 @@
+# LFM3 FFN quality evaluation
+
+The reference commands measure one frozen LFM3-1.7B checkpoint on
+Windows CPU and, for the sensitivity replay, on RTX 4090. Use the pinned
+offline Python environment and a single bounded Windows Job per lane.
+The commands require local model files. No model weights, cached packages
+or run output are included in this repository.
+
+## Run the LFM3-1.7B FFN sensitivity pilot
+
+The [frozen cases](../../tools/lfm3/ffn_pilot_cases.json) contain eight
+calibration prompts and eight independently labeled held-out prompts. The
+probe checks signed 512-wide Hadamard rotation on real activations before
+fitting PTQ1_0 blocks for `w1`, `w3` and `w2` in zero-based layers 0, 12 and
+23. It scores each projection in isolation, restores it, then scores all
+nine together. Packed files carry row-major 28-byte blocks and are decoded
+and inverse-rotated to F32 for the measurement. The teacher uses exact
+BF16 checkpoint values with F32 arithmetic. This is a reference quality
+comparison. Native packed residency and throughput still require a
+separate Candle run.
+
+Use `python -B -m tools.lfm3.ffn_sensitivity --help` for the inputs.
+Pass a `candle.lfm3.reference-inputs.v1` file manifest covering the exact
+model, normalized config, tokenizer, frozen cases, runtime and probe.
+See the retained driver for the binding schema and checkpoint paths. Run
+CPU first in a bounded Windows Job. The CUDA replay takes `--packed`
+pointing to the completed CPU artifact directory and reads back every file
+digest. The [retained CPU/CUDA driver](D:/Compact_Evidence/candle/runs/lfm3-ffn-sensitivity-20261129/run-reference-v4.ps1)
+shows the exact commands and limits.
+
+Use `python -B -m tools.lfm3.ffn_q4_compare --help` for the separate GGUF
+comparison. The [pinned LiquidAI GGUF](https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/blob/b3f2ae5d73cd3c91bf40e8ba752c648aa05dffdf/LFM3-1.7B-Q4_K_M.gguf)
+requires an LFM3-capable llama.cpp build. The
+[retained comparator driver](D:/Compact_Evidence/candle/runs/lfm3-ffn-sensitivity-20261129/run-q4-b11960.ps1)
+uses the verified Windows x64 b11960 bundle and a loopback-only server. It
+checks the exact prompt and answer token IDs, then scores the two alternatives
+from unmasked next-token log probabilities. A missing answer token is a
+failure. See the [bounded pilot results](STATUS.md#lfm3-17b-ffn-sensitivity).
+
+## Measure the layer 0 w3 quality policy
+
+The [chat cases](../../tools/lfm3/ffn_quality_cases.json) separate eight
+development cases from 24 held-out cases. Freeze the prompts with
+`python -B -m tools.lfm3.ffn_chat_quality freeze --help`. The evaluator
+uses the pinned LiquidAI template with thinking disabled. It records the
+exact token IDs for each chat prompt, the common prefix of its answer
+alternatives, and their first differing token IDs. Choice NLL measures
+only that token decision. Greedy generation independently checks JSON
+syntax, duplicate keys, shape and values, and records truncation.
+
+Run `reference` and `q4` on the development split before using the frozen
+held-out split. The reference scores the teacher, then replaces only
+layer 0 `w3` with the decoded and inverse-rotated pilot bytes. The Q4
+runner checks that its tokenizer reproduces the chat IDs and verifies
+ordinary generation on loopback. Both use CPU. Run the held-out commands
+twice and use `compare` to verify repeated token and score equality, grade
+both baselines, and calculate the paired regressions. The
+[retained development driver](D:/Compact_Evidence/candle/runs/lfm3-ffn-quality-20261129/run-chat-quality.ps1)
+and [held-out driver](D:/Compact_Evidence/candle/runs/lfm3-ffn-quality-20261129/run-chat-held-out.ps1)
+record the exact assets and Windows Job limits. The
+[chat quality status](STATUS.md#lfm3-layer-0-w3-chat-quality) records the
+precision decision.
+
+---
+AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-ffn-sensitivity | change=record the production-weight pilot and the independent GGUF comparator
+AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-ffn-chat-quality | change=record the frozen chat evaluation and comparison commands

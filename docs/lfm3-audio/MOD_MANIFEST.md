@@ -12,6 +12,7 @@ MVP inventories or consumer pins.
 - `docs/lfm3-audio/TODO.md`
 - `docs/lfm3-audio/SOURCES.md`
 - `docs/lfm3-audio/HISTORY.md`
+- `docs/lfm3-audio/TERNARY.md`
 - `candle-transformers/src/models/lfm3/mod.rs`
 - `candle-transformers/src/models/lfm3/config.rs`
 - `candle-transformers/src/models/lfm3/layers.rs`
@@ -25,6 +26,13 @@ MVP inventories or consumer pins.
 - `candle-examples/examples/lfm3-audio/main.rs`
 - `candle-examples/examples/lfm3-text.rs`
 - `tools/lfm3/compare_probes.py`
+- `tools/lfm3/ffn_chat_quality.py`
+- `tools/lfm3/ffn_pilot_cases.json`
+- `tools/lfm3/ffn_q4_compare.py`
+- `tools/lfm3/ffn_quality_cases.json`
+- `tools/lfm3/ffn_sensitivity.py`
+- `tools/lfm3/reference_probe.py`
+- `tools/lfm3/ternary/contract.py`
 - `candle-examples/examples/lfm3-audio/asr.rs`
 - `candle-examples/examples/lfm3-audio/README.md`
 

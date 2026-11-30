@@ -46,6 +46,21 @@
         "candle-examples/examples/lfm3-audio/README.md"
       ]
     },
+    "feature__lfm3_packed_text": {
+      "description": "LFM3 FFN sensitivity and chat quality evaluation with pinned reference inputs, PTQ1 file validation and official Q4_K_M comparison.",
+      "status": "active",
+      "paths": [
+        "docs/lfm3-audio/TERNARY.md",
+        "tools/lfm3/ffn_chat_quality.py",
+        "tools/lfm3/ffn_pilot_cases.json",
+        "tools/lfm3/ffn_q4_compare.py",
+        "tools/lfm3/ffn_quality_cases.json",
+        "tools/lfm3/ffn_sensitivity.py",
+        "tools/lfm3/reference_probe.py",
+        "tools/lfm3/ternary/contract.py",
+        "tools/lfm3/compare_probes.py"
+      ]
+    },
     "workflow__d1_cpu_projection": {
       "description": "Native Q8/F32 single-row column scheduling, frozen authored profiling, exact scheduler/scalar parity and retained readout replay; expand to feature__lfm2_d1 for session controls.",
       "status": "active",
