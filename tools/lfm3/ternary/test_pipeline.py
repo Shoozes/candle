@@ -12,9 +12,10 @@ from unittest.mock import patch
 from tools.lfm3.reference_probe import verify_inputs
 from tools.lfm2_vl.reference.inspect_gguf_header import inspect_gguf_header
 
-from . import admit, fixture, reference
+from . import admit, fixture, real_bundle, reference
 from .__main__ import inspect, plan, regrade, validate_source_roles
-from .contract import MIXED_POLICY, POLICY, ROOT, bind, check_parameters, identity, require_stage, write_json
+from .contract import MIXED_POLICY, POLICY, ROOT, bind, canonical, check_parameters, identity, require_stage, write_json
+from .source import scan_shard
 
 
 class PipelineTest(unittest.TestCase):
@@ -22,6 +23,45 @@ class PipelineTest(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+
+    def test_real_export_omits_only_w3_and_rejects_changed_inputs(self):
+        weights = self.root / "source.safetensors"
+        # Put both w3 boundaries away from stream chunk boundaries.
+        before, removed, after = b"ab" * 3, b"cd" * (1024 * 1024), b"ef" * 2
+        prefix = len(before)
+        suffix = prefix + len(removed)
+        extents = {name: {"dtype": "BF16", "shape": [(end - start) // 2], "data_offsets": [start, end]}
+                   for name, start, end in [(admit.TIED_ROLE, 0, prefix), (admit.SOURCE_ROLE, prefix, suffix),
+                                            ("model.norm.weight", suffix, suffix + len(after))]}
+        header = canonical(extents)
+        weights.write_bytes(struct.pack("<Q", len(header)) + header + before + removed + after)
+        source = scan_shard(weights, slice_tensor=admit.SOURCE_ROLE)
+        paths = {"weights": str(weights)}
+        assets = {}
+        for role in real_bundle.ASSETS:
+            path = self.root / role
+            path.write_bytes(role.encode())
+            paths[role], assets[role] = str(path), identity(path)
+        candidate = {"source_shard": source["file"], "source_header": source["header"], "tensors": source["tensors"],
+                     "assets": assets, "replaced_tensor": {"role": admit.SOURCE_ROLE, "source": {
+                         "bytes": len(removed), "sha256": source["slice_sha256"]}}}
+        digest = sha256(canonical(candidate)).hexdigest()
+        admission = self.root / "admitted.json"
+        write_json(admission, {"schema": admit.SCHEMA, "candidate": candidate, "candidate_sha256": digest,
+                               "input_paths": paths, "inputs_verified": True})
+        bundle = self.root / "bundle"
+        with patch.object(real_bundle, "CANDIDATE_SHA256", digest):
+            result = real_bundle.export(admission, bundle)
+            self.assertEqual((bundle / real_bundle.DENSE).read_bytes(), before + after)
+            self.assertEqual(result["files"], real_bundle.export(admission, self.root / "second")["files"])
+            self.assertNotIn("input_paths", json.loads((bundle / real_bundle.ADMISSION).read_bytes()))
+            with self.assertRaisesRegex(ValueError, "destination already exists"):
+                real_bundle.export(admission, bundle)
+            weights.write_bytes(weights.read_bytes()[:-1] + b"g")
+            with self.assertRaisesRegex(ValueError, "shard SHA-256 mismatch"):
+                real_bundle.export(admission, self.root / "rejected")
+            self.assertFalse((self.root / "rejected").exists())
+            self.assertEqual(list(self.root.glob(".lfm3-real-export-*")), [])
 
     def test_fixture_is_reproducible_and_reference_uses_packed_weights(self):
         fixture.make_state(self.root / "source")

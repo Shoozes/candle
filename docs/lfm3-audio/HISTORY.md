@@ -1,5 +1,14 @@
 # LFM3-Audio completion history
 
+## Independent LFM3 single-w3 bundle exported and admitted on Windows
+
+The export preserved all 285 retained BF16 tensors and the pinned PTQ1_0
+projection in a 3,447,552,116-byte bundle with the prompt assets and tied
+table contract. The Windows example read the complete bundle before rejecting
+an invalid token and refused a modified template. Both controls released
+their Jobs. The frozen inference trace and residency check remain in TODO.
+[Export closeout](D:/Compact_Evidence/candle/runs/lfm3-single-w3-real-export-20261130/closeout.json).
+
 ## Real LFM3 single-w3 loader selects the storage device
 
 The loader places dense F32 weights and the retained PTQ1_0 projection on
@@ -632,3 +641,4 @@ AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-proof-reseal | change=r
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-review-source-bindings | change=record checkout and reference-tree identity checks
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-cap-admission | change=record the completed resealed CPU parity and retained admission refusal
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-device-loader | change=record the tested source change and separate CUDA runtime gate
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-export | change=record the verified export and native admission controls

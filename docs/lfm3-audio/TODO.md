@@ -33,8 +33,15 @@ implementation, catalog repair or qualification packet remains in this slice.
   Done when CUDA prefill and cached decode agree with the measured CPU
   trace, reset replay and packed device residency verify, and the bounded
   Job releases its processes. Admit GPU and host limits for that run.
-- A complete compact mixed export and any precision adoption require their
-  own verification and [capability comparison](TERNARY.md#bind-a-new-comparison-to-its-launches).
+- **Second priority — Windows CPU parity from the independent real bundle.**
+  The [bundle producer](TERNARY.md#export-the-pinned-single-w3-windows-cpu-bundle)
+  and byte readback are complete. Once fresh host admission passes, launch the
+  [bound CPU runtime plan](D:/Compact_Evidence/candle/runs/lfm3-single-w3-real-export-20261130/runtime-plan.json)
+  under the 8 GiB Job cap. Done when the bundle reproduces the accepted trace
+  and reset, reports the expected dense and packed residency and shared table,
+  and releases the Job. Keep the original shard out of the invocation.
+  Broader precision adoption needs its own
+  [capability comparison](TERNARY.md#bind-a-new-comparison-to-its-launches).
   Keep the 24 held-out cases sealed pending separate selection.
 - A future [generic sensitivity replay](TERNARY.md#run-the-lfm3-17b-ffn-sensitivity-pilot)
   needs its own selection and a CPU completion record bound to the current
@@ -79,3 +86,4 @@ AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-proof-reseal | change=q
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-cap-admission | change=close resealed CPU parity and route the next separately selected device gate
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-handoff | change=close the model-free source and receipt binding before the held CUDA gate
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-device-loader | change=focus remaining work on the CUDA executable and device qualification
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-export | change=queue only the remaining independent CPU parity check

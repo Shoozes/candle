@@ -23,6 +23,9 @@ struct Args {
     real_admission: Option<PathBuf>,
     #[arg(long, requires = "real_admission")]
     packed_w3: Option<PathBuf>,
+    /// Independent Windows CPU bundle with the pinned BF16 and PTQ1_0 weights.
+    #[arg(long, conflicts_with_all = ["packed_manifest", "real_admission", "config", "weights", "cuda"])]
+    real_bundle: Option<PathBuf>,
     /// Verify the real checkpoint and exit before allocating model tensors.
     #[arg(long, requires = "real_admission", conflicts_with_all = ["check_cache", "cuda"])]
     verify_real_inputs: bool,
@@ -94,9 +97,11 @@ fn open_real(args: &Args) -> Result<RealW3Checkpoint> {
 }
 
 fn run(args: Args) -> Result<Report> {
-    let packed_mode = args.packed_manifest.is_some() || args.real_admission.is_some();
+    let packed_mode = args.packed_manifest.is_some()
+        || args.real_admission.is_some()
+        || args.real_bundle.is_some();
     if args.check_cache && !packed_mode {
-        bail!("--check-cache requires --packed-manifest or --real-admission");
+        bail!("--check-cache requires --packed-manifest, --real-admission, or --real-bundle");
     }
     if args.packed_manifest.is_some()
         && (args.config.is_some() || !args.weights.is_empty() || args.cuda.is_some())
@@ -113,6 +118,12 @@ fn run(args: Args) -> Result<Report> {
             Some(ordinal) => checkpoint.into_model_on_device(&Device::new_cuda(ordinal)?)?,
             None => checkpoint.into_model()?,
         };
+        (config, model, Some(metadata))
+    } else if let Some(path) = &args.real_bundle {
+        let checkpoint = RealW3Checkpoint::open_bundle(path)
+            .with_context(|| format!("load real LFM3 bundle {}", path.display()))?;
+        validate_inputs(&args, checkpoint.config())?;
+        let (config, model, metadata) = checkpoint.into_model()?;
         (config, model, Some(metadata))
     } else if let Some(path) = &args.packed_manifest {
         let bundle = PackedBundle::load(path)
@@ -359,6 +370,33 @@ mod tests {
             "0",
         ];
         assert!(Args::try_parse_from(fixture).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn real_bundle_accepts_cache_checks_and_refuses_external_inputs() -> Result<()> {
+        let args = [
+            "lfm3-text",
+            "--real-bundle",
+            "bundle",
+            "--tokens",
+            "1",
+            "--probes",
+            "1",
+            "--context",
+            "5",
+            "--chunk",
+            "4",
+            "--check-cache",
+        ];
+        assert!(Args::try_parse_from(args)?.check_cache);
+        for conflict in [
+            ["--cuda", "0"],
+            ["--weights", "model.safetensors"],
+            ["--packed-manifest", "fixture"],
+        ] {
+            assert!(Args::try_parse_from(args.into_iter().chain(conflict)).is_err());
+        }
         Ok(())
     }
 

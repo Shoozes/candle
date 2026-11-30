@@ -40,9 +40,11 @@ def tensor_extents(header, payload_bytes):
     return records
 
 
-def scan_shard(path, *, expected=None, slice_tensor=None):
+def scan_shard(path, *, expected=None, slice_tensor=None, retained_output=None):
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"expected a regular source shard: {path}")
+    if retained_output is not None and slice_tensor is None:
+        raise ValueError("streaming retained bytes requires an omitted tensor")
     with path.open("rb") as stream:
         before = os.fstat(stream.fileno())
         byte_size = before.st_size
@@ -71,8 +73,14 @@ def scan_shard(path, *, expected=None, slice_tensor=None):
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
             next_offset = offset + len(chunk)
+            view = memoryview(chunk)
             if offset < end and next_offset > start:
-                slice_digest.update(memoryview(chunk)[max(0, start - offset):end - offset])
+                slice_digest.update(view[max(0, start - offset):end - offset])
+            if retained_output is not None:
+                if offset < start:
+                    retained_output.write(view[:start - offset])
+                if next_offset > end:
+                    retained_output.write(view[max(0, end - offset):])
             offset = next_offset
         after = os.fstat(stream.fileno())
         if (stream.tell() != byte_size or after.st_size != byte_size

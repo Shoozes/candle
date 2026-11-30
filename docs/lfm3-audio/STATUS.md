@@ -57,6 +57,18 @@ receipts cover their exact source snapshot. On the local loader candidate,
 compile-only CUDA feature check at SM 89 passed. CUDA runtime parity is held.
 [Loader closeout](D:/Compact_Evidence/candle/runs/lfm3-real-device-loader-20261130/closeout.json).
 
+The independent Windows CPU bundle contains 3,447,552,116 bytes. The export
+matched all 285 retained BF16 tensors byte for byte, kept the archived PTQ1_0
+projection, and included the pinned tokenizer and template. The locked,
+offline Windows build, 14 LFM3 library tests, four example tests and strict
+Clippy passed. The two native build Jobs released their processes. The
+focused Windows Python suite passed. Native admission read back the
+full bundle before rejecting an invalid token and refused a modified prompt
+template. Both control Jobs released. Production parity from the bundle
+still needs fresh host admission. The stock census reported a concurrent
+build and Python processes outside the verified GenAce worker set.
+[Export closeout](D:/Compact_Evidence/candle/runs/lfm3-single-w3-real-export-20261130/closeout.json).
+
 ## LFM3-1.7B single-w3 checkpoint admission
 
 The model-free Windows scan verified the pinned `1da06bec6` BF16 shard,
@@ -715,3 +727,4 @@ AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-proof-reseal | change=r
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-cap-admission | change=record qualified lower-cap single-w3 CPU proof
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-handoff | change=record the verified CPU baseline for the held device comparison
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-device-loader | change=record local device routing without extending runtime qualification
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-export | change=record verified bundle bytes and the remaining CPU run

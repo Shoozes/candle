@@ -11,6 +11,11 @@ No native verification or model execution is claimed by this record.
 
 ## Current phase and baseline
 
+The separate LFM3 single-w3 packed checkpoint passed Windows CPU parity.
+The independent bundle export passed byte readback and the focused Windows
+build. The [LFM3 queue](../lfm3-audio/TODO.md#lfm3-single-w3-follow-ups)
+records the remaining standalone CPU parity check and the held CUDA check.
+
 Published Candle `b6ebaad7` includes the four [packed CPU formats](../fork-compat/BONSAI_CPU.md),
 original Qwen3 packed text fixtures and the Bonsai hybrid CPU transform
 tests. The local pinned 2B PTQ1_0 follow-up passed
@@ -564,3 +569,4 @@ AI-edited: 2026-11-15 | agent=Codex/root | task=moe-connected-down-seal | change
 AI-edited: 2026-11-15 | agent=Codex/root | task=moe-down-seal-review | change=route the reviewed packet to the held connected attempt
 AI-edited: 2026-11-29 | agent=Codex/root | task=bonsai2-review-cleanup | change=surface the exact CPU and CUDA proofs and route delivery review
 AI-edited: 2026-11-29 | agent=Codex/root | task=bonsai2-supplier-candidate | change=record the exact clean-source proof and route guarded delivery
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-export | change=surface bundle verification and pending CPU parity

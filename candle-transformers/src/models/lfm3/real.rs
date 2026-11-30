@@ -17,6 +17,9 @@ use std::sync::Arc;
 const SCHEMA: &str = "candle.lfm3.real-checkpoint-admission.v1";
 pub const REAL_W3_CANDIDATE_SHA256: &str =
     "06d7f8b112f007991a9dc9f12a179b908ce43367ea8a6d92c07ae5927e46b343";
+// Hash of the audited source payload in extent order with only the original w3 omitted.
+const BUNDLE_DENSE_SHA256: &str =
+    "08b78d9b2ee62ea5586c59363cb42375b49fd5881c8bcd6762a180f9ab0ad56d";
 const W3: &str = "model.layers.0.feed_forward.w3.weight";
 const TABLE: &str = "model.embed_tokens.weight";
 
@@ -117,6 +120,20 @@ fn verify_header(source: &mut File, candidate: &Candidate) -> Result<usize> {
     Ok(header_bytes)
 }
 
+fn compact_extents(tensors: &mut HashMap<String, Extent>) -> Result<usize> {
+    let removed = tensors
+        .remove(W3)
+        .ok_or_else(|| Error::Msg("missing original LFM3 w3 extent".into()))?;
+    let [start, end] = removed.data_offsets;
+    let gap = end - start;
+    for extent in tensors.values_mut() {
+        if extent.data_offsets[0] >= end {
+            extent.data_offsets = extent.data_offsets.map(|offset| offset - gap);
+        }
+    }
+    Ok(gap)
+}
+
 fn read_dense(
     source: &mut impl Read,
     buffer: &mut [u8],
@@ -152,10 +169,73 @@ pub struct RealW3Checkpoint {
 impl RealW3Checkpoint {
     /// Admit the exact standalone checkpoint, dense config, and the layer-0 `w3` sidecar.
     pub fn open(admission: &Path, config: &Path, weights: &Path, packed_w3: &Path) -> Result<Self> {
+        let candidate = Self::read_admission(admission)?;
+        let (config, raw_w3) = Self::read_config_and_packed(&candidate, config, packed_w3)?;
+        let mut source = open_verified(weights, &candidate.source_shard, 4 << 30)?;
+        let header_bytes = verify_header(&mut source, &candidate)?;
+        let payload_bytes =
+            usize::try_from(candidate.source_shard.bytes).map_err(Error::wrap)? - header_bytes;
+        let order = validate_extents(&candidate.tensors, payload_bytes)?;
+        Ok(Self {
+            config,
+            candidate,
+            source,
+            header_bytes,
+            order,
+            raw_w3,
+        })
+    }
+
+    /// Open the independent pinned bundle exported by `tools.lfm3.ternary export-real`.
+    pub fn open_bundle(root: &Path) -> Result<Self> {
+        let mut candidate = Self::read_admission(&root.join("admission.json"))?;
+        let (config, raw_w3) = Self::read_config_and_packed(
+            &candidate,
+            &root.join("config.json"),
+            &root.join("w3.ptq1"),
+        )?;
+        for (role, name) in [
+            ("tokenizer", "tokenizer.json"),
+            ("tokenizer_config", "tokenizer_config.json"),
+            ("chat_template", "chat_template.jinja"),
+            ("generation_config", "generation_config.json"),
+            ("packed_manifest", "packed-manifest.json"),
+        ] {
+            open_verified(&root.join(name), &candidate.assets[role], 32 << 20)?;
+        }
+        let source_payload =
+            usize::try_from(candidate.source_shard.bytes - candidate.source_header.bytes)
+                .map_err(Error::wrap)?;
+        validate_extents(&candidate.tensors, source_payload)?;
+        let dense_bytes = source_payload - compact_extents(&mut candidate.tensors)?;
+        let order = validate_extents(&candidate.tensors, dense_bytes)?;
+        let dense = FileDigest {
+            bytes: dense_bytes as u64,
+            sha256: BUNDLE_DENSE_SHA256.to_owned(),
+        };
+        let source = open_verified(&root.join("dense.bf16"), &dense, 4 << 30)?;
+        Ok(Self {
+            config,
+            candidate,
+            source,
+            header_bytes: 0,
+            order,
+            raw_w3,
+        })
+    }
+
+    fn read_admission(admission: &Path) -> Result<Candidate> {
         if !cfg!(windows) {
             bail!("the retained LFM3 checkpoint requires Windows read-only file sharing")
         }
-        let candidate = decode_admission(&read_bounded(admission, 128 * 1024)?)?;
+        decode_admission(&read_bounded(admission, 128 * 1024)?)
+    }
+
+    fn read_config_and_packed(
+        candidate: &Candidate,
+        config: &Path,
+        packed_w3: &Path,
+    ) -> Result<(Config, Vec<u8>)> {
         let mut config_file = open_verified(config, &candidate.assets["config"], 1 << 20)?;
         let config: Config = serde_json::from_slice(&read_bounded_file(&mut config_file, 1 << 20)?)
             .map_err(Error::wrap)?;
@@ -182,19 +262,7 @@ impl RealW3Checkpoint {
         }
         let mut packed_file = open_verified(packed_w3, packed, 8 << 20)?;
         let raw_w3 = read_bounded_file(&mut packed_file, packed_len)?;
-        let mut source = open_verified(weights, &candidate.source_shard, 4 << 30)?;
-        let header_bytes = verify_header(&mut source, &candidate)?;
-        let payload_bytes =
-            usize::try_from(candidate.source_shard.bytes).map_err(Error::wrap)? - header_bytes;
-        let order = validate_extents(&candidate.tensors, payload_bytes)?;
-        Ok(Self {
-            config,
-            candidate,
-            source,
-            header_bytes,
-            order,
-            raw_w3,
-        })
+        Ok((config, raw_w3))
     }
 
     pub fn config(&self) -> &Config {
@@ -276,6 +344,43 @@ impl RealW3Checkpoint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundle_compacts_offsets_around_only_the_replaced_projection() -> Result<()> {
+        let mut tensors = HashMap::from([
+            (
+                TABLE.to_owned(),
+                Extent {
+                    dtype: "BF16".into(),
+                    shape: vec![1, 2],
+                    data_offsets: [0, 4],
+                },
+            ),
+            (
+                W3.to_owned(),
+                Extent {
+                    dtype: "BF16".into(),
+                    shape: vec![2, 2],
+                    data_offsets: [4, 12],
+                },
+            ),
+            (
+                "model.norm.weight".to_owned(),
+                Extent {
+                    dtype: "BF16".into(),
+                    shape: vec![2],
+                    data_offsets: [12, 16],
+                },
+            ),
+        ]);
+        validate_extents(&tensors, 16)?;
+        assert_eq!(compact_extents(&mut tensors)?, 8);
+        let order = validate_extents(&tensors, 8)?;
+        assert_eq!(order, [TABLE, "model.norm.weight"]);
+        assert_eq!(tensors[TABLE].data_offsets, [0, 4]);
+        assert_eq!(tensors["model.norm.weight"].data_offsets, [4, 8]);
+        Ok(())
+    }
 
     #[test]
     fn streams_bf16_extents_to_f32_on_the_selected_cpu() -> Result<()> {

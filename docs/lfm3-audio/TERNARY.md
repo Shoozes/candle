@@ -94,8 +94,8 @@ Inspection parses bounded local safetensors headers and hashes the same
 open shard streams. Planning reinspects the recorded sources to catch
 replacement before it uses the inventory. The rechecked compact policy estimates
 714,796,544 weight bytes. The mixed fixture verifies the synthetic path.
-Production policy, mixed export, and actual-checkpoint CPU/CUDA qualification
-remain open.
+The compact policy remains an estimate. The single-w3 export below uses a
+separate, pinned precision layout.
 
 The promoted CPU teacher probe uses `tools.lfm3.reference_probe` with
 explicit local model code, Transformers source, config, checkpoint, case,
@@ -175,6 +175,29 @@ tensors and the retained PTQ1_0 sidecar on that device. The report's
 bytes describe storage, while peak VRAM needs a separate device sample.
 The retained Hadamard rotation still stages activations through the host.
 Packed CUDA execution and parity require a separately selected run.
+
+### Export the pinned single-w3 Windows CPU bundle
+
+```powershell
+python -B -m tools.lfm3.ternary export-real --admission '<verified-admission.json>' --bundle '<new-bundle>'
+```
+
+The producer rehashes the source as it streams the retained BF16 bytes in
+original extent order, skipping only the original layer-0 `w3`. The bundle
+contains that `dense.bf16` stream, the original `w3.ptq1` sidecar, the pinned
+config and prompt assets, and a path-independent admission record. `dense.bf16`
+uses the extents in that admission with the removed span closed up. The
+export prints the byte count and hash of every member and leaves an existing
+destination in place.
+
+For native Windows CPU inference, pass `--real-bundle <bundle>` to `lfm3-text`
+and keep the frozen `--tokens`, `--probes`, `--context`, `--chunk`, and
+`--check-cache` arguments. The bundle loader verifies the pinned dense hash
+and the packaged assets before allocating model tensors. It loads the BF16
+weights into F32 and shares one embedding/output table, using the same packed
+projection and runtime as the source-plus-sidecar path. The bounded launch
+requires fresh host admission. Compare its retained report with the Candle
+CPU handoff.
 
 ## Run the LFM3-1.7B FFN sensitivity pilot
 
@@ -360,3 +383,4 @@ AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-review-source-bindings | ch
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-cap-admission | change=link the verified process and memory cap pitfall
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-handoff | change=document the offline handoff verifier and exact CPU source
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-device-loader | change=document selected device placement and the frozen CPU source boundary
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-export | change=document the independent pinned CPU bundle

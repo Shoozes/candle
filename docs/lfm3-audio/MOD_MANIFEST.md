@@ -50,6 +50,7 @@ MVP inventories or consumer pins.
 - `tools/lfm3/ternary/admit.py`
 - `tools/lfm3/ternary/contract.py`
 - `tools/lfm3/ternary/fixture.py`
+- `tools/lfm3/ternary/real_bundle.py`
 - `tools/lfm3/ternary/real_oracle.py`
 - `tools/lfm3/ternary/reference.py`
 - `tools/lfm3/ternary/source.py`
@@ -84,3 +85,4 @@ audio encoder; ordinary LFM2 constructors and cache defaults are unchanged.
 AI-edited: 2026-10-28 | agent=Codex/root | task=lfm3-audio | change=register independent native audio source ownership
 AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-real-admission | change=register the checkpoint admission and shared shard scanner
 AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-real-loader | change=register the real checkpoint loader and independent packed projection
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-export | change=register the independent bundle exporter

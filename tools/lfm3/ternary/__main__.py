@@ -11,7 +11,7 @@ from pathlib import Path
 from tools.lfm3.compare_probes import compare, read_object
 from tools.lfm3.extract_bounded_report import report_from_job
 
-from . import admit, fixture, reference
+from . import admit, fixture, real_bundle, reference
 from .contract import MIXED_POLICY, POLICY, ROOT, canonical, check_bound, child, identity, require_stage, seal, write_json
 from .source import scan_shard
 
@@ -215,6 +215,9 @@ def parser():
     for flag in ("weights", "config", "tokenizer", "tokenizer-config", "chat-template", "generation-config",
                  "packed", "packed-manifest", "host-report", "output"):
         admission.add_argument(f"--{flag}", required=True, type=Path)
+    production = commands.add_parser("export-real", help="export the verified pinned single-w3 checkpoint")
+    production.add_argument("--admission", required=True, type=Path)
+    production.add_argument("--bundle", required=True, type=Path)
     inspection = commands.add_parser("inspect")
     inspection.add_argument("source", type=Path)
     inspection.add_argument("--config", type=Path, help="Explicit config when stored outside the weights directory")
@@ -247,6 +250,8 @@ def main():
         match args.command:
             case "admit":
                 result = admit.admission(args)
+            case "export-real":
+                result = real_bundle.export(args.admission, args.bundle)
             case "inspect":
                 result = inspect(args.source, args.config)
             case "plan":
