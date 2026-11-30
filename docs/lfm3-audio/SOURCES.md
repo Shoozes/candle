@@ -28,14 +28,12 @@ overhead. The range reads did not include tensor payloads.
 [Header audit](D:/Compact_Evidence/candle/runs/lfm3-reference-e7200cd9/standalone-header-audit.json).
 
 [Transformers e7200cd9](https://github.com/huggingface/transformers/tree/e7200cd9a98f0c874edcdf8f7263b7d19530b403)
-is a reference environment candidate. Its pinned source contains the
-initialization, kernel fallback, accelerate hooks, and recurrent mask APIs
-required by the model source. The offline import stopped before reaching the
-model code: the local `huggingface-hub` 1.5.0 lacks `ResolvedRevision` and
-the pin declares `huggingface-hub>=1.31.0,<3.0`. Local `tokenizers` 0.22.2
-also falls below the declared `>=0.23.1,<0.24.0` range. The next reference
-gate is a compatible isolated environment, followed by a tiny synthetic
-prefill and cached-decode comparison using the released standalone source.
+is the pinned reference environment. Its source contains the initialization,
+kernel fallback, accelerate hooks, and recurrent mask APIs required by the
+model. The initial offline import failed with the base environment's
+`huggingface-hub` 1.5.0 and `tokenizers` 0.22.2. The isolated wheels and
+successful tiny replay below closed that prerequisite. The retained runtime
+inventory is bound by the [production qualification receipt](D:/Compact_Evidence/candle/runs/lfm3-standalone-resource-gated-20261117/terminal-audit.json).
 No weight payload was downloaded for this source intake.
 [Pinned archive receipt](D:/Compact_Evidence/candle/runs/lfm3-reference-e7200cd9/source.json).
 
@@ -111,3 +109,4 @@ references. Neither their output nor their runtime proves Candle compatibility.
 
 ---
 AI-edited: 2026-10-28 | agent=Codex/root | task=lfm3-review-cleanup | change=record pinned top-k cutoff semantics without Python execution
+AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-mixed-runtime-publish | change=save the scoped packed CPU, evidence and parity handoff

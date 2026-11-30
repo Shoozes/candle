@@ -1,25 +1,38 @@
+use super::packed::PackedMlp;
 use super::{Config, LayerState, LayerType};
 use candle::{DType, Module, Result, Tensor};
 use candle_nn::{Linear, RmsNorm, VarBuilder};
 
 #[derive(Debug, Clone)]
-struct Mlp {
-    gate: Linear,
-    up: Linear,
-    down: Linear,
+enum Mlp {
+    Dense {
+        gate: Linear,
+        up: Linear,
+        down: Linear,
+    },
+    Packed(PackedMlp),
 }
 
 impl Mlp {
     fn new(cfg: &Config, vb: VarBuilder) -> Result<Self> {
-        Ok(Self {
+        Ok(Self::Dense {
             gate: candle_nn::linear_no_bias(cfg.hidden_size, cfg.intermediate_size, vb.pp("w1"))?,
             up: candle_nn::linear_no_bias(cfg.hidden_size, cfg.intermediate_size, vb.pp("w3"))?,
             down: candle_nn::linear_no_bias(cfg.intermediate_size, cfg.hidden_size, vb.pp("w2"))?,
         })
     }
+
+    fn packed(packed: PackedMlp) -> Self {
+        Self::Packed(packed)
+    }
+
     fn forward(&self, x: &Tensor) -> Result<Tensor> {
-        self.down
-            .forward(&(candle_nn::ops::silu(&self.gate.forward(x)?)? * self.up.forward(x)?)?)
+        match self {
+            Self::Dense { gate, up, down } => {
+                down.forward(&(candle_nn::ops::silu(&gate.forward(x)?)? * up.forward(x)?)?)
+            }
+            Self::Packed(packed) => packed.forward(x),
+        }
     }
 }
 
@@ -254,6 +267,19 @@ pub(super) struct Layer {
 
 impl Layer {
     pub(super) fn new(c: &Config, i: usize, vb: VarBuilder) -> Result<Self> {
+        Self::new_inner(c, i, vb, None)
+    }
+
+    pub(super) fn new_packed(
+        c: &Config,
+        i: usize,
+        vb: VarBuilder,
+        packed: PackedMlp,
+    ) -> Result<Self> {
+        Self::new_inner(c, i, vb, Some(packed))
+    }
+
+    fn new_inner(c: &Config, i: usize, vb: VarBuilder, packed: Option<PackedMlp>) -> Result<Self> {
         let norm = |name| candle_nn::rms_norm(c.hidden_size, c.norm_eps, vb.pp(name));
         let kind = c
             .layer_types
@@ -264,7 +290,10 @@ impl Layer {
                 LayerType::Conv => Operator::Conv(ShortConv::new(c, vb.pp("conv"))?),
                 _ => Operator::Attention(Attention::new(c, *kind, vb.pp("self_attn"))?),
             },
-            mlp: Mlp::new(c, vb.pp("feed_forward"))?,
+            mlp: match packed {
+                Some(packed) => Mlp::packed(packed),
+                None => Mlp::new(c, vb.pp("feed_forward"))?,
+            },
             operator_norm: norm("operator_norm")?,
             ffn_norm: norm("ffn_norm")?,
             post_operator: c

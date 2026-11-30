@@ -11,7 +11,7 @@ from . import ffn_chat_quality as chat
 from .compare_probes import read_object, reject_constant, unique_object
 from .ffn_sensitivity import CONFIG_SHA, WEIGHTS, load_model, projection_artifact
 from .reference_probe import verify_inputs
-from .ternary.contract import identity, write_json
+from .ternary.contract import identity, output_run, write_json
 
 CASE_SCHEMA = "candle.lfm3.ffn-prompt-breadth-cases.v1"
 PROFILE = "candle.lfm3.ffn-prompt-breadth.v1"
@@ -75,8 +75,15 @@ def freeze(args):
             "tokenizer_config": identity(args.tokenizer_config), "development": locked}
 
 
+def validate_lineage(lock, authored):
+    if lock != authored:
+        raise ValueError("prompt lock differs from its case manifest, template, tokenizer configuration, or rendered token lineage")
+
+
 def locked_cases(args):
     lock = chat.checked_lock(args)
+    authored = freeze(args)
+    validate_lineage(lock, authored)
     cases = lock["development"]
     if (lock["profile"] != PROFILE or "held_out" in lock
             or Counter((case["family"], case["arm"]) for case in cases)
@@ -185,8 +192,9 @@ def main():
     commands = parser.add_subparsers(dest="lane", required=True)
     for run, fields in (
         (freeze, ("cases", "template", "tokenizer-config")),
-        (reference, ("lock", "weights", "config", "packed", "bindings", "model-code", "transformers-src")),
-        (q4, ("lock", "server", "model", "server-log")),
+        (reference, ("lock", "cases", "template", "tokenizer-config", "weights", "config",
+                    "packed", "bindings", "model-code", "transformers-src")),
+        (q4, ("lock", "cases", "template", "tokenizer-config", "server", "model", "server-log")),
     ):
         branch = commands.add_parser(run.__name__)
         for field in ("tokenizer", "output", *fields):
@@ -194,8 +202,13 @@ def main():
         branch.set_defaults(run=run)
     args = parser.parse_args()
     try:
-        write_json(args.output, args.run(args))
-        print(chat.compact({"lane": args.lane, "report": identity(args.output)}))
+        output = args.output
+        destinations = (args.server_log, output) if args.lane == "q4" else (output,)
+        with output_run(*destinations) as staged:
+            if args.lane == "q4":
+                args.server_log = staged[args.server_log]
+            write_json(staged[output], args.run(args))
+        print(chat.compact({"lane": args.lane, "report": identity(output)}))
     except (OSError, KeyError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         parser.exit(2, f"{exc}\n")
 

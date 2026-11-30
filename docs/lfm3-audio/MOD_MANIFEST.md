@@ -17,6 +17,8 @@ MVP inventories or consumer pins.
 - `candle-transformers/src/models/lfm3/config.rs`
 - `candle-transformers/src/models/lfm3/layers.rs`
 - `candle-transformers/src/models/lfm3/tests.rs`
+- `candle-transformers/src/models/lfm3/packed.rs`
+- `candle-transformers/src/models/lfm3/real.rs`
 - `candle-transformers/src/models/lfm3_audio/mod.rs`
 - `candle-transformers/src/models/lfm3_audio/encoder.rs`
 - `candle-transformers/src/models/lfm3_audio/features.rs`
@@ -26,6 +28,12 @@ MVP inventories or consumer pins.
 - `candle-examples/examples/lfm3-audio/main.rs`
 - `candle-examples/examples/lfm3-text.rs`
 - `tools/lfm3/compare_probes.py`
+- `tools/lfm3/extract_bounded_report.py`
+- `tools/lfm3/reference_probe.py`
+- `tools/lfm3/ffn_pilot_cases.json`
+- `tools/lfm3/ffn_sensitivity.py`
+- `tools/lfm3/ffn_q4_compare.py`
+- `tools/lfm3/ffn_quality_cases.json`
 - `tools/lfm3/ffn_chat_quality.py`
 - `tools/lfm3/ffn_w3_recovery.py`
 - `tools/lfm3/ffn_recovery_cases.json`
@@ -36,12 +44,16 @@ MVP inventories or consumer pins.
 - `tools/lfm3/ffn_prompt_breadth.py`
 - `tools/lfm3/ffn_prompt_breadth_cases.json`
 - `tools/lfm3/ffn_prompt_qualification_cases.json`
-- `tools/lfm3/ffn_pilot_cases.json`
-- `tools/lfm3/ffn_q4_compare.py`
-- `tools/lfm3/ffn_quality_cases.json`
-- `tools/lfm3/ffn_sensitivity.py`
-- `tools/lfm3/reference_probe.py`
+- `tools/lfm3/ternary/__main__.py`
+- `tools/lfm3/ternary/admit.py`
 - `tools/lfm3/ternary/contract.py`
+- `tools/lfm3/ternary/fixture.py`
+- `tools/lfm3/ternary/real_oracle.py`
+- `tools/lfm3/ternary/reference.py`
+- `tools/lfm3/ternary/source.py`
+- `tools/lfm3/ternary/test_pipeline.py`
+- `tools/lfm3/ternary/test_real_oracle.py`
+- `scripts/lfm3/run-owned-probe.ps1`
 - `candle-examples/examples/lfm3-audio/asr.rs`
 - `candle-examples/examples/lfm3-audio/README.md`
 
@@ -68,3 +80,5 @@ audio encoder; ordinary LFM2 constructors and cache defaults are unchanged.
 
 ---
 AI-edited: 2026-10-28 | agent=Codex/root | task=lfm3-audio | change=register independent native audio source ownership
+AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-real-admission | change=register the checkpoint admission and shared shard scanner
+AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-real-loader | change=register the real checkpoint loader and independent packed projection

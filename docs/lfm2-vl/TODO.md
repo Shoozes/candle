@@ -14,6 +14,13 @@ were verified. Completed release proof is in
 
 ## Current maintenance
 
+### Next bounded batch — LFM3 real-checkpoint CPU parity
+
+The pinned 1.7B single-w3 CPU loader and independent packed oracle passed
+their model-free gates. The LFM3 owner queue holds the frozen packet for
+four prefill rows, one cached decode row and reset/replay.
+[LFM3 CPU parity batch](../lfm3-audio/TODO.md#next-bounded-candle-batch--lfm3-real-checkpoint-cpu-parity).
+
 ### Bonsai packed text follow-ups
 
 The pinned Bonsai 2 2B PTQ1_0 passed local Windows CPU and RTX 4090
@@ -543,3 +550,4 @@ AI-edited: 2026-11-15 | agent=Codex/root | task=moe-connected-down-seal | change
 AI-edited: 2026-11-15 | agent=Codex/root | task=moe-down-seal-review | change=route held execution of the exact reviewed successor
 AI-edited: 2026-11-29 | agent=Codex/root | task=bonsai2-review-cleanup | change=retire completed Bonsai gates and select the scoped delivery review
 AI-edited: 2026-11-29 | agent=Codex/root | task=bonsai2-supplier-candidate | change=record the exact clean-source proof and route guarded delivery
+AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-mixed-runtime-publish | change=save the scoped packed CPU, evidence and parity handoff

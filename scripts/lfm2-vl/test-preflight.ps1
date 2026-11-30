@@ -46,7 +46,7 @@ foreach ($llama in @($report.llama_processes)) {
     Assert-Condition ([string]$llama.name -match '(?i)llama|mtmd') "llama_processes contained a non-llama/MTMD record"
 }
 foreach ($model in @($report.model_processes)) {
-    Assert-Condition ([string]$model.name -match '(?i)llama|mtmd|lfm2-vl') "model_processes contained a non-model record"
+    Assert-Condition ([string]$model.name -match '(?i)llama|mtmd|lfm2-vl|^lfm3-text(?:-[0-9a-f]+)?$') "model_processes contained a non-model record"
 }
 foreach ($build in @($report.build_processes)) {
     Assert-Condition ([string]$build.name -match '(?i)cargo|rustc|ninja|cmake') "build_processes contained a non-build record"

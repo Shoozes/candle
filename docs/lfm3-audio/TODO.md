@@ -18,18 +18,28 @@ implementation, catalog repair or qualification packet remains in this slice.
 
 ## Standalone LFM3 text qualification
 
-- Next bounded Candle step: obtain exact authorization for the inert packet
-  identified in the [snapshot receipt](D:/Compact_Evidence/candle/runs/lfm3-standalone-published-snapshot-20261115/summary.json),
-  reverify its bindings and whole checkpoint, then perform
-  fresh admission before the one finite attempt. The CPU and RTX 4090
-  controller rehearsal used synthetic BF16 weights. Production is pending.
-- Done when: all six bounded stages and four comparisons pass on the two
-  frozen cases. Require exact top-token IDs and absolute probe-logit error
-  at most `0.001`. Retain resource observations and clean terminal receipts.
-  Stop on the first admission, execution, cleanup or comparison failure.
-- Scope: standalone LFM3-1.7B native BF16 storage with F32 execution on
-  Windows CPU and RTX 4090. Consumer pins and publication remain held.
-  [Qualification packet and evidence](STATUS.md).
+- Complete for the selected native BF16-storage/F32 scope on Windows CPU
+  and RTX 4090. The frozen short and sliding cases passed all six stages
+  and all four comparisons. The exact top IDs matched and all selected
+  logits stayed within 0.001. Every Job released its process.
+  [Terminal audit](D:/Compact_Evidence/candle/runs/lfm3-standalone-resource-gated-20261117/terminal-audit.json).
+
+## Next bounded Candle batch — LFM3 real-checkpoint CPU parity
+
+1. Run the [frozen parity packet](TERNARY.md#run-the-frozen-single-w3-cpu-parity-packet)
+   on Windows CPU when selected and a fresh quiet-host check passes. Use its
+   exact native executable, packed teacher and development case. Run the
+   24 GiB teacher and 16 GiB Candle Jobs serially with two threads and a
+   900-second cap each. Require each Job cap plus 2 GiB of RAM and commit
+   headroom. Keep the 24 held-out cases sealed.
+2. Done when four prefill rows and one cached decode row match all five top IDs
+   and all 40 selected logits within `0.001`. Require exact reset replay in
+   each runtime, one packed projection at 3,440,640 bytes, 285 F32 tensors
+   at 6,852,291,584 bytes, one shared table and both Jobs cleaned up. Record
+   the first terminal failure if any condition fails.
+3. CUDA follows real CPU parity. A complete compact mixed export and any
+   precision adoption still require their own verification and
+   [capability comparison](TERNARY.md#bind-a-new-comparison-to-its-launches).
 
 ## Next bounded consumer step: voice gap/source-matrix review; not dispatched
 
@@ -61,3 +71,4 @@ None reopens the completed D1 milestone or changes its frozen packages.
 
 ---
 AI-edited: 2026-10-29 | agent=Codex/root | task=lfm3-catalog-closure-publish | change=save the closed catalog gate and consumer-owned planning boundary
+AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-mixed-runtime-publish | change=save the scoped packed CPU, evidence and parity handoff

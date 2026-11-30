@@ -60,6 +60,7 @@ GGML_DTYPES = {
     14: ("Q6_K", 256, 210),
     15: ("Q8_K", 256, 292),
     30: ("BF16", 1, 2),
+    143: ("PTQ1_0", 128, 28),
 }
 
 
@@ -205,9 +206,9 @@ def _tensor_nbytes(shape: list[int], dtype_code: int) -> int | None:
         return None
     _, block_size, type_size = dtype
     element_count = math.prod(shape)
-    if element_count % block_size:
+    if shape[-1] % block_size:
         raise GgufHeaderError(
-            f"tensor with {element_count} elements is not divisible by "
+            f"tensor row width {shape[-1]} is not divisible by "
             f"{dtype[0]} block size {block_size}"
         )
     return element_count // block_size * type_size

@@ -1,4 +1,117 @@
-# LFM3-Audio implementation
+# LFM3 current status
+
+## LFM3-1.7B single-w3 CPU parity packet
+
+The local Windows CPU loader admits the exact shard and raw layer-0 `w3`
+sidecar before constructing model tensors. It streams all other BF16 weights
+to F32, skips the original dense `w3` allocation, and shares the embedding
+and output table. The independent pinned teacher applies the 512-wide signed
+Hadamard, Q8_0 activation quantization, and PTQ1_0 dot products at the same
+projection. Both synthetic bundle policies retain their fixture bounds.
+
+The Windows example build and 12 LFM3 Rust tests passed. The Python suite
+passed 36 tests. Real-width projection fixtures exercised prompt rows and
+single-row decode. The native executable verified the full real shard with
+zero model tensor allocations and refused five altered admissions covering
+role, precision, extent, transform and tie. The compiler and Windows Job
+receipts exited cleanly. Packet verification rehashed 3,482 reference files.
+
+The sealed [CPU parity packet](D:/Compact_Evidence/candle/runs/lfm3-real-loader-oracle-20261129/cpu-parity-packet.json)
+sets five exact top IDs, 40 selected logits at `0.001` maximum error, and
+reset/replay on both sides. The real-model run has zero attempts consumed.
+[TODO](TODO.md#next-bounded-candle-batch--lfm3-real-checkpoint-cpu-parity)
+owns its next execution and host admission. [Native tools and receipt](D:/Compact_Evidence/candle/runs/lfm3-real-loader-oracle-20261129/closeout.json).
+
+## LFM3-1.7B single-w3 checkpoint admission
+
+The model-free Windows scan verified the pinned `1da06bec6` BF16 shard,
+all 286 tensor roles and extents, the original layer-0 `w3` slice, its
+retained PTQ1_0 replacement, and the tokenizer and template inputs. The
+candidate bind is `06d7f8b112f007991a9dc9f12a179b908ce43367ea8a6d92c07ae5927e46b343`.
+It replaces one projection and keeps the shared embedding/output table.
+
+| Weight bytes | Total |
+| --- | ---: |
+| Original safetensors shard on disk | 3,457,635,448 |
+| Retained PTQ1_0 sidecar | 3,440,640 |
+| Projected mixed export payload before container overhead | 3,429,586,432 |
+| Projected F32 plus PTQ1_0 runtime weights | 6,855,732,224 |
+| Shared F32 table included in runtime total | 1,048,576,000 |
+
+The sampled Windows host had 44.99 GiB of available RAM, 46.29 GiB of
+available commit and 13.25 GiB free on D:. The projections exclude cache,
+scratch, loading and export transients. The process check was blocked by
+existing Python processes. A fresh quiet-host check is required before a
+model run. No full mixed export or inference ran. The CPU loader and
+independent packed arithmetic oracle are covered by the
+[frozen packet](#lfm3-17b-single-w3-cpu-parity-packet).
+[Admission receipt](D:/Compact_Evidence/candle/runs/lfm3-real-admission-20261129/admission.json).
+
+## Offline packed text fixture
+
+The Candle-owned [offline conversion runbook](TERNARY.md) covers the
+three-layer PTQ1_0 FFN fixture. Windows CPU matched the independent scalar
+reference at all nine top IDs and 576 probe values. The maximum absolute
+error was `3.39e-6`. The nine FFN tensors occupied 96,768 packed bytes.
+The tied F32 embedding/output table was shared, and cache-limit refusal,
+clear and replay passed inside the bounded Job.
+[Native fixture receipt](D:/Compact_Evidence/candle/runs/lfm3-packed-fixture-20261129/verified-fixture/summary.json).
+The dense probe also reproduced all 95 original BF16 smoke logits exactly.
+[Dense replay](D:/Compact_Evidence/candle/runs/lfm3-packed-fixture-20261129/dense-oracle-replay/comparison.json).
+The promoted CPU teacher probe reproduced the same synthetic case within
+`2.21e-7` over 95 probes.
+[Teacher smoke](D:/Compact_Evidence/candle/runs/lfm3-packed-fixture-20261129/promoted-reference-tiny/comparison.json).
+
+The planner recheck bound the separately stored config and validated all 286
+tensors in the retained 1.7B checkpoint. The packed CPU fixture reproduced
+its prior result with the expanded arithmetic source bindings.
+[Recheck](D:/Compact_Evidence/candle/runs/lfm3-packed-fixture-20261129/review-recheck/summary.json).
+
+### Raw packed w3 and mixed FFN CPU proof
+
+The synthetic mixed FFN keeps `w1` and `w2` dense. Candle loads raw PTQ1
+`w3` through `QStorage` and `QTensor` and applies the signed Hadamard
+rotation only to that projection. Both 512- and 2,048-wide inputs passed
+the multi-row and final single-row checks. The independent reference uses
+scalar Q8_0 blocks, round-away-from-zero integers, and FP16 scales. The
+maximum absolute tolerance was `2e-4`. The tests checked short-payload
+refusal, the exact packed byte count, and retention as `QMatMul::QTensor`.
+
+The final locked, offline Windows CPU run passed all 10 LFM3 library tests,
+including the separate all-packed FFN and the dense model oracle. Both the
+compiler producer and the outer Job exited 0 with cleanup verified. The
+mixed path is a test fixture. The public packed bundle keeps its existing
+all-packed FFN contract.
+[Native Job receipt](D:/Compact_Evidence/candle/runs/lfm3-packed-fixture-20261129/offline-evidence-packed-dense-regression-final.job.json).
+
+### Mixed w3 bundle on Windows CPU
+
+The three-layer `fixture-w3-v1` bundle exported and loaded with dense
+`w1`/`w2`, raw PTQ1_0 `w3`, and a shared embedding/output table. Windows CPU
+matched all nine top IDs and 576 scalar-reference logits, with maximum
+absolute error `2.81e-6`. Chunked prefill, cached decode, overflow refusal,
+and reset/replay passed in the same bounded run.
+
+| Measured fixture quantity | Result |
+| --- | ---: |
+| Packed weights | 3 tensors, 32,256 bytes |
+| Dense weights | 40 tensors, 1,883,136 bytes |
+| Config, manifest, and GGUF on disk | 1,919,837 bytes |
+
+The re-export reproduced all three bundle files byte-for-byte. The regenerated
+`fixture-ffn-v1` bundle also matched its retained files and passed native CPU
+parity. Windows Jobs rejected altered policy, tensor role, shape, SHA-256,
+rotation, and output tie, then released their processes. The mixed bundle
+remains a synthetic fixture. [Mixed run receipt](D:/Compact_Evidence/candle/runs/lfm3-mixed-bundle-20261129/mixed/summary.json).
+
+The follow-up review found a bundle with two dense roles sharing one GGUF
+offset. The native reader now rejects overlapping or out-of-bounds spans
+for all roles before reading tensor payloads. The model-free source scanner
+now hashes the exact shard stream from which it reads the tensor header.
+The regression replaces the shard after the header read and confirms a
+later plan refuses that outdated inventory. Both synthetic policies retained
+their bundle bytes and CPU logits after the repair.
+[Review receipt](D:/Compact_Evidence/candle/runs/lfm3-mixed-review-20261129/closeout.json).
 
 ## LFM3-1.7B FFN sensitivity
 
@@ -51,7 +164,7 @@ The remaining shared failure was a signed debit extraction.
 Retain the baseline precision. The candidate reduces the raw projection
 payload from 31,457,280 to 3,440,640 bytes. This reference reconstructs the
 projection in F32. The comparison has no native packed residency result.
-Follow the [next CPU task](TODO.md#next-bounded-candle-batch-lfm3-prompt-contract-breadth).
+The [frozen CPU parity batch](TODO.md#next-bounded-candle-batch--lfm3-real-checkpoint-cpu-parity) uses the retained projection.
 See the [terminal evidence](D:/Compact_Evidence/candle/runs/lfm3-ffn-quality-20261129/summary.json).
 
 ## LFM3 w3 parsing calibration
@@ -173,7 +286,50 @@ Baseline precision and the original 24-case hold remain in place. Both
 Jobs exited 0, and the Q4_K_M process and numeric loopback listener were
 released. [Qualification receipt](D:/Compact_Evidence/candle/runs/lfm3-prompt-qualification-20261129/summary.json).
 
+## LFM3 offline evidence validation
+
+The comparison regrades generated tokens against the frozen case and
+recomputes choice loss from the recorded margin. Adoption requires the
+selected candidate input manifest and distinct bounded terminal records.
+Recovery checks the prior decision, terminal and packed payload before model
+loading. The two paired prompt runners reconstruct the full lock before
+dispatch, and all three evaluation commands reject occupied destinations
+before work starts and publish completed outputs from a reserved run directory.
+
+The local replay reproduced both prompt locks and regraded all 96 prompt
+answers and 32 recovery development answers. The two historical recovery
+launches still fail admission. Their corrected calibration path remains
+unmeasured on the model. The replay left the original held-out cases sealed.
+[Offline replay receipt](D:/Compact_Evidence/candle/runs/lfm3-offline-evidence-20261129/evidence.json).
+
+## Standalone LFM3-1.7B qualification
+
+LFM3-1.7B native BF16-storage/F32 execution qualified for the frozen
+Windows CPU and RTX 4090 cases. Packet `1bf5031c` passed all six
+stages and four comparisons, and every Job exited cleanly.
+
+| Frozen case | Exact top IDs per device | Selected logits per device | CPU max absolute error | RTX 4090 max absolute error |
+| --- | ---: | ---: | ---: | ---: |
+| Short | 33 | 363 | 2.11446e-5 | 1.36904e-5 |
+| Sliding | 354 | 3,894 | 1.05382e-4 | 2.86127e-5 |
+
+The 354-token case crosses the 256-token sliding window. Both cases
+use context 384, 16-token chunks and 11 probe columns. All selected
+logits were finite and within the fixed 0.001 ceiling. The sliding
+CPU Job took 20 minutes 57 seconds under its approved 30-minute cap.
+The whole packet took 25 minutes 29 seconds. RTX 4090 peak sampled
+device memory was 11,527 MiB.
+
+This qualification binds LiquidAI/LFM3-1.7B revision
+`1da06bec6a819da10b54c67e5c90972b46d81871`, checkout `a6dc2271`, and
+the retained executable tied to draft working bytes at `ca2a29b7`.
+The resource policy recorded Cargo, rustc and Python without refusing
+them solely by name. RAM, commit, VRAM, competing-model exclusion and
+Job cleanup remained required. [Terminal audit](D:/Compact_Evidence/candle/runs/lfm3-standalone-resource-gated-20261117/terminal-audit.json).
+
 ## Native text and audio status
+
+The standalone preparation below predates the completed dense qualification above.
 
 The shared LFM3 backbone has an independent CPU F32 ShortConv fixture.
 PyTorch generated 18 outputs for biased, width-seven causal convolution.
@@ -513,3 +669,4 @@ The old disk cleanup batch remains unapproved and untouched.
 
 ---
 AI-edited: 2026-10-29 | agent=Codex/root | task=lfm3-catalog-closure-publish | change=bind the documentation delivery separately from consumer acceptance
+AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-mixed-runtime-publish | change=save the scoped packed CPU, evidence and parity handoff

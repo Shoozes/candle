@@ -350,13 +350,14 @@ $disk = [ordered]@{
 }
 
 $parentProcessMap = Get-ParentProcessMap
+$modelProcessPattern = '(?i)llama|mtmd|lfm2-vl|^lfm3-text(?:-[0-9a-f]+)?$'
 $matchingProcessObjects = @(Get-Process -ErrorAction SilentlyContinue |
-    Where-Object { $_.ProcessName -match '(?i)llama|mtmd|lfm2-vl|python|cargo|rustc|ninja|cmake' } |
+    Where-Object { $_.ProcessName -match $modelProcessPattern -or $_.ProcessName -match '(?i)python|cargo|rustc|ninja|cmake' } |
     ForEach-Object { $_ })
 $llamaProcessObjects = @($matchingProcessObjects |
     Where-Object { $_.ProcessName -match '(?i)llama|mtmd' })
 $modelProcessObjects = @($matchingProcessObjects |
-    Where-Object { $_.ProcessName -match '(?i)llama|mtmd|lfm2-vl' })
+    Where-Object { $_.ProcessName -match $modelProcessPattern })
 $buildProcessObjects = @($matchingProcessObjects |
     Where-Object { $_.ProcessName -match '(?i)cargo|rustc|ninja|cmake' })
 $pythonProcessObjects = @($matchingProcessObjects |

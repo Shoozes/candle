@@ -2,6 +2,8 @@
 
 import argparse
 from collections import Counter
+from datetime import datetime
+from hashlib import sha256
 from itertools import takewhile
 import json
 import math
@@ -18,7 +20,7 @@ from .compare_probes import read_object
 from .ffn_q4_compare import CHECKPOINT, NoRedirect
 from .ffn_sensitivity import CONFIG_SHA, TOKENIZER_SHA, WEIGHTS, load_model, projection_artifact
 from .reference_probe import verify_inputs
-from .ternary.contract import identity, write_json
+from .ternary.contract import canonical, identity, output_run, write_json
 
 LAYER = "model.layers.0.feed_forward.w3"
 PACKED = {"bytes": 3440640, "sha256": "fcd3bcc537afc496a5eb053c600caa6f28a407834fca1d2ab5058411f8e726f3"}
@@ -135,7 +137,39 @@ def grade(case, logits, tokens, stopped, tokenizer):
         raise ValueError(f"nonfinite choice score: {case['id']}")
     return {"id": case["id"], "family": case["family"], "tokens": tokens, "text": text,
             "outcome": outcome(case, text, stopped), "ended_on_eos": stopped, "margin": margin,
-            "choice_nll": max(0, -margin) + math.log1p(math.exp(-abs(margin)))}
+            "choice_nll": choice_loss(margin)}
+
+
+def choice_loss(margin):
+    return max(0, -margin) + math.log1p(math.exp(-abs(margin)))
+
+
+def validate_rows(cases, rows, label, tokenizer, *, scored=True):
+    check_case_rows(cases, rows, label)
+    vocab_size = tokenizer.get_vocab_size()
+    for case, row in zip(cases, rows, strict=True):
+        tokens = row.get("tokens")
+        stopped = row.get("ended_on_eos")
+        if (type(stopped) is not bool or not isinstance(tokens, list) or len(tokens) > LIMIT
+                or (not stopped and len(tokens) != LIMIT)
+                or any(type(i) is not int or not 0 <= i < vocab_size or i == EOS for i in tokens)):
+            raise ValueError(f"invalid generation tokens or stop: {label}/{case['id']}")
+        text = tokenizer.decode(tokens, skip_special_tokens=False)
+        if row.get("text") != text or row.get("outcome") != outcome(case, text, stopped):
+            raise ValueError(f"recorded generation or outcome differs: {label}/{case['id']}")
+        if scored:
+            margin, loss = row.get("margin"), row.get("choice_nll")
+            if (type(margin) not in (int, float) or type(loss) not in (int, float)
+                    or not -sys.float_info.max <= margin <= sys.float_info.max
+                    or not 0 <= loss <= sys.float_info.max
+                    or not math.isclose(loss, choice_loss(margin), rel_tol=1e-12, abs_tol=1e-12)):
+                raise ValueError(f"recorded choice loss differs: {label}/{case['id']}")
+
+
+def load_tokenizer(path):
+    from tokenizers import Tokenizer
+
+    return Tokenizer.from_file(str(path))
 
 
 def checked_lock(args):
@@ -172,10 +206,6 @@ def measure_reference(torch, model, case, tokenizer):
 
 
 def reference(args):
-    import numpy as np
-    import torch
-    from tokenizers import Tokenizer
-
     required = [args.lock, args.config, args.weights, args.tokenizer, args.packed, Path(sys.executable),
                 Path(__file__), args.transformers_src / "transformers/__init__.py"]
     required.extend(args.model_code / name for name in ("modeling_lfm3.py", "configuration_lfm3.py", "lfm3_conv.py"))
@@ -184,7 +214,11 @@ def reference(args):
     if identity(args.weights) != WEIGHTS or identity(args.packed) != PACKED:
         raise ValueError("teacher checkpoint or retained w3 payload differs")
     lock = checked_lock(args)
-    tokenizer = Tokenizer.from_file(str(args.tokenizer))
+    tokenizer = load_tokenizer(args.tokenizer)
+
+    import numpy as np
+    import torch
+
     torch.set_num_threads(6)
 
     with torch.inference_mode():
@@ -239,12 +273,24 @@ def q4_generation(completion, ids, case, tokenizer):
 
 
 def q4(args, *, cases=None, measure_case=None):
-    from tokenizers import Tokenizer
-
     if identity(args.model) != CHECKPOINT:
         raise ValueError("official Q4 checkpoint differs")
+    server_identity = identity(args.server)
     lock = checked_lock(args)
-    tokenizer = Tokenizer.from_file(str(args.tokenizer))
+    tokenizer = load_tokenizer(args.tokenizer)
+    selected = lock[args.split] if cases is None else cases
+    locked_by_id = {case["id"]: case for case in lock[args.split]}
+    if not selected or len(locked_by_id) != len(lock[args.split]):
+        raise ValueError("Q4 requires unique locked cases")
+    selected_ids = set()
+    for case in selected:
+        locked = locked_by_id.get(case.get("id"))
+        if locked is None or any(case.get(key) != locked.get(key) for key in
+                                 ("family", "rendered", "ids", "prefix", "choice_ids")):
+            raise ValueError(f"custom Q4 case differs from parent lock: {case.get('id')}")
+        if case["id"] in selected_ids:
+            raise ValueError(f"duplicate custom Q4 case: {case['id']}")
+        selected_ids.add(case["id"])
     opener = build_opener(ProxyHandler({}), NoRedirect())
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.bind(("127.0.0.1", 0))
@@ -302,30 +348,125 @@ def q4(args, *, cases=None, measure_case=None):
                 time.sleep(0.25)
             else:
                 raise ValueError("Q4 server did not become ready in 90 seconds")
-            selected = lock[args.split] if cases is None else cases
-            locked_by_id = {case["id"]: case for case in lock[args.split]}
-            selected_ids = set()
-            for case in selected:
-                locked = locked_by_id.get(case.get("id"))
-                if locked is None or any(case.get(key) != locked.get(key) for key in
-                                         ("family", "rendered", "ids", "prefix", "choice_ids")):
-                    raise ValueError(f"custom Q4 case differs from parent lock: {case.get('id')}")
-                if case["id"] in selected_ids:
-                    raise ValueError(f"duplicate custom Q4 case: {case['id']}")
-                selected_ids.add(case["id"])
             rows = [measure(case) for case in selected]
         finally:
             if owner.poll() is None:
                 owner.terminate()
             owner.wait(timeout=10)
+    if identity(args.server) != server_identity:
+        raise ValueError("Q4 server changed during evaluation")
     return {"schema": REPORT_SCHEMA, "split": args.split, "input_lock": identity(args.lock), "q4": rows,
-            "weights": CHECKPOINT, "server": identity(args.server), "server_pid": owner.pid,
+            "weights": CHECKPOINT, "server": server_identity, "server_pid": owner.pid,
             "server_port": port, "server_exit": owner.returncode, "server_argv": argv}
 
 
 def check_case_rows(cases, rows, label):
-    if [(row["id"], row["family"]) for row in rows] != [(case["id"], case["family"]) for case in cases]:
+    expected = [(case["id"], case["family"]) for case in cases]
+    if (not isinstance(rows, list) or not expected or len({name for name, _ in expected}) != len(expected)
+            or any(not isinstance(row, dict) for row in rows)
+            or [(row.get("id"), row.get("family")) for row in rows] != expected):
         raise ValueError(f"incomplete or reordered cases: {label}")
+
+
+def argument_path(job, flag):
+    argv = job["arguments"]
+    if argv.count(flag) != 1 or argv.index(flag) + 1 == len(argv):
+        raise ValueError(f"bounded terminal is missing a unique {flag} argument")
+    return (Path(job["working_directory"]) / argv[argv.index(flag) + 1]).resolve()
+
+
+def checked_terminal(path, report_path):
+    terminal, _ = read_object(path)
+    start = datetime.fromisoformat(terminal["started_at_utc"])
+    end = datetime.fromisoformat(terminal["ended_at_utc"])
+    if (terminal["contract"] != "candle-lfm2-vl-bounded-oracle-v1"
+            or type(terminal.get("pid")) is not int or terminal["pid"] <= 0
+            or type(terminal.get("child_exit_code")) is not int or terminal["child_exit_code"] != 0
+            or terminal["termination_reason"] != "exited" or not start.tzinfo or not end.tzinfo or end <= start
+            or any(terminal.get(field) is not True for field in
+                   ("job_assigned", "assigned_before_resume", "pid_absent_after_cleanup"))
+            or argument_path(terminal, "--output") != report_path.resolve()):
+        raise ValueError(f"expected a successful bounded terminal for {report_path}")
+    log_path = Path(terminal["combined_log_path"])
+    log = identity(log_path)
+    if log != {"bytes": terminal["combined_log_bytes"], "sha256": terminal["combined_log_sha256"]}:
+        raise ValueError(f"bounded terminal log differs: {path}")
+    result = identity(report_path)
+    with log_path.open(encoding="utf-8-sig", errors="replace") as stream:
+        for line in stream:
+            if line.startswith("{"):
+                try:
+                    if json.loads(line).get("report") == result:
+                        return terminal
+                except (ValueError, AttributeError):
+                    continue
+    raise ValueError(f"bounded terminal did not record the completed report: {report_path}")
+
+
+def check_launches(args, lock_identity, reference, q4_report):
+    manifest, _ = read_object(args.candidate_manifest)
+    if (manifest["schema"] != "candle.lfm3.ffn-comparison-inputs.v1" or manifest["input_lock"] != lock_identity
+            or manifest["candidate_payload"] != reference["candidate_payload"]
+            or manifest["q4_server"] != q4_report["server"]):
+        raise ValueError("comparison reports differ from the intended candidate manifest")
+    names = ("reference", "reference_repeat", "q4", "q4_repeat")
+    if set(manifest["launches"]) != set(names):
+        raise ValueError("comparison requires four distinct launch receipts")
+    seen, reports = set(), set()
+    commands = {}
+    for name in names:
+        lane = name.removesuffix("_repeat")
+        entry = manifest["launches"][name]
+        report_path = getattr(args, name)
+        resolved_report = report_path.resolve()
+        if resolved_report in reports:
+            raise ValueError("comparison requires distinct report files and bounded launches")
+        reports.add(resolved_report)
+        path = args.candidate_manifest.parent / entry["terminal"]
+        bindings_path = args.candidate_manifest.parent / entry["bindings"]
+        if identity(report_path) != entry["report"] or identity(path) != entry["terminal_identity"]:
+            raise ValueError(f"launch does not bind the supplied report: {name}")
+        job = checked_terminal(path, report_path)
+        launch = (job["pid"], datetime.fromisoformat(job["started_at_utc"]))
+        if launch in seen:
+            raise ValueError("comparison requires distinct bounded launches")
+        seen.add(launch)
+        if argument_path(job, "--lock") != args.lock.resolve() or argument_path(job, "--tokenizer") != args.tokenizer.resolve():
+            raise ValueError(f"launch used different prompt inputs: {name}")
+        bindings, _ = read_object(bindings_path)
+        if (bindings["schema"] != "candle.lfm3.reference-inputs.v1"
+                or sha256(canonical(bindings["files"])).hexdigest() != manifest["bindings_sha256"][lane]):
+            raise ValueError(f"launch source and runtime bindings differ: {name}")
+        files = {(bindings_path.parent / key).resolve(): value for key, value in bindings["files"].items()}
+        runtime = Path(job["executable_path"]).resolve()
+        executable = {"bytes": job["executable_bytes"], "sha256": job["executable_sha256"]}
+        source_files = (Path(__file__), Path(__file__).with_name(
+            "ffn_sensitivity.py" if lane == "reference" else "ffn_q4_compare.py"))
+        if (len(files) != len(bindings["files"]) or files.get(runtime) != executable
+                or any(source.resolve() not in files for source in source_files)):
+            raise ValueError(f"launch is missing bound evaluator or interpreter bytes: {name}")
+        expected = {"--lock": lock_identity, "--tokenizer": identity(args.tokenizer)}
+        if lane == "reference":
+            argv = job["arguments"]
+            payload_flag = "--retuned" if "--retuned" in argv else "--packed"
+            expected.update({payload_flag: manifest["candidate_payload"], "--weights": WEIGHTS})
+            if argument_path(job, "--bindings") != bindings_path.resolve():
+                raise ValueError(f"launcher did not consume the reference bindings: {name}")
+        else:
+            expected.update({"--server": manifest["q4_server"], "--model": CHECKPOINT})
+        if any(files.get(argument_path(job, flag)) != bound for flag, bound in expected.items()):
+            raise ValueError(f"launch model, transform or prompt identity differs: {name}")
+        argv = list(job["arguments"])
+        for flag in ("--output", "--server-log", "--bindings"):
+            if flag in argv:
+                index = argv.index(flag)
+                del argv[index:index + 2]
+        if "--split" not in argv or argv[argv.index("--split") + 1] != "held_out":
+            raise ValueError(f"launch did not use the held-out decoding command: {name}")
+        command = (job["executable_sha256"], argv)
+        if commands.setdefault(lane, command) != command:
+            raise ValueError(f"repeat changed its runtime or decoding options: {name}")
+    return manifest["candidate_payload"]
 
 
 def compare(args):
@@ -346,8 +487,13 @@ def compare(args):
     reference_repeat = report(args.reference_repeat, WEIGHTS)
     q4 = report(args.q4, CHECKPOINT)
     q4_repeat = report(args.q4_repeat, CHECKPOINT)
+    require_sha(args.tokenizer, TOKENIZER_SHA)
+    if lock["tokenizer"] != identity(args.tokenizer):
+        raise ValueError("chat input lock or tokenizer differs")
+    selected = check_launches(args, seal, reference, q4)
+    tokenizer = load_tokenizer(args.tokenizer)
     payload = reference["candidate_payload"]
-    if payload["bytes"] != PACKED["bytes"] or payload != reference_repeat["candidate_payload"]:
+    if payload["bytes"] != PACKED["bytes"] or payload != reference_repeat["candidate_payload"] or payload != selected:
         raise ValueError("reference repeat used a different or invalid w3 payload")
     if q4["server"] != q4_repeat["server"]:
         raise ValueError("Q4 repeat used a different server binary")
@@ -356,7 +502,7 @@ def compare(args):
     if results != repeat:
         raise ValueError("repeat did not reproduce tokens, exact grades and choice logits")
     for name, rows in results.items():
-        check_case_rows(lock["held_out"], rows, name)
+        validate_rows(lock["held_out"], rows, name, tokenizer)
 
     def metrics(rows):
         outcomes = Counter(row["outcome"] for row in rows)
@@ -389,6 +535,7 @@ def compare(args):
             "structural_regressions": worse, "aggregate": aggregate, "families": families,
             "repeat_exact": True, "source_projection_bytes": 7680 * 2048 * 2,
             "candidate_projection_bytes": PACKED["bytes"],
+            "candidate_manifest": identity(args.candidate_manifest),
             "reports": [identity(path) for path in (args.reference, args.q4, args.reference_repeat, args.q4_repeat)]}
 
 
@@ -399,11 +546,11 @@ def main():
         "freeze": (freeze, ("cases", "template", "tokenizer-config")),
         "reference": (reference, ("lock", "bindings", "packed", "weights", "config", "model-code", "transformers-src")),
         "q4": (q4, ("lock", "server", "model", "server-log")),
-        "compare": (compare, ("lock", "reference", "q4", "reference-repeat", "q4-repeat")),
+        "compare": (compare, ("lock", "reference", "q4", "reference-repeat", "q4-repeat", "candidate-manifest")),
     }
     for name, (run, paths) in options.items():
         sub = modes.add_parser(name)
-        inputs = (*paths, "output") if name == "compare" else (*paths, "tokenizer", "output")
+        inputs = (*paths, "tokenizer", "output")
         for path in inputs:
             sub.add_argument("--" + path, type=Path, required=True)
         if name in ("reference", "q4"):
@@ -412,9 +559,13 @@ def main():
     args = parser.parse_args()
     os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
     try:
-        result = args.run(args)
-        write_json(args.output, result)
-        print(compact({"mode": args.mode, "report": identity(args.output)}))
+        output = args.output
+        destinations = (args.server_log, output) if args.mode == "q4" else (output,)
+        with output_run(*destinations) as staged:
+            if args.mode == "q4":
+                args.server_log = staged[args.server_log]
+            write_json(staged[output], args.run(args))
+        print(compact({"mode": args.mode, "report": identity(output)}))
     except (OSError, KeyError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         parser.exit(2, f"{exc}\n")
 

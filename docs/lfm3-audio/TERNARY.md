@@ -1,10 +1,144 @@
-# LFM3 FFN quality evaluation
+# LFM3 offline packed text fixture
 
-The reference commands measure one frozen LFM3-1.7B checkpoint on
-Windows CPU and, for the sensitivity replay, on RTX 4090. Use the pinned
-offline Python environment and a single bounded Windows Job per lane.
-The commands require local model files. No model weights, cached packages
-or run output are included in this repository.
+The Windows CPU fixture exercises the standalone LFM3 model with PTQ1_0
+feed-forward weights. It uses three layers with convolution, sliding
+attention, and full attention. The embedding and output share one F32
+table. The fixture policy is `fixture-ffn-v1`.
+
+## Reproduce
+
+Use the checkout's pinned native Rust/MSVC environment, the prepared offline
+Cargo cache, Python 3.13, and PowerShell 7. Run from the repository root.
+
+```powershell
+cargo build --locked --offline -j 2 -p candle-examples --example lfm3-text
+$target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
+$exe = Join-Path $target 'debug/examples/lfm3-text.exe'
+$sha = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+python -B -m tools.lfm3.ternary fixture 'D:/Compact_Evidence/candle/runs/lfm3-fixture-replay' --candle-exe $exe --candle-sha256 $sha
+```
+
+The output directory must be new. The run writes the tensor state, a GGUF
+bundle, and a terminal comparison. The owned Windows Job records the
+probe's exit, process cleanup, peak host memory and immutable log. The test
+compares all 64 output columns after chunked prefill and cached decode. It
+also fills and overflows the cache, verifies that refusal preserves state,
+clears the cache, and replays the original sequence.
+
+## Reproduce the mixed w3 bundle
+
+Use the same binary and hash from the native CPU build.
+
+```powershell
+python -B -m tools.lfm3.ternary fixture '<new-run>' --policy fixture-w3-v1 --candle-exe $exe --candle-sha256 $sha
+python -B -m tools.lfm3.ternary verify '<new-run>/bundle'
+python -B -m tools.lfm3.ternary export '<new-run>/state' '<new-bundle>' --policy fixture-w3-v1
+```
+
+`fixture-w3-v1` uses the existing bundle schema and the same 128/384-wide
+synthetic architecture. In each of the three FFNs, `w1` and `w2` remain F32
+and `w3` uses raw PTQ1_0 with the frozen 128-wide signed Hadamard rotation.
+The manifest binds the config and GGUF by length and SHA-256. The reader
+checks every tensor's role, shape, dtype and extent, including overlap
+between dense tensors. The tied embedding
+table counts once toward dense weight residency. Stage receipts also bind
+the selected policy and current producer.
+
+The [Windows CPU fixture](STATUS.md#mixed-w3-bundle-on-windows-cpu) records
+the comparison and weight residency. The default `fixture-ffn-v1` bundle
+remains available. Inference uses the same `infer` command for both policies.
+
+## Verify or replay a fixture
+
+The individual operations use the same checks.
+
+```powershell
+python -B -m tools.lfm3.ternary export '<run>/state' '<new-bundle>'
+python -B -m tools.lfm3.ternary verify '<new-bundle>'
+python -B -m tools.lfm3.ternary infer '<new-bundle>' '<new-result>' --candle-exe $exe --candle-sha256 $sha
+python -B -m tools.lfm3.ternary regrade '<frozen-cases.json>' '<raw-outputs.json>'
+```
+
+Stage receipts bind the producer, environment, and actual file bytes. A
+changed producer or missing completion receipt requires a fresh run.
+Identical frozen inputs should reproduce the three bundle files exactly.
+Timing and Job records include run-specific measurements.
+
+Use independently labeled cases for regrading. A minimal case and a saved
+complete output look like this.
+
+```json
+{"cases":[{"id":"extract-1","family":"extraction","expected":{"count":2}}]}
+```
+
+```json
+{"outputs":[{"id":"extract-1","status":"complete","value":{"count":2}}]}
+```
+
+The grader preserves missing, truncated, malformed, runtime-error, and
+wrong outcomes. The receipt binds both input files. This fixture scorer
+checks typed expected values without starting a model.
+
+## Prepare a production pilot
+
+```powershell
+python -B -m tools.lfm3.ternary inspect '<local-model-directory>' > inventory.json
+python -B -m tools.lfm3.ternary plan inventory.json --policy compact-v1
+```
+
+For split local inputs, pass `inspect <weights-directory> --config <config-file>`.
+The inventory binds the config at its actual path and verifies the tied table
+and all declared FFN triplets before calculating a precision policy.
+
+Inspection parses bounded local safetensors headers and hashes the same
+open shard streams. Planning reinspects the recorded sources to catch
+replacement before it uses the inventory. The rechecked compact policy estimates
+714,796,544 weight bytes. The mixed fixture verifies the synthetic path.
+Production policy, mixed export, and actual-checkpoint CPU/CUDA qualification
+remain open.
+
+The promoted CPU teacher probe uses `tools.lfm3.reference_probe` with
+explicit local model code, Transformers source, config, checkpoint, case,
+and a `candle.lfm3.reference-inputs.v1` file manifest. That manifest lists
+the selected interpreter, environment files, model code, and consumed
+assets with lengths and SHA-256s. Run with `--verify-only` to check inputs
+without initializing Torch. Use `tools.lfm3.extract_bounded_report` to
+extract the case-bound JSON from the Job receipt. The original qualified
+production receipt retains its recorded script, model, and binary identities.
+For the synthetic teacher smoke, use a dedicated interpreter and the
+existing launcher with a 4 GiB Job cap. The packed Candle fixture uses the
+default 2 GiB cap.
+
+## Admit the pinned single-w3 checkpoint
+
+Run `scripts/lfm2-vl/preflight.ps1 -OutputPath <run>/host.json`, then run
+`python -B -m tools.lfm3.ternary admit --help` for the local input flags.
+The retained [admission command](D:/Compact_Evidence/candle/runs/lfm3-real-admission-20261129/admission-command.json)
+lists the exact input paths. Use a fresh host receipt and a fresh output
+path inside an existing run directory when repeating it.
+
+The command pins the full shard, checks every tensor span against the
+audited header and hashes the original `w3` slice during the same scan.
+It binds the retained PTQ1_0 sidecar and its 512-wide rotation, the tied
+table and the tokenizer assets. Exit 0 confirms model-free verification.
+The receipt shows runtime readiness separately and distinguishes packed
+and dense weight bytes from sampled memory and disk.
+
+## Run the frozen single-w3 CPU parity packet
+
+Verify the packet inputs locally without starting a model.
+
+```powershell
+$run = 'D:/Compact_Evidence/candle/runs/lfm3-real-loader-oracle-20261129'
+pwsh -NoProfile -File "$run/run-cpu-parity.ps1" -PacketSha256 965fefd99bf8b6b78b59ba6c551543063c107d771ad809a4c3d54a84e55ad96c
+```
+
+For the selected Windows CPU run, add `-Execute -OutputDir <fresh-directory>`.
+The packet runs the independent packed teacher and the retained Candle
+executable serially. It performs fresh resource admission before each stage
+and records the Job, output digest, cleanup, cache checks and comparison.
+The candidate loads the original safetensors shard and packed sidecar in
+place. The held-out lock is outside the packet. [Frozen packet](D:/Compact_Evidence/candle/runs/lfm3-real-loader-oracle-20261129/cpu-parity-packet.json).
 
 ## Run the LFM3-1.7B FFN sensitivity pilot
 
@@ -21,8 +155,7 @@ separate Candle run.
 
 Use `python -B -m tools.lfm3.ffn_sensitivity --help` for the inputs.
 Pass a `candle.lfm3.reference-inputs.v1` file manifest covering the exact
-model, normalized config, tokenizer, frozen cases, runtime and probe.
-See the retained driver for the binding schema and checkpoint paths. Run
+model, normalized config, tokenizer, frozen cases, runtime and probe. Run
 CPU first in a bounded Windows Job. The CUDA replay takes `--packed`
 pointing to the completed CPU artifact directory and reads back every file
 digest. The [retained CPU/CUDA driver](D:/Compact_Evidence/candle/runs/lfm3-ffn-sensitivity-20261129/run-reference-v4.ps1)
@@ -54,12 +187,32 @@ layer 0 `w3` with the decoded and inverse-rotated pilot bytes. The Q4
 runner checks that its tokenizer reproduces the chat IDs and verifies
 ordinary generation on loopback. Both use CPU. Run the held-out commands
 twice and use `compare` to verify repeated token and score equality, grade
-both baselines, and calculate the paired regressions. The
+both baselines, and calculate the paired regressions. `compare` takes the
+pinned `--tokenizer` and an explicit `--candidate-manifest`. The
 [retained development driver](D:/Compact_Evidence/candle/runs/lfm3-ffn-quality-20261129/run-chat-quality.ps1)
 and [held-out driver](D:/Compact_Evidence/candle/runs/lfm3-ffn-quality-20261129/run-chat-held-out.ps1)
 record the exact assets and Windows Job limits. The
 [chat quality status](STATUS.md#lfm3-layer-0-w3-chat-quality) records the
 precision decision.
+
+### Bind a new comparison to its launches
+
+Use manifest schema `candle.lfm3.ffn-comparison-inputs.v1`. Record the
+`input_lock`, intended `candidate_payload`, and `q4_server` as SHA-256 and
+byte-count objects. Set `bindings_sha256.reference` and `bindings_sha256.q4`
+to the SHA-256 of each lane's `files` object serialized with
+`tools.lfm3.ternary.contract.canonical`. Include the interpreter, evaluator,
+transform source, model file, tokenizer, lock, and Q4 server where applicable
+in the bound inputs. Use the same frozen bindings for both launches of a lane.
+
+The `launches` object names `reference`, `reference_repeat`, `q4`, and
+`q4_repeat`. Each entry gives `terminal` and `bindings` paths relative to
+the manifest and the `terminal_identity` and `report` SHA-256 and byte-count
+objects. Each terminal must record a separate successful Job, its output path,
+the combined log digest, and the final report digest in that log. The regrader
+decodes the tokens, checks their stopping boundary, applies the frozen answer
+contract, and recomputes choice loss from the retained margin. Keep this loss
+as an auxiliary diagnostic when selecting future compression candidates.
 
 ## Calibrate layer 0 w3 on parsing answers
 
@@ -75,9 +228,11 @@ development split compares the retained and retuned projections.
 Development admission requires strictly lower mean parsing choice loss
 and preservation of every exact structured answer the retained PTQ1
 projection produced. The held-out command checks every development case in
-lock order, the decision and the payload digest before loading the model.
-The repeat comparison checks the model identities, PTQ1 payload and Q4
-server binary before accepting matching outputs.
+lock order, the recalculated decision, the `--development-terminal`, and the
+payload digest and FP16 scales before loading the model. Report, payload, and
+server log destinations must share the same existing run directory and must
+be absent before dispatch. The runner stages outputs there and publishes the
+report only after the other outputs are complete.
 [Retained CPU driver](D:/Compact_Evidence/candle/runs/lfm3-w3-recovery-20261129/run-recovery.ps1).
 
 ## Compare parsing orders on CPU
@@ -110,6 +265,9 @@ Both CPU runners require eight unique, adjacent pairs with matching expected
 objects, identical facts and tasks, and counterbalanced order. They grade
 the entire generated answer and report missing fields, extra fields and extra
 text separately. Unreadable objects have unknown field coverage.
+Provide `--cases`, `--template`, and `--tokenizer-config` alongside the pinned
+tokenizer to both inference commands. They reconstruct both complete prompt
+arms and validate the rendered text and token IDs before dispatch.
 
 The [qualification cases](../../tools/lfm3/ffn_prompt_qualification_cases.json)
 state literal copy rules and the absent-value convention in both arms. The
@@ -125,5 +283,9 @@ manifest and evidence directory. Bind the new lock to both Jobs and verify
 the same digest before comparing their reports.
 
 ---
+AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-packed-fixture | change=document offline conversion and CPU fixture evidence
 AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-ffn-sensitivity | change=record the production-weight pilot and the independent GGUF comparator
 AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-ffn-chat-quality | change=record the frozen chat evaluation and comparison commands
+AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-w3-recovery | change=record parsing-only calibration and the CPU admission gate
+AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-real-admission | change=document how to replay the model-free admission command
+AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-real-loader | change=show how to verify and execute the frozen CPU parity packet

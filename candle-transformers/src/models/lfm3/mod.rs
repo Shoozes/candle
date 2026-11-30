@@ -5,9 +5,13 @@
 
 mod config;
 mod layers;
+mod packed;
+mod real;
 
 pub use config::{Config, LayerType, RopeParameters};
 use layers::Layer;
+pub use packed::{Bundle as PackedBundle, PackedMetadata};
+pub use real::RealW3Checkpoint;
 
 use candle::{DType, Device, Module, Result, Tensor};
 use candle_nn::{Embedding, Linear, RmsNorm, VarBuilder};
@@ -78,12 +82,32 @@ pub struct Backbone {
 
 impl Backbone {
     pub fn new(config: &Config, vb: VarBuilder) -> Result<Self> {
+        Self::new_with_packed(config, vb, None)
+    }
+
+    fn new_with_packed(
+        config: &Config,
+        vb: VarBuilder,
+        packed_ffns: Option<Vec<Option<packed::PackedMlp>>>,
+    ) -> Result<Self> {
         config.validate()?;
         if vb.dtype() != DType::F32 {
             candle::bail!("LFM3 currently requires F32 execution")
         }
+        if packed_ffns
+            .as_ref()
+            .is_some_and(|ffns| ffns.len() != config.num_hidden_layers)
+        {
+            candle::bail!("LFM3 packed FFN count does not match configured layers")
+        }
         let layers = (0..config.num_hidden_layers)
-            .map(|i| Layer::new(config, i, vb.pp("layers").pp(i)))
+            .map(|i| {
+                let layer_vb = vb.pp("layers").pp(i);
+                match packed_ffns.as_ref().and_then(|ffns| ffns[i].as_ref()) {
+                    Some(ffn) => Layer::new_packed(config, i, layer_vb, ffn.clone()),
+                    None => Layer::new(config, i, layer_vb),
+                }
+            })
             .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             config: config.clone(),
@@ -171,7 +195,16 @@ pub struct Model {
 impl Model {
     /// `vb` is the direct Lfm3Model root; an untied head must be supplied separately.
     pub fn new(config: &Config, vb: VarBuilder, head: Option<VarBuilder>) -> Result<Self> {
-        let backbone = Backbone::new(config, vb.clone())?;
+        Self::new_with_packed(config, vb, head, None)
+    }
+
+    fn new_with_packed(
+        config: &Config,
+        vb: VarBuilder,
+        head: Option<VarBuilder>,
+        packed_ffns: Option<Vec<Option<packed::PackedMlp>>>,
+    ) -> Result<Self> {
+        let backbone = Backbone::new_with_packed(config, vb.clone(), packed_ffns)?;
         let embedding =
             candle_nn::embedding(config.vocab_size, config.hidden_size, vb.pp("embed_tokens"))?;
         let lm_head = if config.tie_word_embeddings {

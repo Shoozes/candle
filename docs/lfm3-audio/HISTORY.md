@@ -1,5 +1,61 @@
 # LFM3-Audio completion history
 
+## LFM3 real-checkpoint CPU loader and oracle ready
+
+The direct source-and-sidecar loader passed the native model-free admission
+without allocating model weights. Five altered admissions were refused.
+The locked offline example build, 12 LFM3 Rust tests and 36 Python tests
+passed. Those checks cover the real-width packed arithmetic and preserve
+the synthetic and dense paths. The real-checkpoint CPU packet was frozen
+and reverified offline with zero model executions.
+[Terminal evidence](D:/Compact_Evidence/candle/runs/lfm3-real-loader-oracle-20261129/closeout.json).
+
+## LFM3 real-checkpoint single-w3 admission completed
+
+On base `405076de`, the offline admission tool scanned the whole pinned
+LFM3-1.7B shard and hashed the original `w3` from the same open file. It
+recorded the retained 512-wide rotation, packed artifact and 286 role
+extents. The Windows Python suite passed 31 tests. Model-free regressions
+refused a same-size payload substitution, overlapping extents, an altered
+dense role and a wrong `w3` shape. The model-free record counts the tied
+table once and names the loader and oracle prerequisites for CPU parity.
+The original held-out case lock remains sealed.
+[Admission receipt](D:/Compact_Evidence/candle/runs/lfm3-real-admission-20261129/admission.json).
+
+## LFM3 mixed bundle and source inventory integrity review
+
+The Windows fixture probe demonstrated that the original loader accepted
+two dense roles backed by the same GGUF bytes. The repaired loader rejects
+that file before inference. The source inventory now seals the bytes it
+uses for shard metadata, and planning detects a replaced shard. The two
+synthetic bundles reproduced and retained their native CPU parity.
+[Review receipt](D:/Compact_Evidence/candle/runs/lfm3-mixed-review-20261129/closeout.json).
+
+## LFM3 mixed w3 bundle passed Windows CPU qualification
+
+`fixture-w3-v1` exported and reloaded the three-layer synthetic model with
+only `w3` packed. It matched all 576 scalar-reference logits within `2.81e-6`,
+passed the cache contract, and measured packed and dense weight residency.
+Six malformed bundles were refused. The legacy all-packed bundle reproduced
+byte-for-byte and passed its Windows CPU comparison.
+[Mixed run receipt](D:/Compact_Evidence/candle/runs/lfm3-mixed-bundle-20261129/mixed/summary.json).
+
+## LFM3 raw PTQ1 w3 passed the mixed FFN CPU fixture
+
+The Windows CPU test loaded raw PTQ1 `w3` at 512- and 2,048-wide inputs and
+checked dense `w1` and `w2` around it. The separate all-packed FFN and dense
+oracle passed in the same 10-test run. This covers synthetic packed execution
+and its arithmetic boundary while the mixed bundle remains the next step.
+[Native Job receipt](D:/Compact_Evidence/candle/runs/lfm3-packed-fixture-20261129/offline-evidence-packed-dense-regression-final.job.json).
+
+## LFM3 offline comparison evidence gate completed
+
+The offline regrader reconstructed both paired prompt locks and checked 96
+prompt answers and 32 recovery answers. Both historical recovery development
+Jobs reproduced the refusal. Candidate identity, distinct launcher terminals,
+exact prompt lineage, and output preflight now gate subsequent comparisons.
+[Offline replay receipt](D:/Compact_Evidence/candle/runs/lfm3-offline-evidence-20261129/evidence.json).
+
 ## LFM3 required-key prompt qualified on Windows CPU
 
 The independently authored eight-case qualification passed on the pinned
@@ -493,3 +549,4 @@ publication ran. See STATUS for the exact qualification boundary.
 
 ---
 AI-edited: 2026-10-29 | agent=Codex/root | task=lfm3-catalog-closure-publish | change=bind the scoped closure delivery without extending consumer qualification
+AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-mixed-runtime-publish | change=save the scoped packed CPU, evidence and parity handoff
