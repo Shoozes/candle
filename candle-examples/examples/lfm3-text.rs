@@ -1,6 +1,6 @@
 //! Offline teacher-forced F32 LFM3 text probe.
 use anyhow::{bail, Context, Result};
-use candle::{DType, Device, Tensor, D};
+use candle::{DType, Device, DeviceLocation, Tensor, D};
 use candle_nn::VarBuilder;
 use candle_transformers::models::lfm3::{Cache, Config, Model, PackedBundle, RealW3Checkpoint};
 use clap::Parser;
@@ -18,13 +18,13 @@ struct Args {
     /// Validated CPU-only fixture bundle directory or its manifest.json.
     #[arg(long, conflicts_with_all = ["config", "weights", "cuda"])]
     packed_manifest: Option<PathBuf>,
-    /// Admit the pinned real CPU checkpoint with one PTQ1_0 w3 sidecar.
-    #[arg(long, conflicts_with_all = ["packed_manifest", "cuda"], requires = "packed_w3")]
+    /// Admit the pinned real checkpoint with one PTQ1_0 w3 sidecar.
+    #[arg(long, conflicts_with = "packed_manifest", requires = "packed_w3")]
     real_admission: Option<PathBuf>,
     #[arg(long, requires = "real_admission")]
     packed_w3: Option<PathBuf>,
     /// Verify the real checkpoint and exit before allocating model tensors.
-    #[arg(long, requires = "real_admission", conflicts_with = "check_cache")]
+    #[arg(long, requires = "real_admission", conflicts_with_all = ["check_cache", "cuda"])]
     verify_real_inputs: bool,
     /// Exercise cache-limit rejection, reset, and deterministic replay (packed mode only).
     #[arg(long)]
@@ -60,6 +60,8 @@ struct Report {
     packed_tensor_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     packed_weight_bytes: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    packed_device: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     dense_tensor_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -103,7 +105,14 @@ fn run(args: Args) -> Result<Report> {
     }
     let started = Instant::now();
     let (config, model, packed_metadata) = if args.real_admission.is_some() {
-        let (config, model, metadata) = open_real(&args)?.into_model()?;
+        if args.cuda.is_some() && !cfg!(feature = "cuda") {
+            bail!("real packed LFM3 --cuda requires a build with the cuda feature");
+        }
+        let checkpoint = open_real(&args)?;
+        let (config, model, metadata) = match args.cuda {
+            Some(ordinal) => checkpoint.into_model_on_device(&Device::new_cuda(ordinal)?)?,
+            None => checkpoint.into_model()?,
+        };
         (config, model, Some(metadata))
     } else if let Some(path) = &args.packed_manifest {
         let bundle = PackedBundle::load(path)
@@ -144,9 +153,13 @@ fn run(args: Args) -> Result<Report> {
         (config, model, None)
     };
     let device = model.backbone.device();
-    let device_label = args
-        .cuda
-        .map_or_else(|| "cpu".to_owned(), |ordinal| format!("cuda:{ordinal}"));
+    let device_label = match device.location() {
+        DeviceLocation::Cpu => "cpu".to_owned(),
+        DeviceLocation::Cuda { gpu_id } => format!("cuda:{gpu_id}"),
+        DeviceLocation::Metal { .. } => bail!("LFM3 text probe requires CPU or CUDA"),
+    };
+    let packed_device =
+        (args.real_admission.is_some() && device.is_cuda()).then(|| device_label.clone());
     device.synchronize()?;
     let load_ms = started.elapsed().as_millis();
 
@@ -169,7 +182,7 @@ fn run(args: Args) -> Result<Report> {
         top_ids.extend(logits.argmax(D::Minus1)?.to_vec1::<u32>()?);
     }
     let cache_check_passed = if args.check_cache {
-        check_cache_contract(&model, &config, &args, &columns, &probe_logits)?;
+        check_cache_contract(&model, &config, &args, &columns, &top_ids, &probe_logits)?;
         Some(true)
     } else {
         None
@@ -188,6 +201,7 @@ fn run(args: Args) -> Result<Report> {
         forward_ms: started.elapsed().as_millis(),
         packed_tensor_count: packed_metadata.as_ref().map(|m| m.packed_tensor_count),
         packed_weight_bytes: packed_metadata.as_ref().map(|m| m.packed_weight_bytes),
+        packed_device,
         dense_tensor_count: packed_metadata.as_ref().and_then(|m| m.dense_tensor_count),
         dense_weight_bytes: packed_metadata.as_ref().and_then(|m| m.dense_weight_bytes),
         shared_embedding_head: packed_metadata.as_ref().map(|m| m.shared_embedding_head),
@@ -216,6 +230,7 @@ fn check_cache_contract(
     config: &Config,
     args: &Args,
     probes: &Tensor,
+    expected_top_ids: &[u32],
     expected: &[Vec<f32>],
 ) -> Result<()> {
     let device = model.backbone.device();
@@ -251,17 +266,34 @@ fn check_cache_contract(
                 &Tensor::from_slice(chunk, (1, chunk.len()), device)?,
                 &mut cache,
             )?
-            .squeeze(0)?
-            .index_select(probes, 1)?
-            .to_vec2::<f32>()?;
-        for row in replay {
-            if row != expected[position] {
-                bail!("packed cache reset/replay differs at position {position}");
-            }
-            position += 1;
-        }
+            .squeeze(0)?;
+        position = check_replay_chunk(&replay, probes, expected_top_ids, expected, position)?;
+    }
+    if position != expected_top_ids.len() || position != expected.len() {
+        bail!("packed cache reset/replay row count differs at position {position}");
     }
     Ok(())
+}
+
+fn check_replay_chunk(
+    logits: &Tensor,
+    probes: &Tensor,
+    expected_top_ids: &[u32],
+    expected: &[Vec<f32>],
+    position: usize,
+) -> Result<usize> {
+    let top_ids = logits.argmax(D::Minus1)?.to_vec1::<u32>()?;
+    let end = position
+        .checked_add(top_ids.len())
+        .context("packed cache replay position overflow")?;
+    if expected_top_ids.get(position..end) != Some(top_ids.as_slice()) {
+        bail!("packed cache reset/replay top IDs differ at positions {position}..{end}");
+    }
+    let selected = logits.index_select(probes, 1)?.to_vec2::<f32>()?;
+    if expected.get(position..end) != Some(selected.as_slice()) {
+        bail!("packed cache reset/replay selected logits differ at positions {position}..{end}");
+    }
+    Ok(end)
 }
 
 fn main() -> Result<()> {
@@ -273,4 +305,90 @@ fn main() -> Result<()> {
         println!("{}", serde_json::to_string(&run(args)?)?);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const REAL_CUDA_ARGS: &[&str] = &[
+        "lfm3-text",
+        "--real-admission",
+        "admission.json",
+        "--packed-w3",
+        "w3.ptq1",
+        "--config",
+        "config.json",
+        "--weights",
+        "weights.safetensors",
+        "--tokens",
+        "1",
+        "--probes",
+        "1",
+        "--context",
+        "5",
+        "--chunk",
+        "4",
+        "--cuda",
+        "0",
+    ];
+
+    #[test]
+    fn only_real_packed_execution_accepts_cuda() -> Result<()> {
+        let real = Args::try_parse_from(REAL_CUDA_ARGS.iter().copied())?;
+        assert_eq!(real.cuda, Some(0));
+        assert!(real.real_admission.is_some());
+        let verify = REAL_CUDA_ARGS
+            .iter()
+            .copied()
+            .chain(["--verify-real-inputs"]);
+        assert!(Args::try_parse_from(verify).is_err());
+        let fixture = [
+            "lfm3-text",
+            "--packed-manifest",
+            "fixture.json",
+            "--tokens",
+            "1",
+            "--probes",
+            "1",
+            "--context",
+            "5",
+            "--chunk",
+            "4",
+            "--cuda",
+            "0",
+        ];
+        assert!(Args::try_parse_from(fixture).is_err());
+        Ok(())
+    }
+
+    #[cfg(not(feature = "cuda"))]
+    #[test]
+    fn real_packed_cuda_in_cpu_build_fails_before_admission() -> Result<()> {
+        let args = Args::try_parse_from(REAL_CUDA_ARGS.iter().copied())?;
+        let error = run(args).err().expect("CPU-only build must reject CUDA");
+        assert!(error.to_string().contains("build with the cuda feature"));
+        Ok(())
+    }
+
+    #[test]
+    fn replay_refuses_a_changed_unselected_winner() -> Result<()> {
+        let device = &Device::Cpu;
+        let probes = Tensor::new(&[0u32, 1], device)?;
+        let original = Tensor::new(&[[1f32, 2., 9., 8.]], device)?;
+        let changed = Tensor::new(&[[1f32, 2., 9., 10.]], device)?;
+        let ids = original.argmax(D::Minus1)?.to_vec1::<u32>()?;
+        let selected = original.index_select(&probes, 1)?.to_vec2::<f32>()?;
+        assert_eq!(
+            check_replay_chunk(&original, &probes, &ids, &selected, 0)?,
+            1
+        );
+        assert_eq!(
+            changed.index_select(&probes, 1)?.to_vec2::<f32>()?,
+            selected
+        );
+        let error = check_replay_chunk(&changed, &probes, &ids, &selected, 0).unwrap_err();
+        assert!(error.to_string().contains("top IDs differ"));
+        Ok(())
+    }
 }

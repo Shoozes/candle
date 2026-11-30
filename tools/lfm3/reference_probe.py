@@ -159,7 +159,8 @@ def main():
     parser.add_argument("--packed-w3", type=Path)
     parser.add_argument("--check-cache", action="store_true")
     args = parser.parse_args()
-    required = [args.case, args.config, args.weights, Path(sys.executable),
+    entry_point = Path(__file__).resolve()
+    required = [entry_point, args.case, args.config, args.weights, Path(sys.executable),
                 args.transformers_src / "transformers/__init__.py"]
     required.extend(args.model_code / name for name in (
         "modeling_lfm3.py", "configuration_lfm3.py", "lfm3_conv.py",
@@ -167,7 +168,7 @@ def main():
     if args.real_admission is not None:
         if args.packed_w3 is None or not args.check_cache:
             parser.error("--real-admission requires --packed-w3 and --check-cache")
-        required.extend((args.real_admission, args.packed_w3))
+        required.extend((args.real_admission, args.packed_w3, entry_point.parent / "ternary/real_oracle.py"))
     elif args.packed_w3 is not None or args.check_cache:
         parser.error("--packed-w3 and --check-cache require --real-admission")
     try:

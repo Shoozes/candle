@@ -1,4 +1,4 @@
-//! CPU loader for the admitted standalone LFM3 checkpoint with one retained packed projection.
+//! Loader for the admitted standalone LFM3 checkpoint with one retained packed projection.
 
 use super::packed::{open_verified, read_bounded, read_bounded_file, FileDigest, PackedMlp};
 use super::{Config, Model, PackedMetadata};
@@ -117,7 +117,12 @@ fn verify_header(source: &mut File, candidate: &Candidate) -> Result<usize> {
     Ok(header_bytes)
 }
 
-fn read_dense(source: &mut File, buffer: &mut [u8], extent: &Extent) -> Result<Tensor> {
+fn read_dense(
+    source: &mut impl Read,
+    buffer: &mut [u8],
+    extent: &Extent,
+    device: &Device,
+) -> Result<Tensor> {
     let [start, end] = extent.data_offsets;
     let mut values = Vec::with_capacity((end - start) / 2);
     let mut remaining = end - start;
@@ -131,7 +136,7 @@ fn read_dense(source: &mut File, buffer: &mut [u8], extent: &Extent) -> Result<T
         );
         remaining -= len;
     }
-    Tensor::from_vec(values, extent.shape.as_slice(), &Device::Cpu)
+    Tensor::from_vec(values, extent.shape.as_slice(), device)
 }
 
 /// Retains a verified read handle and weight extents. `open` does not allocate model tensors.
@@ -196,8 +201,17 @@ impl RealW3Checkpoint {
         &self.config
     }
 
-    /// Load F32 tensors directly from BF16 extents and leave the replaced dense tensor unread.
+    /// Load the admitted model on CPU.
     pub fn into_model(self) -> Result<(Config, Model, PackedMetadata)> {
+        self.into_model_on_device(&Device::Cpu)
+    }
+
+    /// Load the dense F32 extents and retained PTQ1_0 projection on one device.
+    /// The replaced dense projection is never read into model storage.
+    pub fn into_model_on_device(self, device: &Device) -> Result<(Config, Model, PackedMetadata)> {
+        if !device.is_cpu() && !device.is_cuda() {
+            bail!("the retained LFM3 checkpoint supports CPU and CUDA devices")
+        }
         let Self {
             config,
             candidate,
@@ -217,7 +231,7 @@ impl RealW3Checkpoint {
             source.seek(SeekFrom::Start(
                 (header_bytes + extent.data_offsets[0]) as u64,
             ))?;
-            let tensor = read_dense(&mut source, &mut buffer, extent)?;
+            let tensor = read_dense(&mut source, &mut buffer, extent, device)?;
             dense_weight_bytes += tensor.elem_count() * DType::F32.size_in_bytes();
             let variable = name
                 .strip_prefix("model.")
@@ -231,16 +245,19 @@ impl RealW3Checkpoint {
                 .remove(&name)
                 .ok_or_else(|| Error::Msg(format!("missing real LFM3 weight {name}")))
         };
-        let storage = QStorage::from_data(Cow::Owned(raw_w3), &Device::Cpu, GgmlDType::PTQ1_0)?;
+        let storage = QStorage::from_data(Cow::Owned(raw_w3), device, GgmlDType::PTQ1_0)?;
         let up = Arc::new(QTensor::new(
             storage,
             (config.intermediate_size, config.hidden_size),
         )?);
+        if !up.device().same_device(device) {
+            bail!("retained LFM3 w3 storage differs from the selected device")
+        }
         let packed_weight_bytes = up.storage_size_in_bytes();
         let first = PackedMlp::retained_w3(take("w1")?, up, take("w2")?, config.hidden_size);
         let mut ffns = vec![None; config.num_hidden_layers];
         ffns[0] = Some(first);
-        let builder = VarBuilder::from_tensors(tensors, DType::F32, &Device::Cpu);
+        let builder = VarBuilder::from_tensors(tensors, DType::F32, device);
         let model = Model::new_with_packed(&config, builder, None, Some(ffns))?;
         if model.embedding.embeddings().id() != model.lm_head.weight().id() {
             bail!("retained LFM3 embedding and output table are not shared")
@@ -253,5 +270,34 @@ impl RealW3Checkpoint {
             dense_weight_bytes: Some(dense_weight_bytes),
         };
         Ok((config, model, metadata))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn streams_bf16_extents_to_f32_on_the_selected_cpu() -> Result<()> {
+        let bytes = [0x3f80u16, 0xc000, 0x0001, 0x8000].map(u16::to_le_bytes);
+        let mut bytes = bytes.as_flattened();
+        let extent = Extent {
+            dtype: "BF16".into(),
+            shape: vec![2, 2],
+            data_offsets: [0, bytes.len()],
+        };
+        let tensor = read_dense(&mut bytes, &mut [0; 4], &extent, &Device::Cpu)?;
+        assert!(tensor.device().is_cpu());
+        assert_eq!(tensor.dims(), &[2, 2]);
+        assert_eq!(
+            tensor
+                .flatten_all()?
+                .to_vec1::<f32>()?
+                .into_iter()
+                .map(f32::to_bits)
+                .collect::<Vec<_>>(),
+            [0x3f80_0000, 0xc000_0000, 0x0001_0000, 0x8000_0000]
+        );
+        Ok(())
     }
 }

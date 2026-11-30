@@ -269,12 +269,16 @@ def verify_reference_inputs(args, interpreter):
         raise ValueError("the selected LFM3 config or tokenizer differs")
     binding, _ = read_object(args.bindings)
     root = args.bindings.resolve().parent
-    if not any((root / name).resolve() == args.weights.resolve() and entry == WEIGHTS
-               for name, entry in binding["files"].items()):
+    files = {(root / name).resolve(): entry for name, entry in binding["files"].items()}
+    if files.get(args.weights.resolve()) != WEIGHTS:
         raise ValueError("the selected LFM3 weights are absent from the pinned binding")
+    return {
+        name: {path.relative_to(source).as_posix(): entry for path, entry in files.items() if path.is_relative_to(source)}
+        for name, source in (("model-code", args.model_code.resolve()), ("transformers-src", args.transformers_src.resolve()))
+    }
 
 
-def cpu_completion(packed, job_path):
+def cpu_completion(packed, job_path, *, replay=None):
     """Verify the producing Job and its finished CPU output without loading the teacher."""
     job, _ = read_object(job_path)
     if (job.get("contract") != "candle-lfm2-vl-bounded-oracle-v1"
@@ -343,7 +347,9 @@ def cpu_completion(packed, job_path):
     interpreter = Path(job["executable_path"])
     if identity(interpreter) != {"sha256": job["executable_sha256"], "bytes": job["executable_bytes"]}:
         raise ValueError("CPU sensitivity interpreter differs from the Job receipt")
-    verify_reference_inputs(inputs, interpreter)
+    source_bindings = verify_reference_inputs(inputs, interpreter)
+    if replay is not None and verify_reference_inputs(replay, Path(sys.executable)) != source_bindings:
+        raise ValueError("replay reference source differs from the CPU sensitivity fit")
     return {"schema": COMPLETION_SCHEMA, "terminal_path": str(job_path.resolve()), "terminal": identity(job_path),
             "report": identity(report_path), "bindings": identity(inputs.bindings), "cases": cases,
             "packed_manifest": packed_identity}
@@ -360,7 +366,7 @@ def verify_replay(args):
         raise ValueError("CPU sensitivity Job terminal is missing from its recorded path")
     if saved.get("terminal") != identity(terminal):
         raise ValueError("CPU sensitivity terminal differs from the completion record")
-    if saved != cpu_completion(args.packed, terminal):
+    if saved != cpu_completion(args.packed, terminal, replay=args):
         raise ValueError("CPU sensitivity completion differs from the verified run")
 
 
@@ -369,6 +375,7 @@ def run(args, raw):
     if compress:
         if args.device != "cpu" or args.cpu_completion is not None:
             raise ValueError("a fresh sensitivity fit requires CPU; --cpu-completion is for --packed replay")
+        verify_reference_inputs(args, Path(sys.executable))
     else:
         verify_replay(args)
 
@@ -463,7 +470,6 @@ def main():
     parser.add_argument("--cpu-completion", type=Path)
     args = parser.parse_args()
     try:
-        verify_reference_inputs(args, Path(sys.executable))
         raw, _ = read_object(args.cases)
         os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
         with redirect_stdout(sys.stderr):

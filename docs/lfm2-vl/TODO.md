@@ -14,12 +14,13 @@ were verified. Completed release proof is in
 
 ## Current maintenance
 
-### Next bounded batch — LFM3 real-checkpoint CPU parity
+### LFM3 single-w3 follow-ups
 
-The pinned 1.7B single-w3 CPU loader and independent packed oracle passed
-their model-free gates. The LFM3 owner queue holds the frozen packet for
-four prefill rows, one cached decode row and reset/replay.
-[LFM3 CPU parity batch](../lfm3-audio/TODO.md#next-bounded-candle-batch--lfm3-real-checkpoint-cpu-parity).
+The resealed LFM3-1.7B single-w3 checkpoint passed Windows CPU prefill,
+cached decode and reset under 20 GiB teacher and 8 GiB Candle Job caps.
+CUDA remains held. The LFM3 owner queue tracks the separately selected
+device comparison, export, and capability proof.
+[LFM3 follow-ups](../lfm3-audio/TODO.md#lfm3-single-w3-follow-ups).
 
 ### Bonsai packed text follow-ups
 
@@ -551,3 +552,5 @@ AI-edited: 2026-11-15 | agent=Codex/root | task=moe-down-seal-review | change=ro
 AI-edited: 2026-11-29 | agent=Codex/root | task=bonsai2-review-cleanup | change=retire completed Bonsai gates and select the scoped delivery review
 AI-edited: 2026-11-29 | agent=Codex/root | task=bonsai2-supplier-candidate | change=record the exact clean-source proof and route guarded delivery
 AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-mixed-runtime-publish | change=save the scoped packed CPU, evidence and parity handoff
+AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-real-w3-cpu-parity | change=point to the remaining single-w3 follow-ups
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-cap-admission | change=link the resealed CPU closeout to the remaining LFM3 queue

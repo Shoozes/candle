@@ -137,10 +137,10 @@ def admission(args):
             "input_paths": {"weights": str(args.weights.resolve()),
                             **{name: str(path.resolve()) for name, (path, _) in paths.items()}},
             "storage_bytes": storage, "host": host_headroom(args.host_report, args.output, storage),
-            "model_runs": 0,
+            "model_runs": 0, "parity_status": "unmeasured",
             "missing_prerequisites": [
-                "Windows CPU loader for just layer-0 w3 PTQ1_0 with the 512-wide transform, remaining F32 tensors and one shared table",
-                "Independent real-checkpoint packed oracle for signed-Hadamard input rotation and PTQ1_0 x Q8_0 activation arithmetic across prefill, cached decode and reset",
+                "Verify the source-bound Windows CPU executable and reference manifest for the selected parity packet",
+                "Obtain fresh host admission for the selected packet's bounded Windows CPU Jobs",
             ],
         }
         write_json(temporary[args.output], report)

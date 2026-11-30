@@ -24,26 +24,22 @@ implementation, catalog repair or qualification packet remains in this slice.
   logits stayed within 0.001. Every Job released its process.
   [Terminal audit](D:/Compact_Evidence/candle/runs/lfm3-standalone-resource-gated-20261117/terminal-audit.json).
 
-## Next bounded Candle batch — LFM3 real-checkpoint CPU parity
+## LFM3 single-w3 follow-ups
 
-1. Run the [frozen parity packet](TERNARY.md#run-the-frozen-single-w3-cpu-parity-packet)
-   on Windows CPU when selected and a fresh quiet-host check passes. Use its
-   exact native executable, packed teacher and development case. Run the
-   24 GiB teacher and 16 GiB Candle Jobs serially with two threads and a
-   900-second cap each. Require each Job cap plus 2 GiB of RAM and commit
-   headroom. Keep the 24 held-out cases sealed.
-2. Done when four prefill rows and one cached decode row match all five top IDs
-   and all 40 selected logits within `0.001`. Require exact reset replay in
-   each runtime, one packed projection at 3,440,640 bytes, 285 F32 tensors
-   at 6,852,291,584 bytes, one shared table and both Jobs cleaned up. Record
-   the first terminal failure if any condition fails.
-3. CUDA follows real CPU parity. A complete compact mixed export and any
-   precision adoption still require their own verification and
-   [capability comparison](TERNARY.md#bind-a-new-comparison-to-its-launches).
-
+- Next device gate, held until separately selected. The [CPU evidence handoff](TERNARY.md#verify-the-cpu-baseline-for-the-next-device-comparison)
+  binds the checkpoint, sidecar, tied table, and five-position trace. Use
+  the device-aware real packed loader and bind the exact CUDA executable,
+  selected GPU, and unchanged CPU inputs before launch.
+  Done when CUDA prefill and cached decode agree with the measured CPU
+  trace, reset replay and packed device residency verify, and the bounded
+  Job releases its processes. Admit GPU and host limits for that run.
+- A complete compact mixed export and any precision adoption require their
+  own verification and [capability comparison](TERNARY.md#bind-a-new-comparison-to-its-launches).
+  Keep the 24 held-out cases sealed pending separate selection.
 - A future [generic sensitivity replay](TERNARY.md#run-the-lfm3-17b-ffn-sensitivity-pilot)
   needs its own selection and a CPU completion record bound to the current
-  producer. The existing single-w3 packet keeps its own admission.
+  producer and the same reference source bytes. The existing single-w3
+  packet keeps its own admission.
 
 ## Next bounded consumer step: voice gap/source-matrix review; not dispatched
 
@@ -78,3 +74,8 @@ AI-edited: 2026-10-29 | agent=Codex/root | task=lfm3-catalog-closure-publish | c
 AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-mixed-runtime-publish | change=save the scoped packed CPU, evidence and parity handoff
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-evaluator-launch-bindings | change=close the evaluator binding prerequisite and retain the CPU run and sensitivity gates
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-sensitivity-replay-admission | change=close the model-free replay repair and retain the next CPU parity gate
+AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-real-w3-cpu-parity | change=close the CPU gate and retain the CUDA hold
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-proof-reseal | change=queue the resealed CPU proof and later evaluator prerequisites
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-cap-admission | change=close resealed CPU parity and route the next separately selected device gate
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-handoff | change=close the model-free source and receipt binding before the held CUDA gate
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-device-loader | change=focus remaining work on the CUDA executable and device qualification

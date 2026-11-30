@@ -121,24 +121,60 @@ The command pins the full shard, checks every tensor span against the
 audited header and hashes the original `w3` slice during the same scan.
 It binds the retained PTQ1_0 sidecar and its 512-wide rotation, the tied
 table and the tokenizer assets. Exit 0 confirms model-free verification.
-The receipt shows runtime readiness separately and distinguishes packed
-and dense weight bytes from sampled memory and disk.
+The receipt reports parity as unmeasured by the admission command and
+distinguishes packed and dense weight bytes from sampled memory and disk.
 
 ## Run the frozen single-w3 CPU parity packet
 
-Verify the packet inputs locally without starting a model.
+The original verify-only command expects the source hashes in the frozen
+packet. Its retained `source` directory preserves those bytes. On a newer
+checkout, use the offline CPU evidence handoff below to verify the accepted
+trace, or reseal the exact source for a new CPU run.
 
 ```powershell
-$run = 'D:/Compact_Evidence/candle/runs/lfm3-real-loader-oracle-20261129'
-pwsh -NoProfile -File "$run/run-cpu-parity.ps1" -PacketSha256 965fefd99bf8b6b78b59ba6c551543063c107d771ad809a4c3d54a84e55ad96c
+$run = 'D:/Compact_Evidence/candle/runs/lfm3-cpu-proof-reseal-20261129'
+pwsh -NoProfile -File "$run/run-cpu-parity.ps1" -PacketSha256 cb5fe2ae9cbfb626aac696f70e667c1049fccb7756a2805c6903a756e505380d
 ```
 
 For the selected Windows CPU run, add `-Execute -OutputDir <fresh-directory>`.
 The packet runs the independent packed teacher and the retained Candle
 executable serially. It performs fresh resource admission before each stage
 and records the Job, output digest, cleanup, cache checks and comparison.
+When an operator requests lower caps, bind them to a separate run record and
+size them from the prior same-workload Job commit peaks. The active cap still
+needs 2 GiB of physical and commit headroom. See [F-0050](../lfm2-vl/FAILURE_LOG.md#f-0050-python-work-must-participate-in-quiet-host-admission)
+for the worker admission check and the transient refusal.
 The candidate loads the original safetensors shard and packed sidecar in
-place. The held-out lock is outside the packet. [Frozen packet](D:/Compact_Evidence/candle/runs/lfm3-real-loader-oracle-20261129/cpu-parity-packet.json).
+place. The held-out lock is outside the packet. The previous CPU result
+remains bound to the original executable and oracle.
+[Successor packet](D:/Compact_Evidence/candle/runs/lfm3-cpu-proof-reseal-20261129/cpu-parity-packet.json),
+[original packet](D:/Compact_Evidence/candle/runs/lfm3-real-loader-oracle-20261129/cpu-parity-packet.json).
+
+### Verify the CPU baseline for the next device comparison
+
+The offline handoff rechecks the CPU Jobs and logs, reset and packed
+residency, the five-position comparison, and the local checkpoint, config,
+and sidecar hashes. Use the verified Candle CPU report as the baseline for a
+future device comparison.
+
+```powershell
+$packet = 'D:/Compact_Evidence/candle/runs/lfm3-cpu-proof-reseal-20261129/cpu-parity-packet.json'
+$cpu = 'D:/Compact_Evidence/candle/runs/lfm3-cb5fe2ae-cpu-20g8g-20261130'
+python -B -m tools.lfm3.verify_cpu_handoff --packet $packet `
+  --packet-sha256 cb5fe2ae9cbfb626aac696f70e667c1049fccb7756a2805c6903a756e505380d `
+  --cpu-closeout "$cpu/closeout.json" --cpu-closeout-sha256 fb0ed89f183c653ee5e6092fd20ad57413fe14540feffe022cf4cabcde3bffff `
+  --cpu-result-dir "$cpu/result-02" --output .\cpu-handoff.json
+```
+
+[Verified CPU handoff](D:/Compact_Evidence/candle/runs/lfm3-single-w3-cuda-handoff-20261130/cpu-handoff.json).
+
+The real loader defaults to CPU. A build with the `cuda` feature accepts
+an explicit CUDA ordinal in real packed mode and loads the dense F32
+tensors and the retained PTQ1_0 sidecar on that device. The report's
+`packed_device` identifies the checked packed placement. Packed weight
+bytes describe storage, while peak VRAM needs a separate device sample.
+The retained Hadamard rotation still stages activations through the host.
+Packed CUDA execution and parity require a separately selected run.
 
 ## Run the LFM3-1.7B FFN sensitivity pilot
 
@@ -167,6 +203,9 @@ python -B -m tools.lfm3.ffn_sensitivity seal-cpu-run --packed .\cpu-run\out\pack
 Supply both that `--packed` directory and `--cpu-completion` file to a
 replay. Before loading the teacher, replay checks the CPU terminal, the
 report in its log, the bound producer and inputs, and all nine packed files.
+It also checks that both runs bind the same model-code and Transformers
+files by relative path and digest. Byte-identical copies can live at different
+absolute paths.
 The [retained CPU/CUDA driver](D:/Compact_Evidence/candle/runs/lfm3-ffn-sensitivity-20261129/run-reference-v4.ps1)
 records the historical commands and limits. Its evidence remains tied to
 the original source. A new generic replay needs a CPU fit and completion
@@ -221,7 +260,8 @@ Before launching, record the approved `launch_limits.reference` and
 `launch_limits.q4` profiles with positive integer `timeout_seconds` and
 `max_job_memory_bytes`. Record the full Python `arguments` array and absolute
 `working_directory` for each of `launches.reference`, `launches.reference_repeat`,
-`launches.q4`, and `launches.q4_repeat`. Use `-B -X faulthandler -m
+`launches.q4`, and `launches.q4_repeat`. Run and verify from the same Candle
+checkout. Use `-B -X faulthandler -m
 tools.lfm3.ffn_chat_quality reference` or `q4`, with `--split held_out` and
 separate option and value arguments. For a retuned reference use
 `-B -X faulthandler -m tools.lfm3.ffn_w3_recovery` with the held-out options
@@ -230,7 +270,8 @@ and the bound development report and Job terminal.
 After the runs, add `terminal` and `bindings` paths relative to the manifest
 and the `terminal_identity` and `report` SHA-256 and byte-count objects. The
 verifier checks each receipt against the preapproved limits, argument array,
-and working directory. Each receipt must record a separate successful Job,
+and working directory. It also checks the bound evaluator source digests
+against that checkout. Each receipt must record a separate successful Job,
 its output path, the combined log digest, and the report digest in that log.
 The regrader decodes the tokens, checks their stopping boundary, applies the
 frozen answer contract, and recomputes choice loss from the retained margin.
@@ -312,5 +353,10 @@ AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-ffn-chat-quality | change=r
 AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-w3-recovery | change=record parsing-only calibration and the CPU admission gate
 AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-real-admission | change=document how to replay the model-free admission command
 AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-real-loader | change=show how to verify and execute the frozen CPU parity packet
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-proof-reseal | change=point verify-only to the corrected frozen CPU packet
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-evaluator-launch-bindings | change=document the approved v2 comparison manifest and runnable evaluator commands
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-sensitivity-replay-admission | change=document sealing and checking the completed CPU sensitivity fit
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-review-source-bindings | change=document exact evaluator and reference-tree bindings
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-cap-admission | change=link the verified process and memory cap pitfall
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-handoff | change=document the offline handoff verifier and exact CPU source
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-device-loader | change=document selected device placement and the frozen CPU source boundary

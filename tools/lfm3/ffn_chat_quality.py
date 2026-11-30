@@ -20,7 +20,7 @@ from .compare_probes import read_object
 from .ffn_q4_compare import CHECKPOINT, NoRedirect
 from .ffn_sensitivity import CONFIG_SHA, TOKENIZER_SHA, WEIGHTS, load_model, projection_artifact
 from .reference_probe import verify_inputs
-from .ternary.contract import canonical, identity, output_run, write_json
+from .ternary.contract import ROOT, canonical, identity, output_run, write_json
 
 LAYER = "model.layers.0.feed_forward.w3"
 PACKED = {"bytes": 3440640, "sha256": "fcd3bcc537afc496a5eb053c600caa6f28a407834fca1d2ab5058411f8e726f3"}
@@ -478,6 +478,8 @@ def check_launches(args, lock_identity, reference, q4_report):
                 or not isinstance(approved_dir, str) or not Path(approved_dir).is_absolute()
                 or not actual_dir.is_absolute() or Path(approved_dir).resolve() != actual_dir.resolve()):
             raise ValueError(f"launch did not match the approved evaluator command and directory: {name}")
+        if actual_dir.resolve() != ROOT:
+            raise ValueError(f"evaluator module must run from the verifying Candle checkout: {name}")
         source, payload_flag = evaluation_entry_point(job["arguments"], lane)
         launch = (job["pid"], datetime.fromisoformat(job["started_at_utc"]))
         if launch in seen:
@@ -497,8 +499,8 @@ def check_launches(args, lock_identity, reference, q4_report):
         if source == "ffn_w3_recovery.py":
             source_files += (Path(__file__).with_name(source),)
         if (len(files) != len(bindings["files"]) or files.get(runtime) != executable
-                or any(source.resolve() not in files for source in source_files)):
-            raise ValueError(f"launch is missing bound evaluator or interpreter bytes: {name}")
+                or any(files.get(source.resolve()) != identity(source) for source in source_files)):
+            raise ValueError(f"bound evaluator or interpreter bytes differ: {name}")
         expected = {"--lock": lock_identity, "--tokenizer": identity(args.tokenizer)}
         if lane == "reference":
             expected.update({payload_flag: manifest["candidate_payload"], "--weights": WEIGHTS})

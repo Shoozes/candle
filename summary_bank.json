@@ -19,13 +19,12 @@
   },
   "groups": {
     "feature__lfm3_audio": {
-      "description": "Native LFM3 backbone, bounded cache, speech depth/MaskGIT and LiquidCodec operations with finite CPU TTS/ASR acceptance. This is independent from completed D1 and consumer defaults.",
+      "description": "Native LFM3 backbone, bounded cache, speech depth/MaskGIT and LiquidCodec with finite CPU TTS/ASR acceptance. Open history__lfm3_prompt_diagnostics for completed evidence.",
       "status": "active",
       "paths": [
         "docs/lfm3-audio/STATUS.md",
         "docs/lfm3-audio/TODO.md",
         "docs/lfm3-audio/SOURCES.md",
-        "docs/lfm3-audio/HISTORY.md",
         "docs/lfm3-audio/MOD_MANIFEST.md",
         "candle-transformers/src/models/lfm3/mod.rs",
         "candle-transformers/src/models/lfm3/config.rs",
@@ -47,7 +46,7 @@
       ]
     },
     "feature__lfm3_packed_text": {
-      "description": "Standalone LFM3 single-w3 checkpoint admission, direct Windows CPU loading and packed teacher, synthetic PTQ1 fixtures, and bounded parity commands. Expand to feature__lfm3_audio for the dense model or workflow__lfm3_offline_evidence for evaluation admission.",
+      "description": "Standalone LFM3 single-w3 checkpoint admission, direct Windows CPU loading and packed teacher, synthetic PTQ1 fixtures, bounded parity and its offline CPU evidence handoff. Expand to feature__lfm3_audio for the dense model or workflow__lfm3_offline_evidence for evaluation admission.",
       "status": "active",
       "paths": [
         "docs/lfm3-audio/TERNARY.md",
@@ -57,6 +56,8 @@
         "scripts/lfm3/run-owned-probe.ps1",
         "tools/lfm3/reference_probe.py",
         "tools/lfm3/extract_bounded_report.py",
+        "tools/lfm3/verify_cpu_handoff.py",
+        "tools/lfm3/test_cpu_handoff.py",
         "tools/lfm3/ffn_pilot_cases.json",
         "tools/lfm3/ffn_sensitivity.py",
         "tools/lfm3/ffn_q4_compare.py",
@@ -86,10 +87,11 @@
       ]
     },
     "history__lfm3_prompt_diagnostics": {
-      "description": "Earlier LFM3 parsing diagnostics, prompt-control inputs, and frozen evaluation sets.",
+      "description": "LFM3 completion history, earlier parsing diagnostics, prompt-control inputs, and frozen evaluation sets.",
       "status": "archived",
       "_archive_note": "Load only for an explicitly selected historical replay and preserve held-out admission.",
       "paths": [
+        "docs/lfm3-audio/HISTORY.md",
         "tools/lfm3/ffn_parsing_diagnostic.py",
         "tools/lfm3/ffn_prompt_control.py",
         "tools/lfm3/ffn_prompt_control_cases.json",
@@ -670,7 +672,7 @@
       ]
     },
     "issue__oracle_memory_containment": {
-      "description": "The Windows llama.cpp residency incident, mandatory Job Object owner, post-assignment owner-exit handshake, exact failure cleanup, and smoke proof. Read FAILURE_LOG.md F-0008 and F-0037 for incident and owner-exit details.",
+      "description": "Windows model residency, Job Object ownership, exact failure cleanup, and launch admission. Read docs/lfm2-vl/FAILURE_LOG.md F-0008 and F-0037 for the incident and owner-exit proof, and F-0050 for Python census and LFM3 lower-cap runs.",
       "status": "active",
       "paths": [
         "scripts/lfm2-vl/preflight.ps1",

@@ -29,6 +29,8 @@ MVP inventories or consumer pins.
 - `candle-examples/examples/lfm3-text.rs`
 - `tools/lfm3/compare_probes.py`
 - `tools/lfm3/extract_bounded_report.py`
+- `tools/lfm3/verify_cpu_handoff.py`
+- `tools/lfm3/test_cpu_handoff.py`
 - `tools/lfm3/reference_probe.py`
 - `tools/lfm3/ffn_pilot_cases.json`
 - `tools/lfm3/ffn_sensitivity.py`

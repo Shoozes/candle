@@ -1829,6 +1829,43 @@ pass after adding Python to admission.
 inference, and performance benchmark; do not terminate an unidentified Python
 process to obtain admission.
 
+### Q: Why can a smaller LFM3 Job cap still fail admission?
+
+**Story ID / status / search synopsis:** F-0050, LFM3 follow-up. Resolved for
+the selected Windows CPU packet. Search `plenty of mem`, `Job commit peak`,
+or `refused the packet-specific
+verified-worker admission`.
+
+**Sources and context:** Candle's LFM3-1.7B single-w3 Windows CPU packet
+`cb5fe2ae`, the earlier [CPU Job receipts](D:/Compact_Evidence/candle/runs/lfm3-real-w3-cpu-parity-20261129-genace/closeout.json),
+and the [lower-cap run envelope](D:/Compact_Evidence/candle/runs/lfm3-cb5fe2ae-cpu-20g8g-20261130/limits.json).
+
+**What and why:** The stock preflight refused a busy Python census while
+physical RAM, commit headroom, and disk passed. The lower-cap profile
+initially admitted nine verified GenAce workers. Its launch-time check then
+refused a newly arrived Python process before either model Job started.
+A memory cap bounds the Job's committed memory. The process census governs
+whether Candle can start, and an earlier pass can become stale.
+
+**Evidence and decision:** The prior run peaked at 18.094 GiB of Job commit
+for the teacher and 6.409 GiB for Candle. Reuse the selected source and inputs
+under separately recorded caps of 20 GiB and 8 GiB. The fit retains two
+threads, a 900-second timeout for each serial stage, and 2 GiB of physical
+and commit headroom beyond the active cap. Keep the first [refusal receipt](D:/Compact_Evidence/candle/runs/lfm3-cb5fe2ae-cpu-20g8g-20261130/result/reference.admission.json).
+
+**Current solution and prevention:** Derive caps from measured Job peaks for
+the same workload. Recheck the live census before each Job, and allow GenAce
+workers only with packet-specific approval and matching identity. Let an
+unrelated process exit under its owner. Verify both Job terminals and the
+parity report before qualifying the lower caps. [LFM3 runbook](../lfm3-audio/TERNARY.md#run-the-frozen-single-w3-cpu-parity-packet).
+
+**Effectiveness and relevance:** Current. The guards refused an unverified
+worker despite passing memory floors. One retry after that process exited
+passed. The teacher peaked at 18.095 GiB and Candle at 6.408 GiB. All five
+top IDs matched, maximum error across 40 logits was `1.434e-5`, and both Jobs
+released their processes. The caps are qualified for this trace.
+[Closeout](D:/Compact_Evidence/candle/runs/lfm3-cb5fe2ae-cpu-20g8g-20261130/closeout.json).
+
 ## F-0051: Managed Sandbox Denial Can Mimic a Broken Python Venv
 
 Status: Diagnosed and resolved as an execution-boundary false positive.
@@ -2297,3 +2334,4 @@ when changing an ordered fold.
 AI-edited: 2026-10-10 | agent=Codex/root | model=unknown | effort=unknown | task=d1-output-integrity | change=extended exclusive-publication prevention to d1 outputs
 AI-edited: 2026-11-18 | agent=Codex/root | task=moe-ordered-attention | change=record crossed attention and expert fold pitfalls
 AI-edited: 2026-11-18 | agent=Codex/root | task=moe-arithmetic-mixture | change=record the two-factor replay and the copied probe-count pitfall
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-cap-admission | change=record measured Job peaks and fresh verified-worker admission

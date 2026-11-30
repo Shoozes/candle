@@ -52,8 +52,8 @@ def _q8_0(values):
     scales = _f32(maxima / np.float32(127.0))
     inverse = np.divide(np.float32(1.0), scales, out=np.zeros_like(scales), where=scales != 0)
     unrounded = _f32(blocks * inverse[..., None])
-    # Candle's ordinary Q8_0 conversion uses f32::round, whose ties go away from zero.
-    rounded = np.copysign(np.floor(np.abs(unrounded) + np.float32(0.5)), unrounded)
+    # Widen the addition so a float32 neighbor below a tie cannot round up to it.
+    rounded = np.copysign(np.floor(np.abs(unrounded).astype(np.float64) + 0.5), unrounded)
     codes = np.clip(rounded, -127, 127).astype(np.int8)
     stored_scales = scales.astype(np.float16).astype(np.float32)
     return codes, stored_scales

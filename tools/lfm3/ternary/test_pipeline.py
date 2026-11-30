@@ -334,6 +334,10 @@ class PipelineTest(unittest.TestCase):
         with patch.multiple(admit, **pins, WEIGHTS=weights):
             self.assertFalse(admit.admission(args)["parity_runnable"])
             report = json.loads(args.output.read_bytes())
+            self.assertTrue(report["inputs_verified"])
+            self.assertEqual(report["model_runs"], 0)
+            self.assertEqual(report["parity_status"], "unmeasured")
+            self.assertTrue(any("host admission" in item for item in report["missing_prerequisites"]))
             self.assertEqual(report["candidate"]["replaced_tensor"]["source"]["sha256"], sha256(bf16).hexdigest())
             self.assertEqual(report["storage_bytes"]["mixed_resident_weight_bytes_lower_bound"], start * 2 + 112)
             self.assertEqual(report["storage_bytes"]["tied_f32_table_bytes_included_once"], 2048)

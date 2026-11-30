@@ -87,7 +87,8 @@ class EvaluationTest(unittest.TestCase):
                    "executable_path": str(interpreter), "executable_bytes": exe["bytes"], "executable_sha256": exe["sha256"],
                    "combined_log_path": str(log), "combined_log_bytes": log_id["bytes"], "combined_log_sha256": log_id["sha256"]}
             write_json(job_path, job)
-            args = SimpleNamespace(packed=packed, cpu_completion=None, cases=paths["cases"], output=root / "replay")
+            args = SimpleNamespace(**{name.replace("-", "_"): path for name, path in paths.items()},
+                                   packed=packed, cpu_completion=None, output=root / "replay")
             cli = ["ffn_sensitivity", "seal-cpu-run", "--packed", str(packed), "--job", str(job_path), "--output", str(seal)]
 
             def refuses_before_loading(message):
@@ -111,6 +112,32 @@ class EvaluationTest(unittest.TestCase):
                 sealed = json.loads(seal.read_bytes())
                 args.cpu_completion = seal
                 sensitivity.verify_replay(args)
+
+                for attr in ("model_code", "transformers_src"):
+                    with self.subTest(replay_source=attr):
+                        original = getattr(args, attr)
+                        copied = root / f"replay-{attr}"
+                        replay_files = binding["files"].copy()
+                        copies = []
+                        for path in mock_inputs:
+                            if path.is_relative_to(original):
+                                dest = copied / path.relative_to(original)
+                                dest.parent.mkdir(parents=True, exist_ok=True)
+                                dest.write_bytes(path.read_bytes())
+                                replay_files[str(dest)] = replay_files.pop(str(path))
+                                copies.append(dest)
+                        args.bindings = root / f"{attr}-replay-bindings.json"
+                        setattr(args, attr, copied)
+                        write_json(args.bindings, dict(binding, files=replay_files))
+                        sensitivity.verify_replay(args)
+                        changed = copies[0]
+                        changed.write_bytes(b"independently bound but different source")
+                        replay_files[str(changed)] = identity(changed)
+                        args.bindings.write_bytes(canonical(dict(binding, files=replay_files)))
+                        sensitivity.verify_reference_inputs(args, interpreter)
+                        refuses_before_loading("replay reference source differs")
+                        setattr(args, attr, original)
+                        args.bindings = bindings
 
                 job_path.unlink()
                 refuses_before_loading("Job terminal is missing")
@@ -406,6 +433,30 @@ class EvaluationTest(unittest.TestCase):
             self.assertEqual(chat.check_launches(args, identity(args.lock), reference, q4), chat.PACKED)
             with self.assertRaisesRegex(ValueError, "intended candidate"):
                 chat.check_launches(args, identity(args.lock), {"candidate_payload": server}, q4)
+            binding_path = folder / manifest["launches"]["reference"]["bindings"]
+            original_binding = binding_path.read_bytes()
+            original_digest = manifest["bindings_sha256"]["reference"]
+            stale_binding = json.loads(original_binding)
+            stale_binding["files"][str(Path(chat.__file__))]["sha256"] = "0" * 64
+            binding_path.write_bytes(canonical(stale_binding))
+            manifest["bindings_sha256"]["reference"] = sha256(canonical(stale_binding["files"])).hexdigest()
+            args.candidate_manifest.write_bytes(canonical(manifest))
+            with self.assertRaisesRegex(ValueError, "bound evaluator or interpreter bytes differ"):
+                chat.check_launches(args, identity(args.lock), reference, q4)
+            binding_path.write_bytes(original_binding)
+            manifest["bindings_sha256"]["reference"] = original_digest
+            for name in ("reference", "reference_repeat"):
+                terminal, original = terminals[name]
+                terminal.write_bytes(canonical(dict(original, working_directory=str(folder))))
+                manifest["launches"][name].update(working_directory=str(folder), terminal_identity=identity(terminal))
+            args.candidate_manifest.write_bytes(canonical(manifest))
+            with self.assertRaisesRegex(ValueError, "Candle checkout"):
+                chat.check_launches(args, identity(args.lock), reference, q4)
+            for name in ("reference", "reference_repeat"):
+                terminal, original = terminals[name]
+                terminal.write_bytes(canonical(original))
+                manifest["launches"][name].update(working_directory=original["working_directory"],
+                                                  terminal_identity=identity(terminal))
             terminal, data = terminals["reference_repeat"]
             approved = manifest["launches"]["reference_repeat"]
 

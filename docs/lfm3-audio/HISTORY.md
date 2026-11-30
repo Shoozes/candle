@@ -1,5 +1,32 @@
 # LFM3-Audio completion history
 
+## Real LFM3 single-w3 loader selects the storage device
+
+The loader places dense F32 weights and the retained PTQ1_0 projection on
+the selected device, checks packed placement, and retains the CPU default
+and tied table. Windows library and example tests, strict Clippy, and the
+CUDA feature compile check passed. The GPU trace and process VRAM remain
+separate runtime gates.
+[Loader closeout](D:/Compact_Evidence/candle/runs/lfm3-real-device-loader-20261130/closeout.json).
+
+## Resealed LFM3 single-w3 CPU parity passed with lower Job caps
+
+Packet `cb5fe2ae` retained all pinned inputs and passed under 20 GiB for the
+teacher and 8 GiB for Candle. Both Jobs exited 0, reproduced their reset
+traces, and released their processes. All five top IDs matched and the
+peak error across 40 logits was `1.43365e-5`. The first launch check refused
+an unverified Python process before model dispatch. The qualified retry
+retained two threads, 900 seconds per Job, and 2 GiB host headroom.
+[Closeout](D:/Compact_Evidence/candle/runs/lfm3-cb5fe2ae-cpu-20g8g-20261130/closeout.json).
+
+## LFM3 evaluator and sensitivity replay check reference source continuity
+
+The v2 comparison verifies the evaluator files in the Candle checkout used
+for the launches. A sensitivity replay verifies the same relative model-code
+and Transformers paths and file digests as its completed CPU fit before
+loading the teacher. Model-free controls cover refusal of a different launch
+directory or reference tree and acceptance of byte-identical copies.
+
 ## Generic LFM3 sensitivity replay verifies CPU completion before loading
 
 The owner can seal the finished CPU sensitivity fit after bounded Job
@@ -28,6 +55,25 @@ and an explicit null launcher error. Model-free tests reject a non-null
 error, a missing error field, and a child that never resumed. Both retained
 development terminals still verify as process records. Their precision
 decisions retain their original evidence and scope.
+
+## LFM3 single-w3 CPU proof repaired and resealed
+
+All 762 Q8_0 half-neighbor checks passed after widening only the rounding
+addition. Verify-only refused omission of either executing Python source.
+The rebuilt example refused a changed winner outside the probe columns.
+The successor verified 3,482 bound files and consumed no real inference.
+[Reseal receipt](D:/Compact_Evidence/candle/runs/lfm3-cpu-proof-reseal-20261129/closeout.json).
+
+## LFM3 real-checkpoint single-w3 Windows CPU parity completed
+
+At `b87e9ab0`, the packed teacher and Candle matched five top IDs and 40
+selected logits within `1.43365e-5` across prefill and cached decode.
+Reset replay matched the teacher's full logits and Candle's selected logits.
+The serial 24 GiB teacher and 16 GiB Candle
+Jobs exited cleanly. A packet-specific exception admitted only verified
+GenAce workers and refused an unrelated live Python process in its control.
+The original packet, CUDA hold and sealed 24-case lock were preserved.
+[CPU parity receipt](D:/Compact_Evidence/candle/runs/lfm3-real-w3-cpu-parity-20261129-genace/closeout.json).
 
 ## LFM3 real-checkpoint CPU loader and oracle ready
 
@@ -581,3 +627,8 @@ AI-edited: 2026-10-29 | agent=Codex/root | task=lfm3-catalog-closure-publish | c
 AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-mixed-runtime-publish | change=save the scoped packed CPU, evidence and parity handoff
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-evaluator-launch-bindings | change=record model-free comparison command and Job-limit verification
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-sensitivity-replay-admission | change=record the CPU completion seal and model-free replay refusal proof
+AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-real-w3-cpu-parity | change=record the frozen checkpoint parity and verified-worker admission
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-proof-reseal | change=record verification of the successor without real inference
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-review-source-bindings | change=record checkout and reference-tree identity checks
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-cap-admission | change=record the completed resealed CPU parity and retained admission refusal
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-device-loader | change=record the tested source change and separate CUDA runtime gate

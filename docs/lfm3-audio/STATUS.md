@@ -16,11 +16,46 @@ zero model tensor allocations and refused five altered admissions covering
 role, precision, extent, transform and tie. The compiler and Windows Job
 receipts exited cleanly. Packet verification rehashed 3,482 reference files.
 
-The sealed [CPU parity packet](D:/Compact_Evidence/candle/runs/lfm3-real-loader-oracle-20261129/cpu-parity-packet.json)
-sets five exact top IDs, 40 selected logits at `0.001` maximum error, and
-reset/replay on both sides. The real-model run has zero attempts consumed.
-[TODO](TODO.md#next-bounded-candle-batch--lfm3-real-checkpoint-cpu-parity)
-owns its next execution and host admission. [Native tools and receipt](D:/Compact_Evidence/candle/runs/lfm3-real-loader-oracle-20261129/closeout.json).
+The real-checkpoint Windows CPU run at `b87e9ab0` matched all five top IDs
+against the packed teacher. Maximum error across 40 selected logits was
+`1.43365e-5` for four prefill rows and `1.27139e-5` for one cached decode
+row. The frozen limit was `0.001`. The teacher reproduced full logits on
+reset. Candle reproduced the selected logits and reported one packed tensor
+at 3,440,640 bytes, 285 F32 tensors at 6,852,291,584 bytes, and one shared
+embedding/output table.
+Both Jobs exited 0 and released their processes. The run-specific admission
+verified the GenAce workers and kept the packet's resource checks. CUDA
+remains held and all 24 held-out cases remain sealed.
+[CPU parity receipt](D:/Compact_Evidence/candle/runs/lfm3-real-w3-cpu-parity-20261129-genace/closeout.json).
+
+The resealed successor fixes FP32 half-neighbor rounding in the Q8_0 oracle,
+requires the executing reference and oracle files in the manifest, and
+checks Candle's replay winners and row count alongside the selected logits.
+It verified 3,482 files and the rebuilt example passed synthetic replay.
+[Successor reseal receipt](D:/Compact_Evidence/candle/runs/lfm3-cpu-proof-reseal-20261129/closeout.json).
+
+The Windows CPU run of those exact inputs passed with 20 GiB for the teacher
+and 8 GiB for Candle. Job commit peaked at 18.095 and 6.408 GiB, respectively.
+All five top IDs matched across four prefill rows and one cached decode row.
+Maximum error across 40 selected logits was `1.43365e-5` within `0.001`.
+Reset replay, one 3,440,640-byte packed projection, 285 F32 tensors, and the
+shared embedding/output table verified. Both Jobs exited 0 and released
+their processes. The first preflight refused a transient Python worker before
+either model started. The retry admitted only the nine verified GenAce
+workers under the separately recorded lower-cap profile. CUDA stays held and
+the 24-case lock matched its recorded hash.
+[Lower-cap CPU closeout](D:/Compact_Evidence/candle/runs/lfm3-cb5fe2ae-cpu-20g8g-20261130/closeout.json).
+
+The [offline CPU handoff](D:/Compact_Evidence/candle/runs/lfm3-single-w3-cuda-handoff-20261130/cpu-handoff.json)
+binds that closeout and the exact Candle CPU report for the next device
+comparison. It reverified checkpoint, config, and packed projection hashes.
+The real packed loader now accepts a selected CPU or CUDA device while its
+existing `into_model` entry point still selects CPU. The example checks
+the packed storage device before reporting placement. The retained CPU
+receipts cover their exact source snapshot. On the local loader candidate,
+13 Windows library tests, three example tests, strict Clippy, and the
+compile-only CUDA feature check at SM 89 passed. CUDA runtime parity is held.
+[Loader closeout](D:/Compact_Evidence/candle/runs/lfm3-real-device-loader-20261130/closeout.json).
 
 ## LFM3-1.7B single-w3 checkpoint admission
 
@@ -168,7 +203,7 @@ The remaining shared failure was a signed debit extraction.
 Retain the baseline precision. The candidate reduces the raw projection
 payload from 31,457,280 to 3,440,640 bytes. This reference reconstructs the
 projection in F32. The comparison has no native packed residency result.
-The [frozen CPU parity batch](TODO.md#next-bounded-candle-batch--lfm3-real-checkpoint-cpu-parity) uses the retained projection.
+The [single-w3 follow-ups](TODO.md#lfm3-single-w3-follow-ups) track the device comparison for the retained projection.
 See the [terminal evidence](D:/Compact_Evidence/candle/runs/lfm3-ffn-quality-20261129/summary.json).
 
 ## LFM3 w3 parsing calibration
@@ -675,3 +710,8 @@ The old disk cleanup batch remains unapproved and untouched.
 AI-edited: 2026-10-29 | agent=Codex/root | task=lfm3-catalog-closure-publish | change=bind the documentation delivery separately from consumer acceptance
 AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-mixed-runtime-publish | change=save the scoped packed CPU, evidence and parity handoff
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-sensitivity-replay-admission | change=record the new preflight and its verification boundary
+AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-real-w3-cpu-parity | change=record the completed Windows CPU parity and process release
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-proof-reseal | change=record the corrected oracle and stronger replay verification
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-cap-admission | change=record qualified lower-cap single-w3 CPU proof
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-handoff | change=record the verified CPU baseline for the held device comparison
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-real-device-loader | change=record local device routing without extending runtime qualification

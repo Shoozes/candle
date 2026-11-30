@@ -3,14 +3,18 @@
 import math
 import json
 import struct
+import sys
 import unittest
 from types import SimpleNamespace
 from hashlib import sha256
+from io import StringIO
 from tempfile import TemporaryDirectory
 from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
+
+from tools.lfm3 import reference_probe
 
 from . import real_oracle
 from tools.lfm3.reference_probe import verify_real_admission
@@ -59,6 +63,48 @@ def dense_activation_reference(activations):
 
 
 class RealOracleTest(unittest.TestCase):
+    def test_real_verify_only_rejects_omitted_executing_source(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            paths = {
+                "case": root / "case.json", "config": root / "config.json",
+                "weights": root / "weights", "bindings": root / "bindings.json",
+                "model-code": root / "model", "transformers-src": root / "src",
+                "real-admission": root / "admission.json", "packed-w3": root / "w3.ptq1",
+            }
+            inputs = [paths[key] for key in ("case", "config", "weights", "real-admission", "packed-w3")]
+            inputs.append(paths["transformers-src"] / "transformers/__init__.py")
+            inputs.extend(paths["model-code"] / name for name in (
+                "modeling_lfm3.py", "configuration_lfm3.py", "lfm3_conv.py",
+            ))
+            for path in inputs:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("{}", encoding="utf-8")
+            sources = (Path(reference_probe.__file__).resolve(), Path(real_oracle.__file__).resolve())
+            files = {str(path): identity(path) for path in [*inputs, *sources, Path(sys.executable)]}
+            argv = ["reference_probe", "--verify-only", "--check-cache"]
+            for name, path in paths.items():
+                argv.extend((f"--{name}", str(path)))
+            with patch("sys.argv", argv), patch.object(reference_probe, "verify_real_admission") as verify_model:
+                for omitted in sources:
+                    with self.subTest(omitted=omitted.name):
+                        manifest = {key: val for key, val in files.items() if key != str(omitted)}
+                        paths["bindings"].write_text(json.dumps({
+                            "schema": "candle.lfm3.reference-inputs.v1", "files": manifest,
+                        }), encoding="utf-8")
+                        with patch("sys.stderr", new_callable=StringIO) as stderr, self.assertRaises(SystemExit) as exc:
+                            reference_probe.main()
+                        self.assertEqual(exc.exception.code, 2)
+                        self.assertIn("a consumed reference input is absent", stderr.getvalue())
+                        verify_model.assert_not_called()
+                paths["bindings"].write_text(json.dumps({
+                    "schema": "candle.lfm3.reference-inputs.v1", "files": files,
+                }), encoding="utf-8")
+                with patch("sys.stdout", new_callable=StringIO) as stdout:
+                    reference_probe.main()
+                self.assertEqual(json.loads(stdout.getvalue())["verified_files"], len(files))
+                verify_model.assert_called_once()
+
     def test_teacher_hook_admission_binds_the_config_checkpoint_and_sidecar(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -108,6 +154,21 @@ class RealOracleTest(unittest.TestCase):
         self.assertTrue(np.all(codes[0, 1] == 0))
         self.assertEqual(scales[0, 1], 0)
         self.assertEqual(codes[0, 0, :3].tolist(), [127, 1, -1])
+
+    def test_q8_rounds_all_half_neighbors_without_crossing_the_boundary(self):
+        half = np.arange(127, dtype=np.float32) + np.float32(0.5)
+        neighbors = np.stack((np.nextafter(half, np.float32(0)), half,
+                              np.nextafter(half, np.float32(np.inf))), axis=1).ravel()
+        low = np.arange(127, dtype=np.int8)
+        expected = np.stack((low, low + 1, low + 1), axis=1).ravel()
+        values = np.zeros((2 * len(neighbors), 64), dtype=np.float32)
+        values[:, 0] = 127
+        values[:, 1] = np.concatenate((neighbors, -neighbors))
+        codes, scales = real_oracle._q8_0(values)
+        np.testing.assert_array_equal(codes[:, 0, 1], np.concatenate((expected, -expected)))
+        np.testing.assert_array_equal(scales[:, 0], 1)
+        np.testing.assert_array_equal(codes[:, 1], 0)
+        np.testing.assert_array_equal(scales[:, 1], 0)
 
     def test_packed_projection_matches_independent_dense_decode_for_prefill_and_decode(self):
         width, output_rows = 2048, 4
