@@ -27,6 +27,12 @@ MVP inventories or consumer pins.
 - `candle-examples/examples/lfm3-text.rs`
 - `tools/lfm3/compare_probes.py`
 - `tools/lfm3/ffn_chat_quality.py`
+- `tools/lfm3/ffn_w3_recovery.py`
+- `tools/lfm3/ffn_recovery_cases.json`
+- `tools/lfm3/test_ffn_evaluation.py`
+- `tools/lfm3/ffn_parsing_diagnostic.py`
+- `tools/lfm3/ffn_prompt_control.py`
+- `tools/lfm3/ffn_prompt_control_cases.json`
 - `tools/lfm3/ffn_pilot_cases.json`
 - `tools/lfm3/ffn_q4_compare.py`
 - `tools/lfm3/ffn_quality_cases.json`

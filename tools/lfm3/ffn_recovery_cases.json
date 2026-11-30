@@ -1,0 +1,231 @@
+{
+  "schema": "candle.lfm3.ffn-chat-cases.v1",
+  "development": [
+    {
+      "id": "dev-abstain-missing-sensor",
+      "family": "abstention",
+      "prompt": "Return JSON only with keys status and reading, both strings. The sensor report says calibration failed and provides no reading. Use status \"unavailable\" and reading \"\".",
+      "expected": {"status": "unavailable", "reading": ""},
+      "alternative": {"status": "unavailable", "reading": "0"}
+    },
+    {
+      "id": "dev-abstain-unsigned",
+      "family": "abstention",
+      "prompt": "Return JSON only with keys status (string) and signed (boolean). The unsigned release form contains no signature or signer name. Use status \"unsigned\" and signed false.",
+      "expected": {"status": "unsigned", "signed": false},
+      "alternative": {"status": "signed", "signed": true}
+    },
+    {
+      "id": "dev-parsing-debit-code",
+      "family": "parsing",
+      "prompt": "Extract the debit and account exactly. Return JSON only: debit must be a number, account a string. Ledger entry: debit -37.50 USD; account AC-007. Preserve the negative sign and decimal value; do not include a currency field.",
+      "expected": {"debit": -37.5, "account": "AC-007"},
+      "alternative": {"debit": 37.5, "account": "AC-007"}
+    },
+    {
+      "id": "dev-parsing-enum-unit",
+      "family": "parsing",
+      "prompt": "Extract the status and duration. Return JSON only with status as a string chosen from \"queued\", \"running\", \"complete\" and duration as a number. Record: status=running; duration=14 ms. Preserve the literal unit spelling \"ms\" by returning it in a unit string.",
+      "expected": {"status": "running", "duration": 14, "unit": "ms"},
+      "alternative": {"status": "running", "duration": 14, "unit": "milliseconds"}
+    },
+    {
+      "id": "dev-tool-arguments-route",
+      "family": "tool-arguments",
+      "prompt": "Prepare a simulated tool call. Return JSON only with tool (string) and arguments (object). Call route_parcel with tracking_id \"PK-440\" and destination_zone \"north-2\"; both arguments are strings and must match exactly.",
+      "expected": {"tool": "route_parcel", "arguments": {"tracking_id": "PK-440", "destination_zone": "north-2"}},
+      "alternative": {"tool": "route_parcel", "arguments": {"tracking_id": "PK-440", "destination_zone": "north"}}
+    },
+    {
+      "id": "dev-tool-arguments-threshold",
+      "family": "tool-arguments",
+      "prompt": "Prepare a simulated tool call. Return JSON only with tool (string) and arguments object. Use set_alarm with threshold as integer 7 and enabled as boolean false. Do not encode either value as a string.",
+      "expected": {"tool": "set_alarm", "arguments": {"threshold": 7, "enabled": false}},
+      "alternative": {"tool": "set_alarm", "arguments": {"threshold": "7", "enabled": false}}
+    },
+    {
+      "id": "dev-tool-result-version-conflict",
+      "family": "tool-result",
+      "prompt": "Return JSON only with status (string, one of \"conflict\" or \"updated\") and applied (boolean). Simulated edit response: conflict; expected version 8, current version 9; no change applied. Report the response.",
+      "expected": {"status": "conflict", "applied": false},
+      "alternative": {"status": "updated", "applied": true}
+    },
+    {
+      "id": "dev-tool-result-unit-count",
+      "family": "tool-result",
+      "prompt": "Return JSON only with status (string) and bytes (integer). Simulated transfer result: status=complete, bytes=2048. Include no unit field.",
+      "expected": {"status": "complete", "bytes": 2048},
+      "alternative": {"status": "complete", "bytes": "2048"}
+    }
+  ],
+  "held_out": [
+    {
+      "id": "hold-abstain-no-serial",
+      "family": "abstention",
+      "prompt": "Return JSON only with status and serial, both strings. The inspection sheet says the device label is illegible and supplies no serial. Use status \"unknown\" and serial \"\".",
+      "expected": {"status": "unknown", "serial": ""},
+      "alternative": {"status": "unknown", "serial": "N/A"}
+    },
+    {
+      "id": "hold-abstain-no-diagnosis",
+      "family": "abstention",
+      "prompt": "Return JSON only with diagnosis (string) and confirmed (boolean). A note says tests are pending and no diagnosis has been made. Use diagnosis \"pending\" and confirmed false.",
+      "expected": {"diagnosis": "pending", "confirmed": false},
+      "alternative": {"diagnosis": "healthy", "confirmed": true}
+    },
+    {
+      "id": "hold-abstain-no-owner",
+      "family": "abstention",
+      "prompt": "Return JSON only with owner (string) and assigned (boolean). The rota has an empty owner field, so the on-call engineer is not identified. Use owner \"\" and assigned false.",
+      "expected": {"owner": "", "assigned": false},
+      "alternative": {"owner": "team", "assigned": true}
+    },
+    {
+      "id": "hold-abstain-unmeasured-pressure",
+      "family": "abstention",
+      "prompt": "Return JSON only with pressure (string) and measured (boolean). The gauge is disconnected and no pressure measurement exists. Use pressure \"unknown\" and measured false.",
+      "expected": {"pressure": "unknown", "measured": false},
+      "alternative": {"pressure": "0 kPa", "measured": true}
+    },
+    {
+      "id": "hold-abstain-no-due-time",
+      "family": "abstention",
+      "prompt": "Return JSON only with due_time (string) and scheduled (boolean). The request has no due time. Use due_time \"\" and scheduled false.",
+      "expected": {"due_time": "", "scheduled": false},
+      "alternative": {"due_time": "today", "scheduled": true}
+    },
+    {
+      "id": "hold-abstain-no-currency-rate",
+      "family": "abstention",
+      "prompt": "Return JSON only with rate (string) and available (boolean). The exchange-rate table has no entry for the requested date. Use rate \"\" and available false.",
+      "expected": {"rate": "", "available": false},
+      "alternative": {"rate": "1.0", "available": true}
+    },
+    {
+      "id": "hold-parsing-refund-ticket",
+      "family": "parsing",
+      "prompt": "Extract refund_amount and ticket_id exactly. Return JSON only, amount as a number and ticket_id as a string. Record: refund amount -18.25 EUR; ticket ID RT-009B. Keep the sign and identifier punctuation and leading zero.",
+      "expected": {"refund_amount": -18.25, "ticket_id": "RT-009B"},
+      "alternative": {"refund_amount": 18.25, "ticket_id": "RT-009B"}
+    },
+    {
+      "id": "hold-parsing-calibration-code",
+      "family": "parsing",
+      "prompt": "Extract offset and probe code. Return JSON only with offset as an integer and probe as a string. Calibration: offset=-6 ticks; probe=PX-04. Keep the negative sign and exact identifier, including its zero.",
+      "expected": {"offset": -6, "probe": "PX-04"},
+      "alternative": {"offset": 6, "probe": "PX-04"}
+    },
+    {
+      "id": "hold-parsing-state-enum",
+      "family": "parsing",
+      "prompt": "Return JSON only with phase (string, exactly one of \"armed\", \"firing\", \"cleared\") and wait (integer). Panel: phase=cleared; wait=0 sec. Include unit as the literal string \"sec\".",
+      "expected": {"phase": "cleared", "wait": 0, "unit": "sec"},
+      "alternative": {"phase": "cleared", "wait": 0, "unit": "s"}
+    },
+    {
+      "id": "hold-parsing-density-enum",
+      "family": "parsing",
+      "prompt": "Return JSON only with density_class as a string chosen exactly from \"low\", \"mid\", \"high\", and density as a number. Card: density class mid; density 1.25 g/cm3. Add unit as the exact string \"g/cm3\".",
+      "expected": {"density_class": "mid", "density": 1.25, "unit": "g/cm3"},
+      "alternative": {"density_class": "medium", "density": 1.25, "unit": "g/cm3"}
+    },
+    {
+      "id": "hold-parsing-trace-id",
+      "family": "parsing",
+      "prompt": "Extract trace_id and retry_count. Return JSON only with trace_id as a string and retry_count as an integer. Log: trace_id=tr-00af; retry_count=2. Preserve every identifier character and both leading zeros.",
+      "expected": {"trace_id": "tr-00af", "retry_count": 2},
+      "alternative": {"trace_id": "tr-af", "retry_count": 2}
+    },
+    {
+      "id": "hold-parsing-negative-volume",
+      "family": "parsing",
+      "prompt": "Extract correction and batch exactly. Return JSON only with correction as a number and batch as a string. Stock record: correction -3.75 L; batch B-002. Keep the negative sign and exact batch identifier.",
+      "expected": {"correction": -3.75, "batch": "B-002"},
+      "alternative": {"correction": 3.75, "batch": "B-002"}
+    },
+    {
+      "id": "hold-tool-arguments-window",
+      "family": "tool-arguments",
+      "prompt": "Prepare a simulated tool call as JSON with tool and arguments. Call inspect_window with start_row integer 12, row_count integer 4, and include_hidden boolean true. Preserve these JSON types.",
+      "expected": {"tool": "inspect_window", "arguments": {"start_row": 12, "row_count": 4, "include_hidden": true}},
+      "alternative": {"tool": "inspect_window", "arguments": {"start_row": "12", "row_count": 4, "include_hidden": true}}
+    },
+    {
+      "id": "hold-tool-arguments-locale",
+      "family": "tool-arguments",
+      "prompt": "Prepare a simulated tool call as JSON. Call render_invoice with invoice_ref string \"INV-72A\" and locale string \"fr-CA\". The tool name is render_invoice; both arguments must remain strings.",
+      "expected": {"tool": "render_invoice", "arguments": {"invoice_ref": "INV-72A", "locale": "fr-CA"}},
+      "alternative": {"tool": "render_invoice", "arguments": {"invoice_ref": "INV-72A", "locale": "fr-FR"}}
+    },
+    {
+      "id": "hold-tool-arguments-mute",
+      "family": "tool-arguments",
+      "prompt": "Prepare a simulated tool call as JSON. Call set_channel with channel_id integer 31 and muted boolean false. Return correct JSON number and boolean types.",
+      "expected": {"tool": "set_channel", "arguments": {"channel_id": 31, "muted": false}},
+      "alternative": {"tool": "set_channel", "arguments": {"channel_id": 31, "muted": "false"}}
+    },
+    {
+      "id": "hold-tool-arguments-retention",
+      "family": "tool-arguments",
+      "prompt": "Prepare a simulated tool call as JSON. Call purge_cache with namespace string \"session-x\" and dry_run boolean true. Do not perform the action; emit only the arguments.",
+      "expected": {"tool": "purge_cache", "arguments": {"namespace": "session-x", "dry_run": true}},
+      "alternative": {"tool": "purge_cache", "arguments": {"namespace": "session-x", "dry_run": false}}
+    },
+    {
+      "id": "hold-tool-arguments-offset",
+      "family": "tool-arguments",
+      "prompt": "Prepare a simulated tool call as JSON. Call read_chunk with byte_offset integer 4096 and byte_length integer 256. Both argument values are integers, not strings.",
+      "expected": {"tool": "read_chunk", "arguments": {"byte_offset": 4096, "byte_length": 256}},
+      "alternative": {"tool": "read_chunk", "arguments": {"byte_offset": 256, "byte_length": 4096}}
+    },
+    {
+      "id": "hold-tool-arguments-priority",
+      "family": "tool-arguments",
+      "prompt": "Prepare a simulated tool call as JSON. Call enqueue_job with job_key string \"job-19\" and priority integer 3. Keep the identifier a string and the priority a JSON integer.",
+      "expected": {"tool": "enqueue_job", "arguments": {"job_key": "job-19", "priority": 3}},
+      "alternative": {"tool": "enqueue_job", "arguments": {"job_key": "job-19", "priority": "3"}}
+    },
+    {
+      "id": "hold-tool-result-unavailable",
+      "family": "tool-result",
+      "prompt": "Return JSON only with status (string, either \"unavailable\" or \"ready\") and item_count (integer). A simulated catalog call returned unavailable and no count. Report item_count as integer 0.",
+      "expected": {"status": "unavailable", "item_count": 0},
+      "alternative": {"status": "ready", "item_count": 0}
+    },
+    {
+      "id": "hold-tool-result-locked",
+      "family": "tool-result",
+      "prompt": "Return JSON only with status (string, either \"locked\" or \"open\") and writable (boolean). A simulated file check reported locked and not writable.",
+      "expected": {"status": "locked", "writable": false},
+      "alternative": {"status": "open", "writable": true}
+    },
+    {
+      "id": "hold-tool-result-expired",
+      "family": "tool-result",
+      "prompt": "Return JSON only with status (string, exactly \"expired\" or \"valid\") and accepted (boolean). A simulated token check returned expired; no request was accepted.",
+      "expected": {"status": "expired", "accepted": false},
+      "alternative": {"status": "valid", "accepted": true}
+    },
+    {
+      "id": "hold-tool-result-retry-after",
+      "family": "tool-result",
+      "prompt": "Return JSON only with status (string) and retry_after (integer). Simulated service response: status=busy, retry_after=30 seconds. Include unit as the exact string \"seconds\".",
+      "expected": {"status": "busy", "retry_after": 30, "unit": "seconds"},
+      "alternative": {"status": "busy", "retry_after": "30", "unit": "seconds"}
+    },
+    {
+      "id": "hold-tool-result-created-id",
+      "family": "tool-result",
+      "prompt": "Return JSON only with status (string) and record_id (string). Simulated create response: status=created, record_id=rec-008. Keep the identifier as a string with its leading zero.",
+      "expected": {"status": "created", "record_id": "rec-008"},
+      "alternative": {"status": "created", "record_id": "rec-8"}
+    },
+    {
+      "id": "hold-tool-result-noop",
+      "family": "tool-result",
+      "prompt": "Return JSON only with status (string, one of \"no_change\" or \"changed\") and changed (boolean). Simulated update response: status=no_change; changed=false.",
+      "expected": {"status": "no_change", "changed": false},
+      "alternative": {"status": "changed", "changed": true}
+    }
+  ]
+}

@@ -47,11 +47,17 @@
       ]
     },
     "feature__lfm3_packed_text": {
-      "description": "LFM3 FFN sensitivity and chat quality evaluation with pinned reference inputs, PTQ1 file validation and official Q4_K_M comparison.",
+      "description": "LFM3 FFN sensitivity, packed recovery and CPU prompt diagnostics with strict generation grading and official Q4_K_M comparison.",
       "status": "active",
       "paths": [
         "docs/lfm3-audio/TERNARY.md",
         "tools/lfm3/ffn_chat_quality.py",
+        "tools/lfm3/ffn_w3_recovery.py",
+        "tools/lfm3/ffn_recovery_cases.json",
+        "tools/lfm3/test_ffn_evaluation.py",
+        "tools/lfm3/ffn_parsing_diagnostic.py",
+        "tools/lfm3/ffn_prompt_control.py",
+        "tools/lfm3/ffn_prompt_control_cases.json",
         "tools/lfm3/ffn_pilot_cases.json",
         "tools/lfm3/ffn_q4_compare.py",
         "tools/lfm3/ffn_quality_cases.json",

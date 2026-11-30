@@ -16,20 +16,20 @@ The portable receipt/catalog reconciliation is closed. [HISTORY](HISTORY.md)
 records the verified registration and ownership resolution. No Candle
 implementation, catalog repair or qualification packet remains in this slice.
 
-## Next bounded Candle batch: LFM3 w3 recovery
+## Next bounded Candle batch: LFM3 prompt contract breadth
 
-1. Tighten the parsing cases before selecting any new weight policy. Specify
-   value types, unit spellings and enum values. Include signed-number and
-   identifier cases. Retain the [24-case screen](STATUS.md#lfm3-layer-0-w3-chat-quality)
-   as historical evidence and freeze fresh held-out cases.
-2. Compare the existing layer 0 `w3` bytes with one parsing-aware calibration
-   variant on development data. Keep the PTQ1 format and all other weights
-   fixed. Carry one candidate forward only if development choice loss
-   improves on parsing and exact structured answers are preserved.
-3. Done when a bounded CPU replay either meets the paired-answer and
-   choice-loss gate against BF16 and Q4_K_M on the fresh held-out cases or
-   records the specific failure and keeps baseline precision. Mixed export,
-   native packed residency, CUDA and VL remain separate gates.
+1. Freeze eight fresh development cases, two each for abstention, parsing,
+   tool arguments and tool results. For each case, pin an ordinary prompt
+   and an explicit required-key variant with identical facts and answer
+   values. Reuse the template and strict JSON grading from the
+   [two-case prompt control](STATUS.md#lfm3-required-key-prompt-control).
+2. Run the matched pairs on Windows CPU with BF16, the retained PTQ1
+   projection and official Q4_K_M. Record exact structured answers,
+   missing and extra fields, and extra text by family and backend.
+3. Done when the result identifies where the key list improves schema
+   completeness and where exact answers regress or stay the same. Use the
+   result to decide whether to freeze a separate prompt qualification set.
+   Preserve the original 24 held-out cases and baseline precision.
 
 ## Standalone LFM3 text qualification
 

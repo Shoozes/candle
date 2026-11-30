@@ -100,6 +100,7 @@ def freeze(args):
                 raise ValueError(f"alternatives have no discriminating token: {name}")
             result[split].append({"id": name, "family": case["family"], "rendered": text, "ids": ids,
                                   "expected": expected, "prefix": branches[0][len(ids):boundary],
+                                  "answer_ids": branches[0][len(ids):],
                                   "choice_ids": [branch[boundary] for branch in branches]})
     return result
 
@@ -145,6 +146,23 @@ def checked_lock(args):
     return lock
 
 
+def measure_reference(torch, model, case, tokenizer):
+    def forward(ids, cache=None):
+        return model(input_ids=torch.tensor([ids]), use_cache=True, past_key_values=cache, logits_to_keep=1)
+
+    choice = forward(case["ids"] + case["prefix"]).logits[0, -1, case["choice_ids"]].tolist()
+    step = forward(case["ids"])
+    generated = []
+    for i in range(LIMIT):
+        token = step.logits[0, -1].argmax().item()
+        if token == EOS:
+            return grade(case, choice, generated, True, tokenizer)
+        generated.append(token)
+        if i + 1 < LIMIT:
+            step = forward([token], step.past_key_values)
+    return grade(case, choice, generated, False, tokenizer)
+
+
 def reference(args):
     import numpy as np
     import torch
@@ -161,37 +179,58 @@ def reference(args):
     tokenizer = Tokenizer.from_file(str(args.tokenizer))
     torch.set_num_threads(6)
 
-    def measure(model, case):
-        def forward(ids, cache=None):
-            return model(input_ids=torch.tensor([ids]), use_cache=True, past_key_values=cache, logits_to_keep=1)
-
-        choice = forward(case["ids"] + case["prefix"]).logits[0, -1, case["choice_ids"]].tolist()
-        step = forward(case["ids"])
-        generated = []
-        for i in range(LIMIT):
-            token = step.logits[0, -1].argmax().item()
-            if token == EOS:
-                return grade(case, choice, generated, True, tokenizer)
-            generated.append(token)
-            if i + 1 < LIMIT:
-                step = forward([token], step.past_key_values)
-        return grade(case, choice, generated, False, tokenizer)
-
     with torch.inference_mode():
         model = load_model(torch, args, torch.device("cpu"))
         print(f"Scoring {args.split} BF16 teacher", file=sys.stderr, flush=True)
-        teacher = [measure(model, case) for case in lock[args.split]]
+        teacher = [measure_reference(torch, model, case, tokenizer) for case in lock[args.split]]
         module = model.get_submodule(LAYER)
         if tuple(module.weight.shape) != (7680, 2048):
             raise ValueError("retained projection shape differs")
         projection_artifact(torch, np, module, None, args.packed, compress=False)
         print(f"Scoring {args.split} layer 0 w3", file=sys.stderr, flush=True)
-        candidate = [measure(model, case) for case in lock[args.split]]
+        candidate = [measure_reference(torch, model, case, tokenizer) for case in lock[args.split]]
     return {"schema": REPORT_SCHEMA, "split": args.split, "input_lock": identity(args.lock),
             "weights": WEIGHTS, "candidate_payload": PACKED, "teacher": teacher, "candidate": candidate}
 
 
-def q4(args):
+def q4_choices(completion, ids, choice_ids, vocab_size):
+    """Return Q4 log probabilities for the locked choice tokens."""
+    if not isinstance(vocab_size, int) or vocab_size <= 0:
+        raise ValueError("Q4 vocabulary size must be positive")
+    sizes = []
+    for size in (128, 2048, 16384, vocab_size):
+        size = min(size, vocab_size)
+        if size not in sizes:
+            sizes.append(size)
+    for size in sizes:
+        result = completion(ids, 1, size)
+        if result["truncated"] or result["tokens_evaluated"] != len(ids):
+            raise ValueError("Q4 changed or truncated the bound token sequence")
+        probabilities = result["completion_probabilities"]
+        if len(probabilities) != 1:
+            raise ValueError("Q4 returned an unexpected probability row count")
+        items = probabilities[0]["top_logprobs"]
+        scores = {item["id"]: item["logprob"] for item in items}
+        if all(choice in scores for choice in choice_ids):
+            return [scores[choice] for choice in choice_ids]
+    raise ValueError("Q4 omitted a choice token")
+
+
+def q4_generation(completion, ids, case, tokenizer):
+    """Generate and validate one bounded Q4 answer using existing checks."""
+    result = completion(ids, LIMIT)
+    generated = result["tokens"]
+    stopped = result["stop_type"] == "eos"
+    if generated and generated[-1] == EOS:
+        generated = generated[:-1]
+    if result["stop_type"] not in ("eos", "limit") or len(generated) > LIMIT:
+        raise ValueError(f"unknown Q4 stop: {case['id']}")
+    if tokenizer.decode(generated, skip_special_tokens=False) != result["content"]:
+        raise ValueError(f"Q4 returned different token IDs and text: {case['id']}")
+    return generated, stopped
+
+
+def q4(args, *, cases=None, measure_case=None):
     from tokenizers import Tokenizer
 
     if identity(args.model) != CHECKPOINT:
@@ -225,25 +264,17 @@ def q4(args):
                                        "parse_special": True})["tokens"]
         if q4_ids != case["ids"]:
             raise ValueError(f"Q4 tokenizer produced different chat IDs: {case['id']}")
-        choice_ids = case["choice_ids"]
-        for size in (128, 2048, 16384, tokenizer.get_vocab_size()):
-            result = completion(q4_ids + case["prefix"], 1, size)
-            items = result["completion_probabilities"][0]["top_logprobs"]
-            scores = {item["id"]: item["logprob"] for item in items}
-            if all(choice in scores for choice in choice_ids):
-                break
-        else:
-            raise ValueError(f"Q4 omitted a choice token: {case['id']}")
-        result = completion(q4_ids, LIMIT)
-        generated = result["tokens"]
-        stopped = result["stop_type"] == "eos"
-        if generated and generated[-1] == EOS:
-            generated = generated[:-1]
-        if result["stop_type"] not in ("eos", "limit") or len(generated) > LIMIT:
-            raise ValueError(f"unknown Q4 stop: {case['id']}")
-        if tokenizer.decode(generated, skip_special_tokens=False) != result["content"]:
-            raise ValueError(f"Q4 returned different token IDs and text: {case['id']}")
-        return grade(case, [scores[i] for i in choice_ids], generated, stopped, tokenizer)
+        if measure_case is not None:
+            return measure_case(case, completion, tokenizer)
+        try:
+            scores = q4_choices(completion, q4_ids + case["prefix"], case["choice_ids"],
+                                tokenizer.get_vocab_size())
+        except ValueError as exc:
+            if str(exc) == "Q4 omitted a choice token":
+                raise ValueError(f"Q4 omitted a choice token: {case['id']}") from exc
+            raise
+        generated, stopped = q4_generation(completion, q4_ids, case, tokenizer)
+        return grade(case, scores, generated, stopped, tokenizer)
 
     argv = [str(args.server), "-m", str(args.model), "--host", "127.0.0.1", "--port", str(port),
             "-ngl", "0", "--device", "none", "--no-op-offload", "-c", str(CONTEXT), "-b", "128",
@@ -263,7 +294,18 @@ def q4(args):
                 time.sleep(0.25)
             else:
                 raise ValueError("Q4 server did not become ready in 90 seconds")
-            rows = [measure(case) for case in lock[args.split]]
+            selected = lock[args.split] if cases is None else cases
+            locked_by_id = {case["id"]: case for case in lock[args.split]}
+            selected_ids = set()
+            for case in selected:
+                locked = locked_by_id.get(case.get("id"))
+                if locked is None or any(case.get(key) != locked.get(key) for key in
+                                         ("family", "rendered", "ids", "prefix", "choice_ids")):
+                    raise ValueError(f"custom Q4 case differs from parent lock: {case.get('id')}")
+                if case["id"] in selected_ids:
+                    raise ValueError(f"duplicate custom Q4 case: {case['id']}")
+                selected_ids.add(case["id"])
+            rows = [measure(case) for case in selected]
         finally:
             if owner.poll() is None:
                 owner.terminate()
@@ -273,24 +315,40 @@ def q4(args):
             "server_port": port, "server_exit": owner.returncode, "server_argv": argv}
 
 
+def check_case_rows(cases, rows, label):
+    if [(row["id"], row["family"]) for row in rows] != [(case["id"], case["family"]) for case in cases]:
+        raise ValueError(f"incomplete or reordered cases: {label}")
+
+
 def compare(args):
     lock, _ = read_object(args.lock)
     seal = identity(args.lock)
-    case_keys = [(row["id"], row["family"]) for row in lock["held_out"]]
+    if lock["schema"] != LOCK_SCHEMA:
+        raise ValueError("unrecognized chat input lock")
 
-    def report(path, keys):
+    def report(path, weights):
         data, _ = read_object(path)
         if data["schema"] != REPORT_SCHEMA or data["split"] != "held_out" or data["input_lock"] != seal:
             raise ValueError(f"report belongs to different evaluation inputs: {path}")
-        return {key: data[key] for key in keys}
+        if data["weights"] != weights:
+            raise ValueError(f"report used different evaluation weights: {path}")
+        return data
 
-    results = report(args.reference, ("teacher", "candidate")) | report(args.q4, ("q4",))
-    repeat = report(args.reference_repeat, ("teacher", "candidate")) | report(args.q4_repeat, ("q4",))
+    reference = report(args.reference, WEIGHTS)
+    reference_repeat = report(args.reference_repeat, WEIGHTS)
+    q4 = report(args.q4, CHECKPOINT)
+    q4_repeat = report(args.q4_repeat, CHECKPOINT)
+    payload = reference["candidate_payload"]
+    if payload["bytes"] != PACKED["bytes"] or payload != reference_repeat["candidate_payload"]:
+        raise ValueError("reference repeat used a different or invalid w3 payload")
+    if q4["server"] != q4_repeat["server"]:
+        raise ValueError("Q4 repeat used a different server binary")
+    results = {"teacher": reference["teacher"], "candidate": reference["candidate"], "q4": q4["q4"]}
+    repeat = {"teacher": reference_repeat["teacher"], "candidate": reference_repeat["candidate"], "q4": q4_repeat["q4"]}
     if results != repeat:
         raise ValueError("repeat did not reproduce tokens, exact grades and choice logits")
     for name, rows in results.items():
-        if [(r["id"], r["family"]) for r in rows] != case_keys:
-            raise ValueError(f"incomplete or reordered cases: {name}")
+        check_case_rows(lock["held_out"], rows, name)
 
     def metrics(rows):
         outcomes = Counter(row["outcome"] for row in rows)

@@ -1,0 +1,15 @@
+{
+  "schema": "candle.lfm3.ffn-required-keys.v1",
+  "variants": [
+    {
+      "id": "dev-parsing-debit-code",
+      "replace": "Extract the debit and account exactly. Return JSON only:",
+      "with": "Return exactly one JSON object with keys \"debit\" (number) and \"account\" (string), with no additional keys. Return JSON only:"
+    },
+    {
+      "id": "dev-parsing-enum-unit",
+      "replace": "Extract the status and duration. Return JSON only with status as a string chosen from \"queued\", \"running\", \"complete\" and duration as a number. Record:",
+      "with": "Return exactly one JSON object with keys \"status\" (string, exactly one of \"queued\", \"running\", or \"complete\"), \"duration\" (number), and \"unit\" (string), with no additional keys. Return JSON only. Record:"
+    }
+  ]
+}

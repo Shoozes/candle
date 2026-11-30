@@ -51,8 +51,68 @@ The remaining shared failure was a signed debit extraction.
 Retain the baseline precision. The candidate reduces the raw projection
 payload from 31,457,280 to 3,440,640 bytes. This reference reconstructs the
 projection in F32. The comparison has no native packed residency result.
-Follow the [next CPU task](TODO.md#next-bounded-candle-batch-lfm3-w3-recovery).
+Follow the [next CPU task](TODO.md#next-bounded-candle-batch-lfm3-prompt-contract-breadth).
 See the [terminal evidence](D:/Compact_Evidence/candle/runs/lfm3-ffn-quality-20261129/summary.json).
+
+## LFM3 w3 parsing calibration
+
+The CPU trial refit only layer 0 `w3`, using 27 answer-prediction positions
+from two development parsing cases. The PTQ1 payload remained 3,440,640
+bytes. Both the retained and retuned projections produced 7/8 exact
+development answers and omitted the required `unit` field in the same case.
+Mean parsing choice loss rose from `1.632059` to `1.637432`, driven by the
+signed-debit preference under the forced JSON prefix. Both generated the
+signed debit correctly. A second CPU job reproduced the payload and the
+development report byte-for-byte. Both Jobs exited 0 and released their
+processes.
+
+The candidate failed development admission and baseline precision stays
+selected. The 24 held-out cases remain frozen for a qualified candidate.
+[Terminal evidence](D:/Compact_Evidence/candle/runs/lfm3-w3-recovery-20261129/summary.json).
+
+The review found that this run calibrated on the sorted answer keys from
+the lock, while the choice prefixes used authored key order. Future fits
+consume the authored answer tokens directly. The review also tightened
+development coverage and repeat subject checks. The historical refusal
+still applies to the measured payload. The corrected calibration path has
+model-free proof and remains unmeasured on the model.
+
+## LFM3 two-case parsing diagnostic
+
+On Windows CPU, BF16, retained layer 0 `w3` PTQ1 and official Q4_K_M all
+generated debit `-37.50` and account `AC-007`. All three omitted `unit`
+from the separate duration answer. The PTQ1 generations came from the
+retained development run with the same prompt and payload. Both new Jobs
+exited 0 and released their processes.
+
+| CPU lane | Signed debit margin, authored keys | Signed debit margin, sorted keys |
+| --- | ---: | ---: |
+| BF16 teacher | -3.9324 | +4.1720 |
+| Retained PTQ1 `w3` | -3.2251 | +3.9027 |
+| Official Q4_K_M | -3.0768 | +4.1045 |
+
+Both orders scored the same sign token IDs (`66031` and `6380`). In the
+duration case every lane preferred `ms` over the alternative at the forced
+`unit` prefix in both orders. The missing field is a shared generation
+failure. The sign margin is sensitive to key order on these inputs.
+The [required-key prompt control](#lfm3-required-key-prompt-control) addressed
+the shared omission on these cases. The 24 held-out cases remain sealed.
+[Paired CPU evidence](D:/Compact_Evidence/candle/runs/lfm3-parsing-diagnostic-20261129/summary.json).
+
+## LFM3 required-key prompt control
+
+One exact-key and type instruction recovered `unit: "ms"` on the duration
+case under BF16, retained PTQ1 and official Q4_K_M on Windows CPU. All three
+also preserved debit `-37.50` and account `AC-007`. Each lane improved from
+one to two exact answers with zero extra keys and zero extra text. The
+retained ordinary-prompt outputs supplied the controls. Both variant Jobs
+exited 0 and released their processes.
+
+Signed debit choice margins still flipped between authored and sorted key
+order under the explicit prompt. The improvement is in generated schema
+completeness on these two development cases. Keep baseline precision and
+check broader development coverage before qualifying the prompt contract.
+[Prompt and generation evidence](D:/Compact_Evidence/candle/runs/lfm3-prompt-control-20261129/summary.json).
 
 ## Native text and audio status
 

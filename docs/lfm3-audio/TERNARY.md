@@ -61,6 +61,45 @@ record the exact assets and Windows Job limits. The
 [chat quality status](STATUS.md#lfm3-layer-0-w3-chat-quality) records the
 precision decision.
 
+## Calibrate layer 0 w3 on parsing answers
+
+Freeze the [recovery cases](../../tools/lfm3/ffn_recovery_cases.json) with
+the chat quality `freeze` command. Current locks preserve authored answer
+token IDs. Legacy locks still support receipt replay. Refreeze them before
+a new fit. See `python -B -m tools.lfm3.ffn_w3_recovery --help` for the CPU
+comparison. The fit uses rotated activation energy from development
+parsing answer positions and the original layer 0 `w3` weights. It reuses the 512-wide rotation, group
+size, scale search and PTQ1 encoding. Greedy generation on the entire
+development split compares the retained and retuned projections.
+
+Development admission requires strictly lower mean parsing choice loss
+and preservation of every exact structured answer the retained PTQ1
+projection produced. The held-out command checks every development case in
+lock order, the decision and the payload digest before loading the model.
+The repeat comparison checks the model identities, PTQ1 payload and Q4
+server binary before accepting matching outputs.
+[Retained CPU driver](D:/Compact_Evidence/candle/runs/lfm3-w3-recovery-20261129/run-recovery.ps1).
+
+## Compare parsing orders on CPU
+
+Use `python -B -m tools.lfm3.ffn_parsing_diagnostic freeze --help` to pin the
+authored and sorted choice prefixes for the two development parsing cases.
+The `reference` lane reuses the retained PTQ1 generations after checking
+their prompt, payload and Job identity. It evaluates both orders for BF16
+and PTQ1. The `q4` lane uses the same tokenizer IDs with the pinned official
+Q4_K_M on numeric loopback. Generation grades remain independent of the
+choice scores. [Retained CPU driver](D:/Compact_Evidence/candle/runs/lfm3-parsing-diagnostic-20261129/run-parsing.ps1).
+
+## Test an explicit required-key prompt
+
+Use `python -B -m tools.lfm3.ffn_prompt_control freeze --help` with the
+[single-instruction variants](../../tools/lfm3/ffn_prompt_control_cases.json).
+The freezer reproduces the original chat prompts before replacing the
+selected instruction and records both answer key orders. The CPU reference
+and Q4 lanes use the same strict generation grade as the earlier parsing
+diagnostic. The two-case lock contains only development cases.
+[Retained CPU driver](D:/Compact_Evidence/candle/runs/lfm3-prompt-control-20261129/run-prompt-control.ps1).
+
 ---
 AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-ffn-sensitivity | change=record the production-weight pilot and the independent GGUF comparator
 AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-ffn-chat-quality | change=record the frozen chat evaluation and comparison commands

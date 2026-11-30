@@ -1,5 +1,31 @@
 # LFM3-Audio completion history
 
+## LFM3 required-key prompt control completed on Windows CPU
+
+The pinned required-key variants recovered the missing `unit` field on
+BF16, retained PTQ1 and official Q4_K_M. All three retained the correct
+negative debit, and their forced sign margins still depended on key order.
+The control evaluated the same two development cases and kept the
+original 24 held-out cases sealed.
+[Prompt control evidence](D:/Compact_Evidence/candle/runs/lfm3-prompt-control-20261129/summary.json).
+
+## LFM3 parsing diagnosis completed on Windows CPU
+
+The BF16 teacher, retained PTQ1 projection and official Q4_K_M all
+generated the correct negative debit and omitted `unit` from the duration
+answer. Changing JSON key order reversed the forced-choice sign margin
+on all three backends with identical choice token IDs. The next control
+changes the prompt contract on the development cases.
+[Paired CPU evidence](D:/Compact_Evidence/candle/runs/lfm3-parsing-diagnostic-20261129/summary.json).
+
+## LFM3 parsing-aware w3 trial closed at development admission
+
+Two Windows CPU jobs reproduced the retuned PTQ1 file and its development
+grades exactly. Both projections scored 7/8. The retune increased mean
+parsing choice loss from 1.632059 to 1.637432 while preserving paired exact
+answers. The held-out admission refused the new payload and Candle kept
+baseline precision. [Terminal evidence](D:/Compact_Evidence/candle/runs/lfm3-w3-recovery-20261129/summary.json).
+
 ## LFM3 layer 0 w3 precision decision
 
 The 24-case Windows CPU chat comparison reproduced token sequences,
