@@ -312,7 +312,7 @@
       ]
     },
     "project_start": {
-      "description": "Small first load for project policy, product contract, current execution, status, backlog, provenance, and context routing.",
+      "description": "Small first load for project policy, product contract, current execution, status, backlog, and context routing. Load workflow__publication_provenance for publication manifests.",
       "status": "active",
       "paths": [
         "AGENTS.md",
@@ -321,7 +321,6 @@
         "docs/lfm2-vl/STATUS.md",
         "docs/lfm2-vl/TODO.md",
         "docs/FORK_OVERLAYS.md",
-        "docs/lfm2-vl/MOD_MANIFEST.md",
         "summary_bank.json"
       ]
     },
