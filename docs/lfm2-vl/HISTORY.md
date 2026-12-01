@@ -2,6 +2,15 @@
 
 Dated entries are historical. Current state: `STATUS.md`; active work: `TODO.md`. New maintained-model work: [2026-10-12](MAINTAINED_MODELS.md).
 
+## 2026-11-30 - LFM2.5-230M CPU preservation and development comparison
+
+The pinned BF16 paths and native packed Q8 passed same-weight Windows CPU
+parity against independent F32 references. The four-lane compression table
+and the BF16/QAD prompt comparison retain their own source-bound receipts.
+The development repeat reproduced all 16 responses and grades. Both models
+still fenced JSON and guessed missing room values. Eight new final cases
+were frozen before launch and remain unrun. [Measurements and replay](LFM2_230M.md#output-contract-development-study).
+
 ## 2026-11-29 - ViT positional interpolation error
 
 The public ViT embeddings call now returns a Candle error with fixed-size usage

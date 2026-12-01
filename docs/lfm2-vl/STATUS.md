@@ -11,6 +11,24 @@ No native verification or model execution is claimed by this record.
 
 ## Current phase and baseline
 
+The [LFM2.5-230M preservation baseline](LFM2_230M.md) passed on Windows CPU
+for the pinned safetensors and official BF16 GGUF. Each matched its own
+same-weight Transformers reference across 131,072 logits, with exact token
+IDs and cache replay. The [optimized compression comparison](LFM2_230M.md#windows-cpu-compression-comparison)
+is complete. Native packed Q8_0 with F32 activations passed the exact-weight
+reference at `3.23e-5` maximum logit error. On eight frozen final cases,
+BF16, Q8 and QAD answered two strict tasks correctly, and ordinary Q4
+answered zero. All four missed both JSON schema cases. The
+[development output-contract comparison](LFM2_230M.md#output-contract-development-study)
+reproduced all 16 responses on Windows CPU. Explicit rules raised BF16's
+strict score from zero to one, reduced its correct answers from three to two,
+and left QAD at one strict pass with three correct answers. Eight new final
+cases are frozen and unrun. The [next task](TODO.md#lfm25-230m-task-preservation-and-ternary-follow-up)
+addresses formatting and missing-field handling on development data.
+The model-free replay check passed four regression tests and reproduced the
+retained baseline, both Q8 reports, and the full comparison after tightening
+teacher and study input validation. [Replay procedure](LFM2_230M.md#replay).
+
 The separate LFM3 single-w3 packed checkpoint passed Windows CPU parity.
 The independent bundle export passed byte readback and the focused Windows
 build. At `350933ea` its CPU run inputs were reverified offline. The

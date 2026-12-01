@@ -14,6 +14,25 @@ were verified. Completed release proof is in
 
 ## Current maintenance
 
+### LFM2.5-230M task preservation and ternary follow-up
+
+1. Try one development-only output handling control for BF16 and QAD on
+   Windows CPU. The [prompt comparison](LFM2_230M.md#output-contract-development-study)
+   reproduced the fenced JSON and guessed room numbers in both models.
+   Measure whether explicit label and JSON normalization recovers valid
+   output for already-correct answers. Measure missing-field abstention
+   separately so a valid format cannot hide an invented answer. Done when
+   the control reports raw and processed grades, refuses ambiguous output,
+   and shows any regression against the original development lanes. Use the
+   frozen final split for a separate candidate decision.
+2. Qualify one opt-in 2560 × 1024 LFM2 `w3` projection against the measured
+   low-bit baselines. Start with parent binding and a tiny signed-Hadamard
+   transform/activation fixture, then verify the 573,440-byte PTQ1 payload,
+   native CPU parity and task loss. Use the separate LFM2 inventory. The
+   [independent GenUni exchange](../lfm3-audio/TODO.md#lfm3-single-w3-follow-ups)
+   remains the prerequisite for scale recovery and before/after scoring of
+   an exported packed derivative.
+
 ### LFM3 single-w3 follow-ups
 
 The pinned single-w3 raw bundle and unchanged GGUF matched on Windows CPU.

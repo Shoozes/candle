@@ -18,6 +18,18 @@
     ]
   },
   "groups": {
+    "workflow__lfm2_230m_preservation": {
+      "description": "Pinned LFM2.5-230M CPU preservation, Q8/Q4 compression and BF16/QAD prompt comparison with frozen prompts, greedy decode and separate output-format and answer scoring. Load feature__lfm2_text for shared model code and workflow__local_verification for the bounded runner.",
+      "status": "active",
+      "paths": [
+        "docs/lfm2-vl/LFM2_230M.md",
+        "candle-examples/examples/lfm2-preservation.rs",
+        "tools/lfm2/preservation.py",
+        "tools/lfm2/compression.py",
+        "tools/lfm2/output_contract.py",
+        "tools/lfm2/test_compression.py"
+      ]
+    },
     "feature__lfm3_audio": {
       "description": "Native LFM3 backbone, bounded cache, speech depth/MaskGIT and LiquidCodec with finite CPU TTS/ASR acceptance. Open history__lfm3_prompt_diagnostics for completed evidence.",
       "status": "active",
