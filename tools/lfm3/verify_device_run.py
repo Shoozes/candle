@@ -85,6 +85,12 @@ def gguf_cpu_arguments(run, case, reference):
     package = cpu_plan["gguf_package"]
     arguments = cpu_plan["arguments"]
     case_record = cpu_plan["case"]
+    expected_arguments = ["--real-gguf", package["path"], "--gguf-manifest-sha256", package["manifest_sha256"],
+                          "--tokens", ",".join(map(str, case["tokens"])),
+                          "--probes", ",".join(map(str, case["probes"])),
+                          "--context", str(case["context"]), "--chunk", str(case["candidate"]["chunk"]), "--check-cache"]
+    if arguments != expected_arguments:
+        raise ValueError("expected the unchanged GGUF CPU command for the frozen case")
     if (parity["schema"] != "candle.lfm3.bundle-cpu-verification.v1"
             or parity["status"] != "bundle-cpu-parity-verified" or parity["job_cleanup_verified"] is not True
             or parity["plan_sha256"] != run["plan"]["sha256"] or parity["case"] != case_record
@@ -92,9 +98,12 @@ def gguf_cpu_arguments(run, case, reference):
             or parity["log_sha256"] != run["log"]["sha256"]
             or parity["gguf_package"]["manifest_sha256"] != package["manifest_sha256"]
             or parity["gguf_package"]["path"] != package["path"]
-            or arguments[:4] != ["--real-gguf", package["path"], "--gguf-manifest-sha256", package["manifest_sha256"]]
             or case != bound_object(Path(case_record["path"]), case_record["sha256"])):
         raise ValueError("CUDA plan does not bind the verified GGUF CPU Job and package")
+    cpu_terminal = bound_object(job, run["job"]["sha256"])
+    if (cpu_terminal["arguments_redacted"] is not False or cpu_terminal["arguments"] != arguments
+            or cpu_terminal["concurrency_scope"] != "Executable"):
+        raise ValueError("retained CPU Job command differs from the frozen GGUF CPU plan")
     report = report_from_job(job, case, "candidate", executable_sha256=cpu_plan["executable"]["sha256"],
                              log_path=log, job_sha256=run["job"]["sha256"])
     if report != reference:
@@ -137,7 +146,8 @@ def verify(plan_path, plan_sha, job_path, log_path, observations_path):
         raise ValueError("expected a frozen LFM3 device run plan")
     cpu = plan["cpu_handoff"]
     handoff, case, reference = baseline(Path(cpu["path"]), cpu["sha256"])
-    if "gguf_cpu_run" in plan:
+    is_gguf = "gguf_cpu_run" in plan
+    if is_gguf:
         frozen_args, assets = gguf_cpu_arguments(plan["gguf_cpu_run"], case, reference)
         concurrency_scope = "Executable"
     else:
@@ -164,6 +174,9 @@ def verify(plan_path, plan_sha, job_path, log_path, observations_path):
     if (not isinstance(frozen_args, list) or any(not isinstance(arg, str) for arg in frozen_args)
             or frozen_args.count("--check-cache") != 1 or "--cuda" in frozen_args or "--verify-real-inputs" in frozen_args):
         raise ValueError("frozen CPU arguments must execute the packed cache checks")
+    launch_arguments = [*frozen_args, "--cuda", str(device["ordinal"])]
+    if is_gguf and plan.get("arguments") != launch_arguments:
+        raise ValueError("CUDA arguments must equal the verified GGUF CPU command plus the selected CUDA ordinal")
 
     limits = plan["limits"]
     timeout = positive_int(limits, "timeout_seconds")
@@ -177,7 +190,7 @@ def verify(plan_path, plan_sha, job_path, log_path, observations_path):
     workdir = Path(plan["working_directory"])
     if (ended <= started or not workdir.is_absolute() or Path(job["working_directory"]) != workdir
             or job["arguments_redacted"] is not False or job["concurrency_scope"] != concurrency_scope
-            or job["arguments"] != [*frozen_args, "--cuda", str(device["ordinal"])]
+            or job["arguments"] != launch_arguments
             or Path(job["executable_path"]) != executable or job["executable_bytes"] != plan["executable"]["bytes"]
             or job["timeout_seconds"] != timeout or job["max_job_memory_bytes"] != host_limit
             or positive_int(job, "peak_job_memory_bytes") > host_limit):
@@ -200,7 +213,7 @@ def verify(plan_path, plan_sha, job_path, log_path, observations_path):
             or positive_int(preflight, "gpu_free_bytes") < gpu_free):
         raise ValueError("host and GPU observations do not meet the approved admission limits")
     worker_binding = (check_gguf_admission(observations_path.parent, observations, plan_sha, started, max_preflight_age)
-                      if "gguf_cpu_run" in plan else {})
+                      if is_gguf else {})
     samples = observations["device_memory_samples"]
     if not isinstance(samples, list) or not samples or any(
             not started <= timestamp(sample["observed_at_utc"]) <= ended for sample in samples):

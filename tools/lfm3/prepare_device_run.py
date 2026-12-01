@@ -46,18 +46,7 @@ def prepare(plan_path, plan_sha, cuda_runtime):
 
     handoff = plan["cpu_handoff"]
     _, case, reference = baseline(Path(handoff["path"]), handoff["sha256"])
-    cpu_run = plan["gguf_cpu_run"]
-    cpu_args, package = gguf_cpu_arguments(cpu_run, case, reference)
-    trace_args = ["--tokens", ",".join(map(str, case["tokens"])),
-                  "--probes", ",".join(map(str, case["probes"])),
-                  "--context", str(case["context"]), "--chunk", str(case["candidate"]["chunk"]), "--check-cache"]
-    if not isinstance(cpu_args, list) or cpu_args[4:] != trace_args:
-        raise ValueError("expected the unchanged GGUF CPU command for the frozen case")
-    job = cpu_run["job"]
-    cpu_terminal = bound_object(Path(job["path"]), job["sha256"])
-    if (cpu_terminal["arguments_redacted"] is not False or cpu_terminal["arguments"] != cpu_args
-            or cpu_terminal["concurrency_scope"] != "Executable"):
-        raise ValueError("retained CPU Job command differs from the frozen GGUF CPU plan")
+    cpu_args, package = gguf_cpu_arguments(plan["gguf_cpu_run"], case, reference)
     package_path = Path(package["path"])
     if (not package_path.is_absolute()
             or identity(package_path / "manifest.json")["sha256"] != package["manifest_sha256"]):

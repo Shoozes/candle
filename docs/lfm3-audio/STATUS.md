@@ -71,12 +71,37 @@ loader was restored. CUDA parity, reset, and packed VRAM residency remain
 unverified. The 24 held-out cases stayed sealed.
 [CUDA disposition](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cuda-streaming-20261130/cap-disposition.json).
 
+The warmed model-free control bound the loaded `cudart`, cuBLAS, and cuRAND
+DLLs by path and SHA-256. After generating random values and running a small
+matrix multiply, it held 263 of 286 zero-filled allocations live. CUDA refused
+allocation 264 (60 MiB), corresponding to `model.layers.8.feed_forward.w3.weight`
+in the checked GGUF load order. Peak Job commit was 7,501,012,992 bytes under the
+7 GiB cap, with 14.5 MiB of Job headroom and 7.52 GiB peak sampled device-wide
+VRAM. The child and wrapper returned `3`, and the Job and helper processes
+released. Completing the synthetic set at the measured non-weight commit
+projects to 7.325 GiB. Candle's peak during model loading and inference
+requires its own proof.
+[Warmed allocation receipt](D:/Compact_Evidence/candle/runs/lfm3-gguf-cuda-initialized-allocation-20261130/measured-runtime/closeout.json) ·
+[Allocation inventory review](D:/Compact_Evidence/candle/runs/lfm3-gguf-cuda-initialized-allocation-20261130/measured-runtime/allocation-inventory-review.json).
+
+The approved 8 GiB model-free control held all 286 warmed zero-filled
+allocations together, totaling 6,855,732,224 bytes. Peak Job commit was
+7,836,491,776 bytes (7.30 GiB), and sampled device-wide VRAM peaked at 7.74 GiB
+under the 16 GiB ceiling. Fresh admission verified nine GenAce workers and
+the 2 GiB host reserve. The child and launcher both exited `0`, and the
+Job released. The next gate is numerical parity and actual model memory
+measurement under a separately selected plan.
+[8 GiB capacity receipt](D:/Compact_Evidence/candle/runs/lfm3-gguf-cuda-capacity-8g-prep-20261130/closeout.json).
+
 The [checkout runner](TERNARY.md#verify-an-owned-packed-cuda-run-offline)
 prepared the retained GGUF CUDA plan against the verified CPU Job without
 launching a workload. The model-free Windows fixtures covered a host-floor
 refusal before attempt creation, successful child exit, child failure,
 sampled VRAM stop, and sampler failure. Each launched fixture released.
-The terminal format and offline parity verifier are unchanged.
+The local CUDA preparer and offline verifier now check the same frozen GGUF
+CPU command against the retained Job. The verifier also compares the sealed
+CUDA arguments to the actual Job command. Model-free receipt controls cover
+missing and different plan arguments.
 [Reproduction proof](D:/Compact_Evidence/candle/runs/lfm3-gguf-runner-20261130/closeout.json).
 
 The [scale-derivative contract](TERNARY.md#export-and-verify-a-gguf-scale-derivative)
@@ -96,9 +121,11 @@ regression proof.
 [Cleanup verification](D:/Compact_Evidence/candle/runs/lfm3-gguf-review-cleanup-20261130/closeout.json).
 
 The Candle-side [checkpoint exchange](TERNARY.md#check-a-recovery-checkpoint-exchange)
-passed with a local 224-byte synthetic projection. The reference fixture
-reloaded a saved midpoint, produced byte-identical raw payloads, and exported
-the same derivative bytes. Native Windows CPU replay moved the selected
+passed with a local 224-byte synthetic projection. After reloading step 1 at
+scale `0.375`, the next update matched the uninterrupted scale `0.4375` and
+projection `1778`. The stale starting scale produced `0.375` and `1524`.
+Both valid branches produced byte-identical raw payloads and the canonical
+derivative. The retained native Windows CPU replay moved the selected
 output from 1016 to 2032 while three controls stayed exact. The paired
 exporter refused mismatched and aliased files. The independent GenUni
 checkpoint and outputs are the remaining exchange inputs.
@@ -131,7 +158,7 @@ scratch, loading and export transients. The process check was blocked by
 existing Python processes. A fresh quiet-host check is required before a
 model run. No full mixed export or inference ran. The CPU loader and
 independent packed arithmetic oracle are covered by the
-[frozen packet](#lfm3-17b-single-w3-cpu-parity-packet).
+[frozen packet](HISTORY.md#single-w3-windows-cpu-packet-and-admission-history).
 [Admission receipt](D:/Compact_Evidence/candle/runs/lfm3-real-admission-20261129/admission.json).
 
 ## Offline packed text fixture
@@ -792,3 +819,5 @@ AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-scale-derivative | cha
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-review-cleanup | change=record admission regression repairs and retained-plan compatibility
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-scale-exchange | change=record the paired synthetic export and native replay
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-scale-exchange-intake | change=record the externally supplied fixture intake proof
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cuda-command-recheck | change=record the check shared by offline verification and preparation
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cuda-initialized-allocation | change=record the warmed allocator outcome and process release

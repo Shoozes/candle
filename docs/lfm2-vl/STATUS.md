@@ -22,16 +22,24 @@ raw-bundle CPU run passed at 7 GiB under the verified GenAce worker exception.
 The unchanged GGUF matched the raw run exactly at the same cap and with its
 own verified worker admission. The GGUF CUDA build passed. Both approved
 4090 runs failed during CUDA allocation near the 7 GiB Job cap and released.
+The [warmed control](../lfm3-audio/STATUS.md) reproduced that limit with all
+three loaded CUDA libraries bound. The 8 GiB synthetic control held all 286
+warmed allocations together and released. Numerical parity and model memory
+measurement remain in the [LFM3 queue](../lfm3-audio/TODO.md#lfm3-single-w3-follow-ups).
 The [checkout runner](../lfm3-audio/TERNARY.md#verify-an-owned-packed-cuda-run-offline)
 now prepares the selected plan offline and has model-free lifecycle proof.
 The [LFM3 scale-derivative contract](../lfm3-audio/TERNARY.md#export-and-verify-a-gguf-scale-derivative)
 passed synthetic CPU admission and packed projection tests against its parent
 binding. Real-model derivative parity remains separate from that result.
-The follow-up recheck repaired derivative JSON admission and added an exact
-CPU Job command check to the offline CUDA preparer.
+The follow-up recheck repaired derivative JSON admission. The local CUDA
+preparer and offline verifier both check the exact retained GGUF CPU
+command. The offline verifier also requires the sealed CUDA arguments to
+match the Job command.
 The Candle-side [scale exchange](../lfm3-audio/TERNARY.md#check-a-recovery-checkpoint-exchange)
-passed paired synthetic export, fixture intake, and native replay. GenUni
-producer evidence remains pending.
+passed paired synthetic export, fixture intake, and native replay. The
+checkpoint test now verifies the intermediate scale and projection before
+comparing the unchanged derivative bytes. GenUni producer evidence remains
+pending.
 
 Published Candle `b6ebaad7` includes the four [packed CPU formats](../fork-compat/BONSAI_CPU.md),
 original Qwen3 packed text fixtures and the Bonsai hybrid CPU transform

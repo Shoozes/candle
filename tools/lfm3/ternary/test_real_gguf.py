@@ -207,16 +207,29 @@ class RealGgufTest(TestCase):
             # Gradient of half the squared projection error, normalized by gain squared.
             return scale - rate * (gain * scale - target) / gain
 
+        def continue_fit(scale):
+            next_scale = fit_step(scale, 0.5)
+            return next_scale, gain * next_scale
+
         checkpoint = self.root / "training-fixture.json"
         midpoint = fit_step(initial_scale, 0.5)
         self.assertEqual(midpoint, 0.375)
         write_json(checkpoint, {"parent_manifest_sha256": parent, "active_block": 0, "master_scale": midpoint, "step": 1})
         saved, _ = read_object(checkpoint)
         self.assertEqual((saved["parent_manifest_sha256"], saved["active_block"], saved["step"]), (parent, 0, 1))
+        self.assertEqual(saved["master_scale"], 0.375)
+
+        uninterrupted = continue_fit(midpoint)
+        resumed = continue_fit(saved["master_scale"])
+        self.assertEqual(uninterrupted, (0.4375, 1778.0))
+        self.assertEqual(resumed, uninterrupted)
+        stale = continue_fit(initial_scale)
+        self.assertEqual(stale, (0.375, 1524.0))
+        self.assertNotEqual(stale, uninterrupted)
 
         before = self.root / "retuned.ptq1"
         after = self.root / "reloaded.ptq1"
-        for path, start in ((before, midpoint), (after, saved["master_scale"])):
+        for path, start in ((before, uninterrupted[0]), (after, resumed[0])):
             fitted = bytearray(original)
             struct.pack_into("<e", fitted, 26, fit_step(start, 1.0))
             path.write_bytes(fitted)

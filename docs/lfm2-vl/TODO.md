@@ -19,8 +19,9 @@ were verified. Completed release proof is in
 The pinned single-w3 raw bundle and unchanged GGUF matched on Windows CPU.
 The Candle side of the synthetic scale recovery exchange passed. The next
 input is the GenUni checkpoint reload proof and its two packed outputs.
-The frozen RTX 4090 trace remains blocked at CUDA allocation under
-the 7 GiB Windows Job cap. [LFM3 owner queue](../lfm3-audio/TODO.md#lfm3-single-w3-follow-ups).
+The warmed allocation control held all 286 synthetic allocations at 8 GiB.
+The next Candle gate is a fresh RTX 4090 numerical parity plan with actual
+model memory measurement. [LFM3 owner queue](../lfm3-audio/TODO.md#lfm3-single-w3-follow-ups).
 
 ### Bonsai packed text follow-ups
 

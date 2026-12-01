@@ -312,9 +312,11 @@ has eight blocks. For the exchange fixture, fit only scale slot 0 from
 whose first 128 inputs are `127` and whose remaining inputs are zero. The
 expected output moves from `1016` to `2032`. The second probe puts `127`
 in inputs 128 through 255 and leaves both outputs unchanged. The Python
-fixture saves a midpoint checkpoint and compares uninterrupted fitting
-with fitting after reload. The Windows native test consumes the resulting
-canonical derivative and the same packed parent.
+fixture restores step `1` at scale `0.375`. A rate-`0.5` update must yield
+scale `0.4375` and projection `1778` in both branches. Continuing from the
+stale initial scale instead yields `0.375` and `1524`. Both valid branches
+then finish at `0.5`. The Windows native test consumes the canonical
+derivative and the same packed parent.
 
 Use the fixture intake command on the producer's two raw outputs. It checks
 the producer's selected synthetic parent digest and derives the v1 record
@@ -352,6 +354,25 @@ original [plan and runner](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-c
 remain bound to their historical attempt. Use a new evidence directory for a
 separately approved replay. The frozen profile uses a 7 GiB Job cap, 2 GiB
 host reserve, and a 16 GiB sampled device-wide VRAM stop threshold.
+
+The [warmed allocation control](D:/Compact_Evidence/candle/runs/lfm3-gguf-cuda-initialized-allocation-20261130/measured-runtime/closeout.json)
+uses the checked GGUF allocation order and zero-filled buffers. Its
+[inventory review](D:/Compact_Evidence/candle/runs/lfm3-gguf-cuda-initialized-allocation-20261130/measured-runtime/allocation-inventory-review.json)
+derives dense F32 sizes from the header and places the packed projection
+last, matching the loader. Use the
+retained `build-control.cmd` for the pinned MSVC producer. Run
+`python -B verify-control.py` in that evidence directory to verify the result.
+Bind the loaded DLL paths and SHA-256 values and read the runtime API version
+from the selected DLL. That exact `cudart` reports `13040`, while the installed
+13.3 headers define `13030`. For a new control, bind its Job cap in both the
+plan and the diagnostic's check of the active Windows Job. Use a fresh
+evidence directory and admission.
+
+The [8 GiB control](D:/Compact_Evidence/candle/runs/lfm3-gguf-cuda-capacity-8g-prep-20261130/closeout.json)
+passed preparation and held the complete warmed set through `invoke-control.ps1`.
+Use `verify-control.py --plan-sha256` with the receipt's plan digest in the
+evidence directory to recheck the consumed result. The model parity plan
+selects its own Job cap and records the actual inference peak.
 
 ```powershell
 pwsh -NoProfile -File scripts/lfm3/run-gguf-cuda.ps1 `
@@ -417,10 +438,12 @@ exception adds `worker-admission.json` beside the observations and
 The verifier reads the approval one directory above the observations.
 
 Run `python -B -m tools.lfm3.verify_device_run verify --help` for the plan,
-Job, log, observations, and output arguments. The verifier extracts the
-candidate report from the hashed Job log, checks reset, placement, storage,
-tied allocation, and cleanup, then compares it against the CPU report. Keep
-the first terminal evidence even when a check fails.
+Job, log, observations, and output arguments. For GGUF it checks the
+retained CPU command, the CUDA plan arguments, and the actual CUDA Job
+command against the same frozen trace. It extracts the candidate report
+from the hashed Job log, checks reset, placement, storage, tied allocation,
+and cleanup, then compares it against the CPU report. Keep the first
+terminal evidence even when a check fails.
 
 Exercise the model-free acceptance and refusal cases with
 `python -B -m unittest tools.lfm3.test_device_run`. Under PowerShell 7, run

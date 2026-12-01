@@ -33,37 +33,30 @@ The raw bundle and unchanged GGUF passed the frozen Windows CPU comparison.
   Candle's [paired export and native replay](TERNARY.md#check-a-recovery-checkpoint-exchange)
   passed with the local fixture. GenUni owns the scale-only fit and checkpoint
   reload. The producer return needs the synthetic parent digest, checkpoint
-  and reload receipt, and two independently written raw PTQ1_0 payloads.
+  digest, source and configuration identities, reload and terminal receipts,
+  and two independently written raw PTQ1_0 payloads.
   Check the submitted bytes with `verify-scale-recovery-fixture` and inspect
-  the producer receipt. Done when those outputs export the same derivative
-  bytes and Candle reproduces the expected packed projection using the same
-  objective.
+  the producer receipt. Done when the receipt shows restored step `1` at
+  scale `0.375`, the next rate-`0.5` update matches `0.4375` and projection
+  `1778` in both branches, and the stale-state control gives `0.375` and `1524`.
+  Both outputs must export the canonical derivative and reproduce the packed
+  projection `2032` with all other parent bytes preserved.
   After the synthetic exchange, the real derivative needs its own native
   CPU trace against an independent reference using the same derivative and
   its own quality evidence. Compact execution and native generation require
   separate capability proof. Keep the 24-case lock sealed for exact replay
   and use a fresh final split for new policy choices.
-- **Blocked — single-w3 GGUF CUDA runtime at 7 GiB.** The Windows CUDA build
-  and five CLI tests passed. The [resealed 4090 plan](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cuda-20261130/runtime-plan-v2.json)
-  keeps the compiled executable, pinned GGUF, verified CPU Job, and GPU. Its
-  verifier requires integer byte counters in the retained host report.
-  The [native admission control](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cuda-20261130/native-admission-control/check.json)
-  verified all 286 tensors through that executable before model allocation.
-  Both approved 4090 attempts admitted only freshly verified GenAce workers
-  and released after CUDA allocation failed. The [allocation controls](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cuda-streaming-20261130/cap-disposition.json)
-  reproduced the failure with cuBLAS and cuRAND initialized. Before another
-  model run, prove the full weight allocation with an initialized CUDA context
-  under the same 7 GiB Job cap, 2 GiB host reserve, and 16 GiB VRAM ceiling.
-  Bind the resolved cuBLAS and cuRAND DLL identities in that proof. The
-  retained plan's runtime digest covers `cudart64_13.dll`. Static inspection
-  of the executable also found imports of `cublas64_13.dll` and `curand64_10.dll`.
-  Use the [bounded CUDA runner](TERNARY.md#verify-an-owned-packed-cuda-run-offline)
-  with fresh worker verification and keep the 24 held-out cases sealed. The
-  [stop control](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cuda-20261130/gpu-stop-control.json)
-  verified process cleanup and retention of the sample that triggered a stop.
-  Done when all five top IDs match and all 40 selected logits are within
-  `0.001` across prefill and cached decode, reset and packed GPU residency
-  verify, and the bounded Job releases its processes.
+- **Next Candle task — single-w3 GGUF CUDA numerical parity.** The
+  [8 GiB synthetic capacity control](D:/Compact_Evidence/candle/runs/lfm3-gguf-cuda-capacity-8g-prep-20261130/closeout.json)
+  held all 286 warmed allocations together and released. Bind a fresh model
+  plan to the unchanged GGUF, exact CPU reference, current verifier, and
+  runtime cohort. Select the model Job cap separately, retain the failed
+  attempts, and use the [bounded CUDA runner](TERNARY.md#verify-an-owned-packed-cuda-run-offline)
+  with fresh worker verification. Record the model's measured Job peak and
+  sampled device usage. Keep the 24 held-out cases sealed. Done when
+  all five top IDs match and all 40 selected logits are within `0.001` across
+  prefill and cached decode, reset and packed GPU residency verify, and the Job
+  releases its processes.
 - A future [generic sensitivity replay](TERNARY.md#run-the-lfm3-17b-ffn-sensitivity-pilot)
   needs its own selection and a CPU completion record bound to the current
   producer and the same reference source bytes. The existing single-w3
@@ -132,3 +125,5 @@ AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-scale-derivative | cha
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-review-cleanup | change=put the runnable synthetic exchange first and clarify the blocked CUDA prerequisites
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-scale-exchange | change=record the complete Candle-side proof and the remaining GenUni producer handoff
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-scale-exchange-intake | change=route the pending producer artifacts through the verified fixture intake
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cuda-command-recheck | change=queue initialized allocation before numerical parity with a fresh verifier binding
+AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cuda-initialized-allocation | change=advance the CUDA queue from measured capacity failure to a qualified memory change

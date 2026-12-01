@@ -1,5 +1,17 @@
 # LFM3-Audio completion history
 
+## Single-w3 warmed CUDA allocation control at 8 GiB
+
+The RTX 4090 control held the checked GGUF's 286 zero-filled allocations
+together after warming cuBLAS and cuRAND. The loaded CUDA DLLs matched the
+selected paths and hashes. Peak Windows Job commit was 7,836,491,776 bytes
+under the 8 GiB cap. Sampled device-wide VRAM peaked at 7.74 GiB under the
+16 GiB ceiling. Nine GenAce workers passed fresh verification. The child
+and launcher both exited `0`, and the Job released. The separate full-model
+CUDA comparison and its actual memory measurements remain in the
+[LFM3 queue](TODO.md#lfm3-single-w3-follow-ups).
+[8 GiB capacity receipt](D:/Compact_Evidence/candle/runs/lfm3-gguf-cuda-capacity-8g-prep-20261130/closeout.json).
+
 ## Single-w3 synthetic recovery intake verified on Windows
 
 The local fixture produced byte-identical packed payloads before and after

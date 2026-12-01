@@ -115,6 +115,7 @@ class DeviceRunTest(unittest.TestCase):
                   "log_sha256": log["sha256"], "gguf_package": package}
         parity_path = root / "cpu-parity.json"
         self.plan["gguf_cpu_run"] = {"plan": cpu_plan, "job": job, "log": log, "parity": self.put(parity_path, parity)}
+        self.plan["arguments"] = [*self.cpu_args, "--cuda", str(self.device["ordinal"])]
         self.log, self.job_path = cuda_log, cuda_job
         self.plan_sha = self.put(self.plan_path, self.plan)["sha256"]
         return package, parity, parity_path
@@ -156,11 +157,15 @@ class DeviceRunTest(unittest.TestCase):
         ))
         with self.assertRaisesRegex(ValueError, "unchanged GGUF CPU command"):
             prepare(self.plan_path, self.plan_sha, runtime)
+        with self.assertRaisesRegex(ValueError, "unchanged GGUF CPU command"):
+            self.check()
 
     def test_prepare_rejects_a_cpu_job_with_a_different_command(self):
         runtime, _ = self.prepare_fixture_plan(extra_job_args=("--chunk", "2"))
         with self.assertRaisesRegex(ValueError, "retained CPU Job command differs"):
             prepare(self.plan_path, self.plan_sha, runtime)
+        with self.assertRaisesRegex(ValueError, "retained CPU Job command differs"):
+            self.check()
 
     @unittest.skipUnless(sys.platform == "win32" and shutil.which("pwsh"), "requires Windows and PowerShell 7")
     def test_windows_runner_refuses_host_floor_without_claiming_the_attempt(self):
@@ -197,6 +202,18 @@ class DeviceRunTest(unittest.TestCase):
                         "commit_headroom_bytes": 41, "gpu_free_bytes": 22}}
         self.seal_run(job_updates={"concurrency_scope": "Executable"}, observation_updates=observations)
         self.assertEqual(self.check()["assets"], package)
+
+        correct_arguments = self.plan.pop("arguments")
+        for arguments in (None, [*correct_arguments, "--verify-real-inputs"]):
+            with self.subTest(cuda_arguments=arguments):
+                if arguments is not None:
+                    self.plan["arguments"] = arguments
+                self.plan_sha = self.put(self.plan_path, self.plan)["sha256"]
+                self.seal_run(job_updates={"concurrency_scope": "Executable"}, observation_updates=observations)
+                with self.assertRaisesRegex(ValueError, "CUDA arguments must equal"):
+                    self.check()
+        self.plan["arguments"] = correct_arguments
+        self.plan_sha = self.put(self.plan_path, self.plan)["sha256"]
 
         for section, field, value in (("physical_memory", "available_physical_bytes", 40.0),
                                       ("committed_memory", "headroom_bytes", 41.0)):
