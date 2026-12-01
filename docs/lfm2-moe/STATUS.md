@@ -393,13 +393,30 @@ The released model's tokenizer reproduced both frozen prompts and both
 eight-token continuation prefixes without reading the weight payload.
 Candle estimated 9,694,626,816 live bytes at 512 positions. The owned
 reference link binds the actual compiler, cache, source and executable.
-The sealed packet passed model-free readback. Stock host admission stopped
-on concurrent build and Python processes before opening a Job. The one CPU
-attempt remains available after fresh admission.
+The sealed packet passed model-free readback and ran the arithmetic pair
+under the owner-approved capacity admission. Both CPU Jobs exited cleanly
+and reproduced their own reset traces. Candle retained 7,296 packed expert
+matrices and 8,427,405,312 packed bytes. The prefill selected-logit maximum
+error was 0.27059 against the 0.25 ceiling. The first top-token disagreement
+was cached decode position 2, with reference token 5141 and Candle token
+6986. The consumed packet stopped before the Unicode pair.
+Offline regrading reproduced both failure points from the original owned
+logs. The full arithmetic trace had a selected-logit maximum error of
+0.82281 and RMS error of 0.27059.
 [Packet receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-sealed-cpu-20261201/summary.json)
-and [admission receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cpu-admission-20261201/summary.json).
+and [terminal receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cpu-capacity-20261201/summary.json).
 The [runtime queue](../lfm2-vl/TODO.md#separate-follow-up--lfm25-24b-a2b-qad-qualification)
-owns the CPU attempt and the subsequent CUDA decision.
+owns divergence isolation and the subsequent CUDA decision.
+
+The follow-up trace reproduced both engines' original arithmetic prefill
+logits exactly and aligned 49 checkpoints across the same 37 tokens.
+Embeddings and layer 0 operator-normalization matched bit-for-bit. The
+first differing checkpoint was the layer 0 ShortConv output, before
+the first routed block. Its max absolute error was 0.00209966 and RMS
+was 0.00025048 over 75,776 values. Both owned CPU Jobs exited 0 and
+released their processes. Replay the layer 0 ShortConv operations on
+common inputs to isolate the responsible step.
+[Prefill trace and Job receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-trace-20261201/summary.json).
 
 ## Implementation and retained proof
 

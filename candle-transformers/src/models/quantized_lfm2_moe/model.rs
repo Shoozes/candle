@@ -440,7 +440,12 @@ impl ModelWeights {
             .embedding(&ids.flatten_all()?.contiguous()?)?
             .reshape((batch, length, self.metadata.embedding_length))
     }
-    fn chunk(&mut self, embeds: &Tensor, position: usize) -> Result<Tensor> {
+    fn chunk(
+        &mut self,
+        embeds: &Tensor,
+        position: usize,
+        observe: &mut impl FnMut(&str, Option<usize>, &Tensor) -> Result<()>,
+    ) -> Result<Tensor> {
         let (_, length, _) = embeds.dims3()?;
         let mask = if length == 1 {
             None
@@ -452,14 +457,31 @@ impl ModelWeights {
             )?)
         };
         let mut x = embeds.clone();
-        for layer in &mut self.layers {
-            x = (&x
-                + layer.mixer.forward(
-                    &forward_norm(&layer.norm, &x)?,
-                    mask.as_ref(),
-                    position,
-                )?)?;
-            x = (&x + layer.ff.forward(&forward_norm(&layer.ffn_norm, &x)?)?)?;
+        for (index, layer) in self.layers.iter_mut().enumerate() {
+            let mixer = {
+                let norm = forward_norm(&layer.norm, &x)?;
+                if index < 3 {
+                    observe("mixer_norm", Some(index), &norm)?;
+                }
+                layer.mixer.forward(&norm, mask.as_ref(), position)?
+            };
+            if index < 3 {
+                observe("mixer_output", Some(index), &mixer)?;
+            }
+            x = (&x + mixer)?;
+            let ffn = {
+                let norm = forward_norm(&layer.ffn_norm, &x)?;
+                if index < 3 {
+                    observe("after_mixer", Some(index), &x)?;
+                    observe("ffn_norm", Some(index), &norm)?;
+                }
+                layer.ff.forward(&norm)?
+            };
+            if index < 3 {
+                observe("ffn_output", Some(index), &ffn)?;
+            }
+            x = (&x + ffn)?;
+            observe("residual", Some(index), &x)?;
         }
         let hidden = self
             .norm
@@ -469,6 +491,31 @@ impl ModelWeights {
         forward_matrix(&self.head, &hidden)
     }
     pub fn forward_embeds(&mut self, embeds: &Tensor, position: usize) -> Result<Tensor> {
+        self.forward_embeds_observed(embeds, position, &mut |_, _, _| Ok(()))
+    }
+
+    /// Observe one bounded CPU prefill using the same layer operations as ordinary inference.
+    #[doc(hidden)]
+    pub fn trace_cpu_prefill(
+        &mut self,
+        ids: &Tensor,
+        mut observe: impl FnMut(&str, Option<usize>, &Tensor) -> Result<()>,
+    ) -> Result<Tensor> {
+        let (batch, length) = ids.dims2()?;
+        if !ids.device().is_cpu() || batch != 1 || length == 0 || length > PREFILL_CHUNK {
+            candle::bail!("LFM2-MoE trace requires one nonempty CPU prefill chunk");
+        }
+        let embeds = self.embed_tokens(ids)?;
+        observe("embeddings", None, &embeds)?;
+        self.forward_embeds_observed(&embeds, 0, &mut observe)
+    }
+
+    fn forward_embeds_observed(
+        &mut self,
+        embeds: &Tensor,
+        position: usize,
+        observe: &mut impl FnMut(&str, Option<usize>, &Tensor) -> Result<()>,
+    ) -> Result<Tensor> {
         let result = (|| {
             let (batch, length, h) = embeds.dims3()?;
             let end = position
@@ -492,6 +539,7 @@ impl ModelWeights {
                 output = Some(self.chunk(
                     &embeds.narrow(1, start, (length - start).min(PREFILL_CHUNK))?,
                     position + start,
+                    observe,
                 )?);
             }
             self.position = end;

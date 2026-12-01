@@ -150,6 +150,11 @@ headroom before each child. Keep the two GiB between the ceiling and admission
 floor, the 240-second child limit and the 1,020-second overall wall limit.
 Retain the host admission and enforce the overall deadline in the controller.
 Record the observed peak and release alongside the effective limits.
+For the owner-approved QAD-Q2 CPU attempt, use the fresh memory readings
+and model-process census. Unrelated Python and build activity is recorded
+and does not veto admission when both floors pass. Check for active MoE
+processes and rehash the planned executable before launch.
+[F-0050 QAD-Q2 follow-up](../lfm2-vl/FAILURE_LOG.md#q-why-did-a-busy-host-block-the-24b-cpu-packet-with-ram-to-spare).
 
 ~~~powershell
 python -B tools/lfm2_moe/compare_probes.py `
@@ -161,10 +166,28 @@ logits, maximum absolute cross-runtime difference at most 0.25 and RMS at
 most 0.08. Each runtime's reset replay must reproduce its own selected logits
 and top IDs exactly. These are predeclared acceptance ceilings for the
 independent F32 CPU reduction schedules with identical packed Q2/Q4 weights.
+On failure, the grader reports the aggregate logit errors, the first
+position over the absolute ceiling, and the first top-token disagreement
+when present. Position 0 is the prefill output.
 Real-checkpoint acceptance still has to meet them. The comparator also checks
 the four owned Job terminals, log hashes, serialized timestamps and Candle's
 7,296 loaded packed expert matrices. The scope covers selected logits at
 these exact probe IDs.
+
+### Bounded CPU prefill trace
+
+The GGUF example accepts `--prefill-trace <new-directory>` with a CPU prompt
+and `--logit-probe-ids`. It observes the ordinary prefill with one prompt
+chunk, writes little-endian F32 values and a manifest, and stops before
+decode. The trace includes prompt embeddings, intermediate checkpoints in
+layers 0–2 and block residuals within a 128 MiB output limit.
+
+On the pinned llama.cpp graph, select callback names exactly to avoid
+capturing reshaped views as separate outputs. In this graph the
+`model.layers.{}.ffn_out-N` name labels the FFN-normalized input. Align it
+with Candle's `ffn_norm-N`. Compare the selected final prefill logits in
+each trace against its retained qualification log before grading upstream
+boundaries.
 
 ---
 AI-edited: 2026-11-13 | agent=Codex/root | task=lfm2-moe-prefill-review | change=document example package build inputs in the packet inventory

@@ -46,7 +46,7 @@ def select_case(inputs, name, native_revision):
     return matches[0]
 
 
-def compare(reference, candidate, case, probe_ids, reference_revision):
+def compare(reference, candidate, case, probe_ids, reference_revision, *, diagnostics=False):
     prompt = token_ids(case["prompt_ids"], "frozen prompt")
     forced = token_ids(case["forced_ids"], "frozen continuation")
     ids = token_ids(probe_ids, "frozen logit probes")
@@ -75,20 +75,26 @@ def compare(reference, candidate, case, probe_ids, reference_revision):
                 raise ValueError("probe logit shape mismatch")
             if any(type(value) not in (int, float) or not math.isfinite(value) for value in row):
                 raise ValueError("nonfinite or nonnumeric probe logit")
-    for position, (reference_id, candidate_id) in enumerate(zip(reference["probe_top1"], candidate["probe_top1"])):
-        if reference_id != candidate_id:
-            raise ValueError(
-                f"teacher-forced next-token selections differ at zero-based position {position} "
-                f"(reference={reference_id}, candidate={candidate_id})"
-            )
-    differences = [abs(x - y) for left, right in zip(reference["probe_logits"], candidate["probe_logits"])
-                   for x, y in zip(left, right)]
+    top1_error = next((
+        f"teacher-forced next-token selections differ at zero-based position {position} "
+        f"(reference={reference_id}, candidate={candidate_id})"
+        for position, (reference_id, candidate_id) in enumerate(zip(reference["probe_top1"], candidate["probe_top1"]))
+        if reference_id != candidate_id
+    ), None)
+    if top1_error is not None and not diagnostics:
+        raise ValueError(top1_error)
+    rows = [[abs(x - y) for x, y in zip(left, right)]
+            for left, right in zip(reference["probe_logits"], candidate["probe_logits"])]
+    differences = [value for row in rows for value in row]
     if not all(math.isfinite(value) for value in differences):
         raise ValueError("nonfinite probe logit difference")
-    return dict(status="passed", case=case["name"], positions=len(forced), logits=len(differences),
-                reference_revision=reference_revision, exact_top1=True,
-                max_absolute_logit_difference=max(differences),
-                rms_logit_difference=math.hypot(*differences) / math.sqrt(len(differences)))
+    result = dict(status="failed" if top1_error else "passed", case=case["name"], positions=len(forced),
+                  logits=len(differences), reference_revision=reference_revision, exact_top1=top1_error is None,
+                  max_absolute_logit_difference=max(differences),
+                  rms_logit_difference=math.hypot(*differences) / math.sqrt(len(differences)))
+    if diagnostics:
+        result.update(top1_error=top1_error, row_max_absolute=[max(row) for row in rows])
+    return result
 
 
 def main():

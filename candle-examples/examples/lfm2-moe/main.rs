@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     fs::File,
+    io::{BufWriter, Write},
     path::{Component, Path, PathBuf},
     time::Instant,
 };
@@ -43,6 +44,9 @@ struct Args {
     logit_probe_ids: Option<PathBuf>,
     #[arg(long)]
     reset_replay: bool,
+    /// Write selected F32 layer tensors from a single GGUF CPU prefill.
+    #[arg(long)]
+    prefill_trace: Option<PathBuf>,
 }
 
 enum Backend {
@@ -180,10 +184,73 @@ fn native_files(root: &Path) -> Result<Vec<PathBuf>> {
         .collect()
 }
 
+fn trace_prefill(
+    model: &mut quantized_lfm2_moe::ModelWeights,
+    output: &Path,
+    input: &[u32],
+    probe_ids: &[u32],
+) -> Result<()> {
+    std::fs::create_dir(output)?;
+    let ids = Tensor::new(input, &Device::Cpu)?.unsqueeze(0)?;
+    let mut files = Vec::new();
+    let mut written = 0usize;
+    let logits = model.trace_cpu_prefill(&ids, |stage, layer, value| {
+        let bytes = value
+            .elem_count()
+            .checked_mul(std::mem::size_of::<f32>())
+            .and_then(|bytes| written.checked_add(bytes));
+        match bytes {
+            Some(bytes) if bytes <= 128 * 1024 * 1024 => written = bytes,
+            _ => candle::bail!("LFM2-MoE prefill trace exceeds 128 MiB"),
+        }
+        let name = match layer {
+            Some(layer) => format!("{stage}-{layer}"),
+            None => stage.to_owned(),
+        };
+        let file = format!("{name}.f32le");
+        let output = File::create_new(output.join(&file)).map_err(candle::Error::wrap)?;
+        let mut output = BufWriter::new(output);
+        for item in value.flatten_all()?.to_vec1::<f32>()? {
+            output
+                .write_all(&item.to_le_bytes())
+                .map_err(candle::Error::wrap)?;
+        }
+        output.flush().map_err(candle::Error::wrap)?;
+        files.push(serde_json::json!({"name":name,"file":file,"shape":value.dims()}));
+        Ok(())
+    })?;
+    let selected = logits
+        .squeeze(0)?
+        .index_select(&Tensor::new(probe_ids, &Device::Cpu)?, 0)?
+        .to_vec1::<f32>()?;
+    let result = serde_json::json!({
+        "architecture":"lfm2moe","device":"cpu","input_token_ids":input,
+        "top1":logits.argmax(1)?.to_vec1::<u32>()?.first().context("missing prefill logits")?,
+        "probe_token_ids":probe_ids,"probe_logits":selected,"tensors":files
+    });
+    serde_json::to_writer_pretty(File::create_new(output.join("manifest.json"))?, &result)?;
+    println!(
+        "{}",
+        serde_json::json!({"prefill_tokens":input.len(),"trace_tensors":files.len(),"trace_bytes":written})
+    );
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args = Args::parse();
     if args.reset_replay && (args.context != 512 || args.cuda.is_some() || args.gguf.is_none()) {
         bail!("--reset-replay requires --gguf, --context 512, and CPU")
+    }
+    if args.prefill_trace.is_some()
+        && (args.gguf.is_none()
+            || args.cuda.is_some()
+            || args.inspect
+            || args.tokenize_only
+            || args.reset_replay
+            || args.teacher_forced_ids.is_some()
+            || args.logit_probe_ids.is_none())
+    {
+        bail!("--prefill-trace requires a GGUF CPU prefill and --logit-probe-ids");
     }
     if args.context == 0 || args.max_new_tokens == 0 || args.max_new_tokens > 2048 {
         bail!("require positive context and 1..=2048 output tokens")
@@ -330,6 +397,12 @@ fn main() -> Result<()> {
         }
     };
     let load_seconds = load_start.elapsed().as_secs_f64();
+    if let Some(output) = &args.prefill_trace {
+        if let Backend::Gguf(model) = &mut model {
+            return trace_prefill(model, output, &input, &probe_ids);
+        }
+        bail!("--prefill-trace requires a GGUF model");
+    }
     let first = run_pass(
         &mut model,
         &input,

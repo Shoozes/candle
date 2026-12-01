@@ -23,10 +23,8 @@
 
 ## Remaining gates in order
 
-For the separate 24B QAD-Q2 line, qualify the local pinned checkpoint using
-the linked CPU probes and the reviewed
-[CPU-only packet](QUALIFICATION.md#qad-q2-windows-cpu-qualification).
-Use the
+For the separate 24B QAD-Q2 line, isolate the first differing operation
+inside layer 0 ShortConv before selecting a successor CPU attempt. Use the
 [QAD-Q2 qualification queue](../lfm2-vl/TODO.md#separate-follow-up--lfm25-24b-a2b-qad-qualification)
 for the next runtime selection and CUDA sequencing.
 

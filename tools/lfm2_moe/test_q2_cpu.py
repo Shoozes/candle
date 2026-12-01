@@ -267,6 +267,8 @@ class Q2PacketTest(unittest.TestCase):
             (lambda r, j: r.update(probe_logits=[[v + 100 for v in row] for row in r["probe_logits"]]), "reset logits diverged"),
             (lambda r, j: (r["probe_logits"][0].__setitem__(0, 100),
                            r["reset_replay"]["probe_logits"][0].__setitem__(0, 100)), "selected logit limits exceeded"),
+            (lambda r, j: (r.update(probe_logits=[[v + 0.1 for v in row] for row in r["probe_logits"]]),
+                           r["reset_replay"].update(probe_logits=r["probe_logits"])), "selected logit limits exceeded"),
             (lambda r, j: (r["probe_logits"][0].__setitem__(0, float("nan")),
                            r["reset_replay"]["probe_logits"][0].__setitem__(0, float("nan"))), "nonfinite"),
             (lambda r, j: r.update(packed_expert_bytes=42), "retained expert storage"),
@@ -288,6 +290,20 @@ class Q2PacketTest(unittest.TestCase):
             stream.write(b"added after Job\n")
         with self.assertRaisesRegex(ValueError, "log differs"):
             q2_cpu.qualify(self.root, path, q2_cpu.digest(path))
+
+    def test_prefill_logit_failure_is_reported_with_later_top1_mismatch(self):
+        path, packet = self.packet()
+
+        def mismatch(record, _job):
+            for trace in (record, record["reset_replay"]):
+                trace["probe_logits"][0][0] += 0.3
+                trace["probe_top1"][2] ^= 1
+
+        self.evidence(packet, mismatch)
+        with self.assertRaises(ValueError) as error:
+            q2_cpu.qualify(self.root, path, q2_cpu.digest(path))
+        self.assertIn("first absolute-limit violation at prefill (position 0)", str(error.exception))
+        self.assertIn("next-token selections differ at zero-based position 2", str(error.exception))
 
 
 if __name__ == "__main__":

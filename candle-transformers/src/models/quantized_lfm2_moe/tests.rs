@@ -227,6 +227,27 @@ fn load(bytes: &[u8], device: &Device) -> Result<ModelWeights> {
     ModelWeights::from_gguf(ct, &mut reader, device)
 }
 
+#[test]
+fn cpu_prefill_trace_observes_the_normal_model_path() -> Result<()> {
+    let bytes = fixture(5)?;
+    let device = Device::Cpu;
+    let ids = Tensor::new(&[[1u32, 4, 3, 5]], &device)?;
+    let mut model = load(&bytes, &device)?;
+    let expected = model.forward(&ids, 0)?;
+    let mut observed = Vec::new();
+    let output = model.trace_cpu_prefill(&ids, |stage, layer, value| {
+        assert_eq!(value.dims3()?.1, 4);
+        observed.push((stage.to_owned(), layer));
+        Ok(())
+    })?;
+    assert_close(&output, &expected, 0.)?;
+    assert_eq!(observed.first(), Some(&("embeddings".to_owned(), None)));
+    assert!(observed.contains(&("mixer_norm".to_owned(), Some(0))));
+    assert!(observed.contains(&("ffn_norm".to_owned(), Some(1))));
+    assert!(observed.contains(&("residual".to_owned(), Some(1))));
+    Ok(())
+}
+
 fn dequantized_reference(bytes: &[u8]) -> Result<lfm2_moe::Model> {
     let device = Device::Cpu;
     let mut reader = Cursor::new(bytes);

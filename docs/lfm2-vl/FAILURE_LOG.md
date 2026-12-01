@@ -1825,9 +1825,8 @@ that tree to exit naturally, captured a second empty census, and only then
 started the CUDA build. PowerShell 7 and Windows PowerShell 5.1 smoke tests
 pass after adding Python to admission.
 
-**Relevance check:** Current for every production build, Python oracle, native
-inference, and performance benchmark; do not terminate an unidentified Python
-process to obtain admission.
+**Relevance check:** Current for stock quiet-host admission and workloads
+that require exclusive conditions. Leave unrelated processes under their owners.
 
 ### Q: Why can a smaller LFM3 Job cap still fail admission?
 
@@ -1877,6 +1876,34 @@ passed. The teacher peaked at 18.095 GiB and Candle at 6.408 GiB. All five
 top IDs matched, maximum error across 40 logits was `1.434e-5`, and both Jobs
 released their processes. The caps are qualified for this trace.
 [Closeout](D:/Compact_Evidence/candle/runs/lfm3-cb5fe2ae-cpu-20g8g-20261130/closeout.json).
+
+### Q: Why did a busy host block the 24B CPU packet with RAM to spare?
+
+**Story ID / status / search synopsis:** F-0050, QAD-Q2 follow-up. Resolved for
+the selected Windows CPU admission. Search `quiet host not always needed`,
+`plenty of RAM`, or `blocked-before-attempt`.
+
+**Evidence:** Stock Windows admission reported `blocked` on the exact
+QAD-Q2 CPU packet with 43.13 GiB physical memory, 43.56 GiB commit headroom,
+three build processes and twelve Python processes. Both memory values
+exceeded the 26 GiB floors. The census found zero model processes and no
+Job started. [Admission receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cpu-admission-20261201/summary.json).
+
+**Decision and prevention:** For this owner-approved CPU packet, a fresh
+census provides capacity and model-conflict evidence. Unrelated builds and
+Python work remain visible in the receipt. Check both 26 GiB floors before
+each child, refuse competing model processes or drift in the frozen
+executable, and retain the 24 GiB Job cap, 240-second child limit, and
+1,020-second packet limit. Keep stock admission for workloads that require
+exclusive conditions. [QAD-Q2 runbook](../lfm2-moe/QUALIFICATION.md#qad-q2-windows-cpu-qualification).
+
+**Verification and relevance:** Admission controls rejected both low-memory
+cases, incomplete measurement, and model conflicts. Real admission passed
+with 44.53 GiB physical, 47.35 GiB commit, eleven Python processes and one
+build. Both arithmetic Jobs exited cleanly and peaked at 2.25 GiB for the
+reference and 9.62 GiB for Candle. The packet stopped on numerical
+disagreement. The evidence supports capacity-based admission for this
+bounded CPU case. [Capacity and parity receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cpu-capacity-20261201/summary.json).
 
 ## F-0051: Managed Sandbox Denial Can Mimic a Broken Python Venv
 

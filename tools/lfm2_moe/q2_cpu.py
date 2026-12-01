@@ -376,17 +376,28 @@ def qualify(root, packet_path, packet_sha256):
             records.append((record, record | replay))
             receipts.append(dict(id=child["id"], timings=timing, **receipt))
         reference, candidate = records
-        first = compare(reference[0], candidate[0], case, inputs["logit_probe_ids"], revision)
+        first = compare(reference[0], candidate[0], case, inputs["logit_probe_ids"], revision, diagnostics=True)
         reset_metrics = {}
         for label, (original, replay) in zip(ORDER, records):
             replay_stats = compare(original | {"reference_revision": revision}, replay, case, inputs["logit_probe_ids"], revision)
             require(replay_stats["max_absolute_logit_difference"] <= profile["numerics"]["reset_max_absolute"],
                     f"{name}: {label} reset logits diverged ({replay_stats['max_absolute_logit_difference']})")
             reset_metrics[label] = replay_stats["max_absolute_logit_difference"]
-        require(first["max_absolute_logit_difference"] <= profile["numerics"]["max_absolute"]
-                and first["rms_logit_difference"] <= profile["numerics"]["max_rms"],
-                f"{name}: Q2 selected logit limits exceeded (max={first['max_absolute_logit_difference']}, "
-                f"rms={first['rms_logit_difference']})")
+        failures = []
+        max_absolute = profile["numerics"]["max_absolute"]
+        first_absolute = next(((position, delta) for position, delta in enumerate(first.pop("row_max_absolute"))
+                               if delta > max_absolute), None)
+        if first_absolute is not None or first["rms_logit_difference"] > profile["numerics"]["max_rms"]:
+            failures.append(f"Q2 selected logit limits exceeded (max={first['max_absolute_logit_difference']}, "
+                            f"rms={first['rms_logit_difference']})")
+        if first_absolute is not None:
+            position, delta = first_absolute
+            phase = "prefill (position 0)" if position == 0 else f"cached decode position {position}"
+            failures.append(f"first absolute-limit violation at {phase} (max={delta}, limit={max_absolute})")
+        top1_error = first.pop("top1_error")
+        if top1_error is not None:
+            failures.append(top1_error)
+        require(not failures, f"{name}: " + ". ".join(failures))
         results[name] = dict(first, exact_reset=True, reset_max_absolute=reset_metrics)
     spans = [(datetime.fromisoformat(item["started_at_utc"]), datetime.fromisoformat(item["ended_at_utc"]))
              for item in receipts]

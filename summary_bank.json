@@ -727,7 +727,7 @@
       ]
     },
     "issue__oracle_memory_containment": {
-      "description": "Windows model residency, Job Object ownership, exact failure cleanup, and launch admission. Read docs/lfm2-vl/FAILURE_LOG.md F-0008 and F-0037 for the incident and owner-exit proof, and F-0050 for Python census and LFM3 lower-cap runs.",
+      "description": "Windows model residency, Job Object ownership, exact failure cleanup, and launch admission. Read docs/lfm2-vl/FAILURE_LOG.md F-0008 and F-0037 for the incident and owner-exit proof, and F-0050 for stock quiet-host checks and bounded LFM3 and QAD-Q2 CPU admission.",
       "status": "active",
       "paths": [
         "scripts/lfm2-vl/preflight.ps1",

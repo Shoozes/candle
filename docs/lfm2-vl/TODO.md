@@ -35,9 +35,8 @@ were verified. Completed release proof is in
    Jobs release and the same targets yield paired content, EOS, loss and
    resource measurements. The conversion proof covers all 148 payloads
    and the reconstructed whole-file digest with release metadata.
-4. Qualify the [24B QAD-Q2 CPU candidate](#separate-follow-up--lfm25-24b-a2b-qad-qualification).
-   The exact checkpoint, linked probes and model-free readback are ready
-   for a separately selected CPU attempt.
+4. Isolate the [24B QAD-Q2 CPU parity failure](#separate-follow-up--lfm25-24b-a2b-qad-qualification).
+   The arithmetic prefill trace first diverges at the layer 0 ShortConv output.
 5. Decide the optional BF16 and QAD output profile on the eight frozen and
    unrun final cases. Bind both original-prompt runs to the CPU binary and
    artifacts, then apply the same [offline rubric and normalizer](LFM2_230M.md#offline-output-normalization).
@@ -61,15 +60,18 @@ model memory measurement. [LFM3 owner queue](../lfm3-audio/TODO.md#lfm3-single-w
 
 ### Separate follow-up — LFM2.5-24B-A2B QAD qualification
 
-1. **Qualify one Windows CPU attempt.** Use the
-   [pinned inert packet](C:/DevStuff/candle/artifacts/lfm2-moe/r14-q2-seal-20261201/cpu-packet-final/packet.json)
-   and its [CPU qualification contract](../lfm2-moe/QUALIFICATION.md#qad-q2-windows-cpu-qualification).
-   Record fresh host admission and repeat the prelaunch readback. Run the
-   four CPU children in order. Done when prefill, cached decode and reset
-   pass both cases and the owned run records packed storage, Job peaks,
-   cleanup and phase timings. Keep the frozen numerical/resource limits
-   and one-attempt boundary.
-2. Review RTX 4090 dispatch after CPU parity. Custom ternary and downstream
+1. **Isolate the first differing layer 0 ShortConv operation.** Start from
+   the [prefill trace](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-trace-20261201/summary.json),
+   the shared 37 × 2048 normalization output and the same packed checkpoint.
+   Replay the input projection, gate/convolution and output projection
+   in order on identical operands. Inspect the Q8_0 dot schedule only if
+   a projection is the first differing step. Done when a bounded offline
+   replay identifies the operation and reproduces its measured error on
+   the shared inputs. Preserve the consumed parity packet and limits.
+2. Qualify prefill, cached decode and reset on both cases using a separately
+   selected successor after diagnosis and repair. Retain packed storage,
+   Job peaks, cleanup and phase timings.
+3. Review RTX 4090 dispatch after CPU parity. Custom ternary and downstream
    adoption have separate gates.
 
 ### Bonsai packed text follow-ups

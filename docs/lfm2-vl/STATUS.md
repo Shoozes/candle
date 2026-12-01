@@ -257,9 +257,13 @@ The [CPU packet contract](../lfm2-moe/QUALIFICATION.md#qad-q2-windows-cpu-qualif
 now enforces selected-logit and reset agreement, packed expert storage and
 owned Job evidence. Both owned Release links passed with clean Jobs. The
 pinned full GGUF and archive matched their locks. Model-free inspection and
-readback passed on the linked executables and the actual GGUF. Stock admission
-found competing work before launch. The single CPU attempt remains available
-after a fresh admission check.
+readback passed on the linked executables and the actual GGUF. The
+capacity-admitted CPU attempt completed both arithmetic Jobs with exact
+individual resets, then stopped on selected-logit and top-token disagreement.
+Its single attempt is consumed. The follow-up trace matched embeddings and
+the layer 0 normalization exactly. The first difference was the layer 0
+ShortConv output, with 0.00209966 maximum and 0.00025048 RMS error. The next
+task is an offline replay of that block on identical inputs.
 [Exact artifact CPU gate](TODO.md#separate-follow-up--lfm25-24b-a2b-qad-qualification).
 
 The preceding upstream-sync publication is `5f094821fa7612bdeea156f729ba6de35cda3e5d`,
