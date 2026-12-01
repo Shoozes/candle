@@ -23,11 +23,29 @@ answered zero. All four missed both JSON schema cases. The
 reproduced all 16 responses on Windows CPU. Explicit rules raised BF16's
 strict score from zero to one, reduced its correct answers from three to two,
 and left QAD at one strict pass with three correct answers. Eight new final
-cases are frozen and unrun. The [next task](TODO.md#lfm25-230m-task-preservation-and-ternary-follow-up)
-addresses formatting and missing-field handling on development data.
-The model-free replay check passed four regression tests and reproduced the
-retained baseline, both Q8 reports, and the full comparison after tightening
-teacher and study input validation. [Replay procedure](LFM2_230M.md#replay).
+cases are frozen and unrun. The [offline regrade](LFM2_230M.md#measured-result)
+reproduced the baseline under exact published admission and preserved every
+strict compression total under the EOS rule. [Output normalization](LFM2_230M.md#offline-output-normalization)
+raised strict development passes from three to eight across 16 responses.
+Missing-room abstention stayed at zero of four. The paired replay confirmed
+Q8 and QAD matched BF16 on all eight strict compression final outcomes.
+The local [single-w3 experiment](LFM2_230M.md#single-w3-projection-experiment)
+verified the pinned 573,440-byte export and exact isolated Windows CPU
+projection parity. The [opt-in layer-0 token path](LFM2_230M.md#opt-in-cpu-token-experiment)
+now builds and passes synthetic Windows prefill, cached decode and reset.
+The real-checkpoint trace and eight-case evaluation are resealed with the
+reference environment and executable identities. Model-free resume checks
+verified that matching receipts are reused and stale or incomplete evidence
+is refused. The
+[next gate](TODO.md#lfm25-230m-task-preservation-and-ternary-follow-up)
+is fresh host admission for both CPU studies and the reference trace.
+Scale recovery awaits the independent GenUni exchange. The optional frozen
+output decision stays in its separate queue item.
+
+The [350M conversion control](LFM2_230M.md#windows-conversion-result) now
+admits the BF16 teacher and FP32 QAD source independently. The pinned Windows
+conversion reproduced all 148 QAD tensor payloads and the whole-file digest
+in the release layout. Four 350M cases are frozen for the separate CPU gate.
 
 The separate LFM3 single-w3 packed checkpoint passed Windows CPU parity.
 The independent bundle export passed byte readback and the focused Windows

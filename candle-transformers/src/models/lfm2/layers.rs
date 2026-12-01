@@ -2,18 +2,42 @@
 #[derive(Debug, Clone)]
 pub(crate) struct Mlp {
     gate_proj: Linear,
-    up_proj: Linear,
+    up_proj: UpProjection,
     down_proj: Linear,
     span: tracing::Span,
 }
 
+#[derive(Debug, Clone)]
+enum UpProjection {
+    Dense(Linear),
+    Ptq1 { matmul: QMatMul, signs: Vec<f32> },
+}
+
 impl Mlp {
     pub(crate) fn new(cfg: &Config, vb: VarBuilder) -> Result<Self> {
+        Self::new_with_w3(cfg, vb, None)
+    }
+
+    fn new_with_w3(cfg: &Config, vb: VarBuilder, packed_w3: Option<QTensor>) -> Result<Self> {
         let hidden_size = cfg.hidden_size;
         let intermediate_size = cfg.intermediate_size;
         // LFM2 uses w1 (gate), w3 (up), w2 (down) naming convention
         let gate_proj = linear(hidden_size, intermediate_size, vb.pp("w1"))?;
-        let up_proj = linear(hidden_size, intermediate_size, vb.pp("w3"))?;
+        let up_proj = match packed_w3 {
+            Some(weights) => UpProjection::Ptq1 {
+                matmul: QMatMul::QTensor(Arc::new(weights)),
+                signs: (0..hidden_size)
+                    .map(|index| {
+                        if (index * 19 + index / 7) % 11 < 5 {
+                            1.
+                        } else {
+                            -1.
+                        }
+                    })
+                    .collect(),
+            },
+            None => UpProjection::Dense(linear(hidden_size, intermediate_size, vb.pp("w3"))?),
+        };
         let down_proj = linear(intermediate_size, hidden_size, vb.pp("w2"))?;
         Ok(Self {
             gate_proj,
@@ -26,7 +50,12 @@ impl Mlp {
     pub(crate) fn forward(&self, x: &Tensor) -> Result<Tensor> {
         let _enter = self.span.enter();
         let gate = candle_nn::ops::silu(&self.gate_proj.forward(x)?)?;
-        let up = self.up_proj.forward(x)?;
+        let up = match &self.up_proj {
+            UpProjection::Dense(linear) => linear.forward(x)?,
+            UpProjection::Ptq1 { matmul, signs } => {
+                matmul.forward(&super::lfm3::rotate_retained_w3(x, signs)?)?
+            }
+        };
         self.down_proj.forward(&(gate * up)?)
     }
 }
@@ -362,13 +391,18 @@ struct DecoderLayer {
 }
 
 impl DecoderLayer {
-    fn new(cfg: &Config, layer_idx: usize, vb: VarBuilder) -> Result<Self> {
+    fn new(
+        cfg: &Config,
+        layer_idx: usize,
+        vb: VarBuilder,
+        packed_w3: Option<QTensor>,
+    ) -> Result<Self> {
         // LFM2 uses operator_norm and ffn_norm naming
         let input_layernorm = RmsNorm::new(cfg.hidden_size, cfg.norm_eps, vb.pp("operator_norm"))?;
         let post_attention_layernorm =
             RmsNorm::new(cfg.hidden_size, cfg.norm_eps, vb.pp("ffn_norm"))?;
         // LFM2 uses feed_forward naming for MLP
-        let mlp = Mlp::new(cfg, vb.pp("feed_forward"))?;
+        let mlp = Mlp::new_with_w3(cfg, vb.pp("feed_forward"), packed_w3)?;
 
         let layer_type = cfg
             .layer_types

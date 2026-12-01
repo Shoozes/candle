@@ -1,14 +1,24 @@
 //! Deterministic CPU F32 traces for a local LFM2 preservation case.
 
 use anyhow::{bail, ensure, Context, Result};
-use candle::quantized::{gguf_file, with_native_q8_0};
+use candle::quantized::{gguf_file, with_native_q8_0, GgmlDType, QStorage, QTensor};
 use candle::{DType, Device, Tensor};
 use candle_nn::VarBuilder;
 use candle_transformers::models::{lfm2, quantized_lfm2};
 use clap::Parser;
 use quantized_lfm2::{Lfm2EmbeddingLoadMode, Lfm2EmbeddingStorage};
 use serde::{Deserialize, Serialize};
-use std::{fs::File, io::BufReader, path::PathBuf, time::Instant};
+use sha2::{Digest, Sha256};
+use std::{
+    borrow::Cow,
+    fs::File,
+    io::{self, BufReader, Read},
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+const W3_BYTES: usize = 573_440;
+const W3_SHA256: &str = "04f1f3ec2b0d109b01b79624337c5f6c5631feb26bdd372798229988c2b425d2";
 
 #[derive(Parser)]
 struct Args {
@@ -32,6 +42,9 @@ struct Args {
     config: Option<PathBuf>,
     #[arg(long)]
     gguf: Option<PathBuf>,
+    /// Replace the first up projection with the exact experimental 230M PTQ1_0 payload.
+    #[arg(long, requires_all = ["config", "weights"], conflicts_with = "gguf")]
+    ptq1_first_w3: Option<PathBuf>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -282,10 +295,56 @@ impl Engine {
     }
 }
 
+fn verify_file(path: &Path, size: u64, expected: &str) -> Result<()> {
+    let file = File::open(path)?;
+    ensure!(
+        file.metadata()?.len() == size,
+        "wrong pinned file size for {}",
+        path.display()
+    );
+    let mut digest = Sha256::new();
+    let bytes = io::copy(&mut file.take(size + 1), &mut digest)?;
+    ensure!(
+        bytes == size && format!("{:x}", digest.finalize()) == expected,
+        "wrong pinned SHA-256 for {}",
+        path.display()
+    );
+    Ok(())
+}
+
+fn pinned_w3(path: &Path, device: &Device) -> Result<QTensor> {
+    let mut data = Vec::with_capacity(W3_BYTES + 1);
+    File::open(path)?
+        .take((W3_BYTES + 1) as u64)
+        .read_to_end(&mut data)?;
+    ensure!(
+        data.len() == W3_BYTES && format!("{:x}", Sha256::digest(&data)) == W3_SHA256,
+        "wrong byte count or SHA-256 for the pinned 230M w3 payload"
+    );
+    let storage = QStorage::from_data(Cow::Owned(data), device, GgmlDType::PTQ1_0)?;
+    Ok(QTensor::new(storage, (2560, 1024))?)
+}
+
 fn load(args: Args, context: usize, eos: u32) -> Result<(&'static str, Engine)> {
     let device = &Device::Cpu;
     Ok(match (args.config, args.weights, args.gguf) {
         (Some(config), Some(weights), None) => {
+            let packed_w3 = if let Some(path) = args.ptq1_first_w3 {
+                let packed = pinned_w3(&path, device)?;
+                verify_file(
+                    &config,
+                    1568,
+                    "f7d0bcc454b7a30fa471b1e7b9e359e11fb25b56f5b4ffd59bb18248e3c2ea3d",
+                )?;
+                verify_file(
+                    &weights,
+                    459_401_112,
+                    "f630da86651136c9aee893b04b7542007e90fdd718355358e57e7ecc31517cfd",
+                )?;
+                Some(packed)
+            } else {
+                None
+            };
             let mut cfg: lfm2::Lfm2Config =
                 serde_json::from_reader(BufReader::new(File::open(config)?))?;
             ensure!(
@@ -300,10 +359,16 @@ fn load(args: Args, context: usize, eos: u32) -> Result<(&'static str, Engine)> 
             let cfg = cfg.try_into_config(false)?;
             let vb =
                 unsafe { VarBuilder::from_mmaped_safetensors(&[weights], DType::F32, device)? };
-            let model = lfm2::Model::new(&cfg, vb)?;
+            let (mode, model) = match packed_w3 {
+                Some(packed) => (
+                    "safetensors-ptq1-w3",
+                    lfm2::Model::new_with_cpu_ptq1_first_w3(&cfg, vb, packed)?,
+                ),
+                None => ("safetensors", lfm2::Model::new(&cfg, vb)?),
+            };
             let cache = lfm2::Cache::new(true, DType::F32, &cfg, device)?;
             (
-                "safetensors",
+                mode,
                 Engine::Dense(Box::new((model, cache)), cfg.vocab_size),
             )
         }

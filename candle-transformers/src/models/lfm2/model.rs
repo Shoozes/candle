@@ -16,7 +16,7 @@ impl FeatureEncoder {
             candle::bail!("LFM2 feature encoder requires a positive attention window and F32")
         }
         let layers = (0..config.num_hidden_layers)
-            .map(|i| DecoderLayer::new(config, i, vb.pp("layers").pp(i)))
+            .map(|i| DecoderLayer::new(config, i, vb.pp("layers").pp(i), None))
             .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             config: config.clone(),
@@ -64,6 +64,26 @@ impl Model {
         Self::new_from_parts(cfg, vb.pp("model"), Some(vb.pp("lm_head")))
     }
 
+    /// Replace only the first FFN up projection with signed-Hadamard PTQ1_0 on CPU F32.
+    /// The caller must bind the packed weights to the source checkpoint and sign policy.
+    pub fn new_with_cpu_ptq1_first_w3(
+        cfg: &Config,
+        vb: VarBuilder,
+        weights: QTensor,
+    ) -> Result<Self> {
+        cfg.validate()?;
+        if vb.dtype() != DType::F32
+            || !vb.device().is_cpu()
+            || !weights.device().is_cpu()
+            || weights.dtype() != GgmlDType::PTQ1_0
+            || weights.shape().dims() != [cfg.intermediate_size, cfg.hidden_size]
+            || !cfg.hidden_size.is_multiple_of(512)
+        {
+            candle::bail!("LFM2 first w3 requires CPU F32 and a matching PTQ1_0 matrix with 512-wide input blocks")
+        }
+        Self::new_with_parts(cfg, vb.pp("model"), Some(vb.pp("lm_head")), Some(weights))
+    }
+
     /// Construct from the direct language-model variable root.
     ///
     /// `Model::new` is the standalone loader for checkpoints rooted at
@@ -75,6 +95,15 @@ impl Model {
         vb_m: VarBuilder,
         lm_head_vb: Option<VarBuilder>,
     ) -> Result<Self> {
+        Self::new_with_parts(cfg, vb_m, lm_head_vb, None)
+    }
+
+    fn new_with_parts(
+        cfg: &Config,
+        vb_m: VarBuilder,
+        lm_head_vb: Option<VarBuilder>,
+        mut first_w3: Option<QTensor>,
+    ) -> Result<Self> {
         cfg.validate()?;
         let embed_tokens =
             Embedding::new(cfg.vocab_size, cfg.hidden_size, vb_m.pp("embed_tokens"))?;
@@ -82,7 +111,7 @@ impl Model {
         let mut layers = Vec::with_capacity(cfg.num_hidden_layers);
         let vb_l = vb_m.pp("layers");
         for layer_idx in 0..cfg.num_hidden_layers {
-            let layer = DecoderLayer::new(cfg, layer_idx, vb_l.pp(layer_idx))?;
+            let layer = DecoderLayer::new(cfg, layer_idx, vb_l.pp(layer_idx), first_w3.take())?;
             layers.push(layer);
         }
 

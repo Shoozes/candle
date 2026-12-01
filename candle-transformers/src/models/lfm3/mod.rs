@@ -10,6 +10,7 @@ mod real;
 
 pub use config::{Config, LayerType, RopeParameters};
 use layers::Layer;
+pub(super) use packed::rotate_retained_w3;
 pub use packed::{Bundle as PackedBundle, PackedMetadata};
 pub use real::RealW3Checkpoint;
 

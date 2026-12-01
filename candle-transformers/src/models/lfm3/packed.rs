@@ -437,11 +437,11 @@ fn rotate_last_dim(input: &Tensor, signs: &[f32]) -> Result<Tensor> {
     Tensor::from_vec(output, shape, input.device())
 }
 
-fn rotate_retained_w3(input: &Tensor, signs: &[f32]) -> Result<Tensor> {
+pub(in crate::models) fn rotate_retained_w3(input: &Tensor, signs: &[f32]) -> Result<Tensor> {
     let width = input.dim(candle::D::Minus1)?;
     let block = RETAINED_W3_BLOCK;
     if width == 0 || width != signs.len() || !width.is_multiple_of(block) {
-        bail!("retained LFM3 w3 rotation width mismatch")
+        bail!("signed 512-wide Hadamard rotation width mismatch")
     }
     let mut values = input.contiguous()?.flatten_all()?.to_vec1::<f32>()?;
     let scale = (1.0f64 / (block as f64).sqrt()) as f32;

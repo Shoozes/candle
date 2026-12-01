@@ -2,6 +2,23 @@
 
 Dated entries are historical. Current state: `STATUS.md`; active work: `TODO.md`. New maintained-model work: [2026-10-12](MAINTAINED_MODELS.md).
 
+## 2026-12-01 - Standalone 350M QAD export reproduced
+
+The pinned Windows converter and quantizer accepted the official FP32 QAD
+source and reproduced all 148 released payloads. The raw artifact includes
+the converter's base-model metadata. Replaying the release header and
+layout over the new tensors reproduced its official checksum.
+[Conversion and prepared study](LFM2_230M.md#windows-conversion-result).
+
+## 2026-12-01 - LFM2.5-230M paired replay and first w3 export
+
+The offline replay added per-case BF16 comparisons and reproduced the prior
+grades. The pinned layer-0 up projection exported to 573,440 packed bytes and
+matched its independent reference exactly on the Windows CPU fixture. The
+[experiment record](LFM2_230M.md#single-w3-projection-experiment) binds the
+parent, payload, arithmetic and native Job. The conversion route also records
+the separate 350M input pins and the 24B QAD-Q2 header inventory.
+
 ## 2026-11-30 - LFM2.5-230M CPU preservation and development comparison
 
 The pinned BF16 paths and native packed Q8 passed same-weight Windows CPU

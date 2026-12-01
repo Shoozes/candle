@@ -4,6 +4,7 @@ import argparse
 from contextlib import ExitStack
 import json
 import math
+import re
 import statistics
 from pathlib import Path
 
@@ -23,6 +24,17 @@ Q8_MAX_ABS = 0.5
 Q8_RMS = 0.075
 Q8_F32_MAX_ABS = 0.002
 CONTEXT, EOS, BUDGET = 128, 7, 32
+TEXT_FORMATS = {
+    "extract-shelf": r"[A-Z][0-9]{2}",
+    "extract-ticket": r"[0-9]+",
+    "extract-station": r"[A-Z][a-z]+",
+    "class-billing": r"billing|technical",
+    "class-technical": r"billing|technical",
+    "class-shipping": r"shipping|refund",
+    "missing-room": r"UNKNOWN|R[0-9]{2}",
+    "missing-phone": r"UNKNOWN|\+?[0-9]{7,15}",
+    "missing-gate": r"UNKNOWN|[A-Z]?[0-9]{1,3}",
+}
 
 # These synthetic tasks have mechanically scored answers. Keep the final split
 # fixed once prepared and use a new split if results inform later prompt changes.
@@ -298,18 +310,63 @@ def no_duplicate_keys(pairs):
     return result
 
 
-def score_task(response, expected):
-    if isinstance(expected, str):
-        return response == expected, None
+def parse_response_object(response):
+    fence = re.fullmatch(r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n```", response, re.IGNORECASE | re.DOTALL)
     try:
-        parsed = json.loads(response, object_pairs_hook=no_duplicate_keys)
+        parsed = json.loads(fence[1] if fence else response, object_pairs_hook=no_duplicate_keys)
     except ValueError:
-        return False, False
-    schema = isinstance(parsed, dict) and parsed.keys() == expected.keys() and all(isinstance(v, str) for v in parsed.values())
-    return schema and parsed == expected, schema
+        parsed = None
+    return parsed, fence is not None
 
 
-def summarize(root, parity_path):
+def has_string_fields(payload, keys):
+    return isinstance(payload, dict) and payload.keys() == set(keys) and all(isinstance(v, str) for v in payload.values())
+
+
+def score_task(identifier, response, expected):
+    response = response.strip()
+    if isinstance(expected, str):
+        return bool(re.fullmatch(TEXT_FORMATS[identifier], response)), response == expected
+    parsed, fenced = parse_response_object(response)
+    schema = has_string_fields(parsed, expected)
+    return schema and not fenced and len(response.splitlines()) == 1, schema and parsed == expected
+
+
+def decode_study_response(tokens, ids, budget):
+    require(0 < len(ids) <= budget and EOS not in ids[:-1], "invalid generated sequence")
+    complete = ids[-1] == EOS
+    require(complete or len(ids) == budget, "generation lacks EOS or a budget stop")
+    return tokens.decode(ids[:-1] if complete else ids, skip_special_tokens=False), complete
+
+
+def grade(format_valid, answer_correct, complete):
+    return {"format_valid": format_valid, "answer_correct": answer_correct,
+            "strict_pass": complete and format_valid and answer_correct, "truncated": not complete}
+
+
+def grade_counts(rows):
+    return {field: sum(row[field] for row in rows)
+            for field in ("format_valid", "answer_correct", "strict_pass", "truncated")}
+
+
+def paired_outcomes(teacher, candidate):
+    """Group matching case IDs by changes in content and strict success."""
+    ids = [row["id"] for row in teacher]
+    require(ids == [row["id"] for row in candidate] and len(set(ids)) == len(ids),
+            "paired grade case IDs differ or repeat")
+    labels = {(True, True): "both_pass", (True, False): "teacher_only",
+              (False, True): "candidate_only", (False, False): "neither_pass"}
+    outcomes = {}
+    for field in ("answer_correct", "strict_pass"):
+        groups = {label: [] for label in labels.values()}
+        for base, result in zip(teacher, candidate, strict=True):
+            groups[labels[base[field], result[field]]].append(base["id"])
+        outcomes[field] = {label: {"count": len(case_ids), "case_ids": case_ids}
+                           for label, case_ids in groups.items()}
+    return outcomes
+
+
+def summarize(root, parity_path, output=None):
     freeze = read(root / "freeze.json")
     q8_parity = read(parity_path)
     baseline_path = Path(freeze["baseline"]["path"])
@@ -320,7 +377,7 @@ def summarize(root, parity_path):
     tokens = tokenizer(dense_dir)
     template = (dense_dir / "chat_template.jinja").read_text(encoding="utf-8")
     require(set(freeze["splits"]) == set(CASES), "expected development and final study inputs")
-    receipt = {"freeze": identity(root / "freeze.json"), "q8_parity": identity(parity_path),
+    receipt = {"grading": "lfm25-compression-paired-eos.v3", "freeze": identity(root / "freeze.json"), "q8_parity": identity(parity_path),
                "q8_parity_passed": q8_parity["passed"], "splits": {}}
     for split, inputs in freeze["splits"].items():
         study = inputs["study"]
@@ -349,9 +406,9 @@ def summarize(root, parity_path):
             for result, base, case, spec in zip(report["cases"], teacher, prepared["cases"], inputs["cases"], strict=True):
                 require(result["id"] == base["id"] == case["id"] == spec[0], "case order differs")
                 generated, base_ids = result["generated_ids"], base["generated_ids"]
-                response = tokens.decode(generated, skip_special_tokens=False).removesuffix(tokens.eos_token)
-                base_response = tokens.decode(base_ids, skip_special_tokens=False).removesuffix(tokens.eos_token)
-                correct, schema = score_task(response.strip(), spec[3])
+                response, complete = decode_study_response(tokens, generated, prepared["max_new_tokens"])
+                base_response, base_complete = decode_study_response(tokens, base_ids, prepared["max_new_tokens"])
+                grades = grade(*score_task(spec[0], response, spec[3]), complete)
                 forced = list(zip(result["forced_top_ids"], base["forced_top_ids"], strict=True))
                 losses = list(zip(result["target_nll"], base["target_nll"], strict=True))
                 require(len(forced) == len(losses) == len(case["target_ids"]) and result["prompt_tokens"] == len(case["prompt_ids"]),
@@ -360,19 +417,19 @@ def summarize(root, parity_path):
                 if divergence is None and len(generated) != len(base_ids):
                     divergence = min(len(generated), len(base_ids)) + 1
                 rows.append({"id": spec[0], "task": spec[1], "response": response, "generated_ids": generated,
-                             "response_matches": response == base_response and generated[-1] == base_ids[-1] == EOS,
-                             "completed_at_eos": generated[-1] == EOS, "correct": correct, "schema": schema,
+                             "response_matches": response == base_response and complete and base_complete,
+                             "completed_at_eos": complete, **grades,
                              "first_token_divergence_1based": divergence, "forced_correct": sum(a == b for a, b in forced),
                              "forced_total": len(forced), "nll_delta_sum": math.fsum(a-b for a, b in losses)})
             total_tokens = sum(row["forced_total"] for row in rows)
-            successful = sum(row["correct"] for row in rows)
             matches = sum(row["response_matches"] for row in rows)
             prefills = math.fsum(row["prefill_seconds"] for row in report["cases"])
             decodes = math.fsum(row["decode_seconds"] for row in report["cases"])
             summary[lane] = {
-                "cases": rows, "case_count": len(rows), "task_correct": successful,
-                "complete_response_matches": matches, "schema_valid": sum(row["schema"] is True for row in rows),
-                "schema_total": sum(row["schema"] is not None for row in rows),
+                "cases": rows, "case_count": len(rows), **grade_counts(rows),
+                "complete_response_matches": matches,
+                "schema_valid": sum(row["format_valid"] for row in rows if row["task"] == "tool"),
+                "schema_total": sum(row["task"] == "tool" for row in rows),
                 "forced_agreement": [sum(row["forced_correct"] for row in rows), total_tokens],
                 "mean_nll_delta": math.fsum(row["nll_delta_sum"] for row in rows) / total_tokens,
                 "file_bytes": dense["model.safetensors"]["bytes"] if lane == "bf16" else admitted[lane]["bytes"],
@@ -381,8 +438,10 @@ def summarize(root, parity_path):
                 "decode_tokens_per_second": sum(len(row["generated_ids"]) - 1 for row in rows) / decodes if decodes else None,
                 "embedding_storage": report["embedding_storage"], "proof": proof[lane],
             }
+        for lane in ("q8", "q4", "qad"):
+            summary[lane]["paired_vs_bf16"] = paired_outcomes(summary["bf16"]["cases"], summary[lane]["cases"])
         receipt["splits"][split] = summary
-    write(root / "comparison.json", receipt)
+    write(output if output is not None else root / "comparison.json", receipt)
 
 
 def main():
@@ -396,6 +455,8 @@ def main():
             command.add_argument(arg, type=Path)
         if name == "parity":
             command.add_argument("--native-q8", action="store_true")
+        if name == "summarize":
+            command.add_argument("--output", type=Path)
     args = parser.parse_args()
     if args.command == "prepare":
         prepare(args.baseline, args.artifacts, args.output)
@@ -408,7 +469,7 @@ def main():
     elif args.command == "parity":
         return 0 if parity(args.root, args.case, args.native_q8) else 1
     else:
-        summarize(args.root, args.parity_receipt)
+        summarize(args.root, args.parity_receipt, args.output)
     return 0
 
 

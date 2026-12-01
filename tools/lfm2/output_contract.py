@@ -6,8 +6,9 @@ import re
 from pathlib import Path
 
 from tools.lfm2.compression import (
-    BUDGET, CASES, EOS, check_assets, checked_job, identity, make_study,
-    no_duplicate_keys, read, require, tokenizer, write,
+    BUDGET, CASES, EOS, check_assets, checked_job, decode_study_response, grade,
+    grade_counts, has_string_fields, identity, make_study, parse_response_object,
+    read, require, tokenizer, write,
 )
 
 VERSION = "lfm25-output-contract.v1"
@@ -18,6 +19,11 @@ RULES = {
     "abstain": "If the note gives a room code, copy it exactly. If no room code is stated, output UNKNOWN. Never guess. Output the code or UNKNOWN alone.",
 }
 PATTERNS = {"extract": r"[A-Z][0-9]{2}", "classify": r"billing|technical", "abstain": r"UNKNOWN|R[0-9]{2}"}
+TOOL_FIELDS = ("tool", "city")
+SHELF_ASSERTION = re.compile(
+    r"(?:(?:the (?:shelf )?code(?: from the note)? is|output:)\s+)"
+    r"(?P<bold>\*\*|)(?P<code>[A-Z][0-9]{2})(?P=bold)\.?", re.IGNORECASE | re.ASCII,
+)
 
 # Newly authored and reserved for the next decision. This command never runs them.
 FINAL = [
@@ -44,21 +50,37 @@ def score(task, response, expected):
     response = response.strip()
     if task != "tool":
         pattern = PATTERNS[task]
-        matches = re.findall(rf"\b(?:{pattern})\b", response, re.IGNORECASE | re.ASCII)
-        answer_correct = {value.casefold() for value in matches} == {expected.casefold()}
-        return bool(re.fullmatch(pattern, response)), answer_correct
+        literal = re.fullmatch(pattern, response, re.IGNORECASE | re.ASCII)
+        assertion = SHELF_ASSERTION.fullmatch(response) if task == "extract" else None
+        answer = literal[0] if literal else assertion["code"] if assertion else ""
+        return bool(re.fullmatch(pattern, response)), answer.casefold() == expected.casefold()
 
-    fenced = re.fullmatch(r"```(?:json)?\s*\n(.*?)\n```", response, re.IGNORECASE | re.DOTALL)
-    try:
-        parsed = json.loads(fenced[1] if fenced else response, object_pairs_hook=no_duplicate_keys)
-    except ValueError:
-        return False, False
-    if not isinstance(parsed, dict):
-        return False, False
-    format_valid = (fenced is None and len(response.splitlines()) == 1
-                    and parsed.keys() == expected.keys() and all(isinstance(v, str) for v in parsed.values()))
-    answer_correct = all(parsed.get(key) == value for key, value in expected.items())
-    return format_valid, answer_correct
+    parsed, fenced = parse_response_object(response)
+    schema = has_string_fields(parsed, TOOL_FIELDS)
+    return schema and not fenced and len(response.splitlines()) == 1, schema and parsed == expected
+
+
+def normalize(task, response):
+    """Accept only complete forms declared by the task and preserve their values."""
+    stripped = response.strip()
+    unchanged = "unchanged" if stripped == response else "trim-outer-whitespace"
+    response = stripped
+    if task == "tool":
+        parsed, fenced = parse_response_object(response)
+        if not has_string_fields(parsed, TOOL_FIELDS):
+            return None, "refused-json-shape-or-schema"
+        if not fenced and len(response.splitlines()) == 1:
+            return response, unchanged
+        value = json.dumps({key: parsed[key] for key in TOOL_FIELDS}, separators=(",", ":"))
+        return value, "unwrap-json-fence" if fenced else "compact-json"
+    if task == "classify":
+        if not re.fullmatch(PATTERNS[task], response, re.IGNORECASE | re.ASCII):
+            return None, "refused-label"
+        value = response.lower()
+        return value, "lowercase-label" if value != response else unchanged
+    if re.fullmatch(PATTERNS[task], response):
+        return response, unchanged
+    return None, "refused-literal"
 
 
 def study_tokenizer(dense):
@@ -98,7 +120,7 @@ def prepare(baseline, artifacts, previous, executable, output):
     write(output / "output-contract.json", frozen)
 
 
-def compare(root):
+def compare(root, output=None, normalize_output=False):
     packet = root / "output-contract.json"
     frozen = read(packet)
     require(frozen["version"] == VERSION and frozen["rules"] == RULES, "output contract differs")
@@ -114,7 +136,10 @@ def compare(root):
             require(entry["cases"] == [list(spec) for spec in specs] and identity(path) == entry["file"]
                     and read(path) == make_study(tokens, template, specs), f"{split} {variant} input differs")
 
-    result = {"packet": identity(packet), "final_runs": 0, "development": {}}
+    result = {"packet": identity(packet), "grading": "lfm25-output-grading.v2",
+              "evaluated_splits": ["development"], "development": {}}
+    if normalize_output:
+        result["normalizer"] = "lfm25-output-normalizer.v1"
     for lane in ("bf16", "qad"):
         result["development"][lane] = {}
         for variant, specs in variants(CASES["development"]).items():
@@ -130,19 +155,24 @@ def compare(root):
             rows = []
             for step, (identifier, task, _, expected) in zip(report["cases"], specs, strict=True):
                 ids = step["generated_ids"]
-                require(step["id"] == identifier and 0 < len(ids) <= BUDGET and EOS not in ids[:-1],
-                        "study case or generated sequence differs")
-                complete = ids[-1] == EOS
-                require(complete or len(ids) == BUDGET, "generation lacks EOS or a budget stop")
-                response = tokens.decode(ids[:-1] if complete else ids, skip_special_tokens=False)
-                format_valid, answer_correct = score(task, response, expected)
-                rows.append({"id": identifier, "task": task, "response": response, "generated_ids": ids,
-                             "format_valid": format_valid, "answer_correct": answer_correct,
-                             "truncated": not complete, "strict_pass": complete and format_valid and answer_correct})
-            result["development"][lane][variant] = {"cases": rows, "proof": proof,
-                **{field: sum(row[field] for row in rows) for field in
-                   ("format_valid", "answer_correct", "truncated", "strict_pass")}}
-    write(root / "output-contract-result.json", result)
+                require(step["id"] == identifier, "study case differs")
+                response, complete = decode_study_response(tokens, ids, BUDGET)
+                row = {"id": identifier, "task": task, "response": response, "generated_ids": ids,
+                       **grade(*score(task, response, expected), complete)}
+                if normalize_output:
+                    value, action = normalize(task, response) if complete else (None, "refused-incomplete")
+                    format_valid, answer_correct = score(task, value, expected) if value is not None else (False, False)
+                    row["processed"] = {"response": value, "action": action, **grade(format_valid, answer_correct, complete)}
+                rows.append(row)
+            summary = {"cases": rows, "proof": proof, **grade_counts(rows)}
+            if normalize_output:
+                processed = [row["processed"] for row in rows]
+                summary["processed"] = {**grade_counts(processed),
+                    "refusals": sum(row["response"] is None for row in processed),
+                    "strict_gains": sum(not raw["strict_pass"] and after["strict_pass"] for raw, after in zip(rows, processed)),
+                    "strict_regressions": sum(raw["strict_pass"] and not after["strict_pass"] for raw, after in zip(rows, processed))}
+            result["development"][lane][variant] = summary
+    write(output if output is not None else root / "output-contract-result.json", result)
 
 
 def main():
@@ -151,12 +181,15 @@ def main():
     packet = commands.add_parser("prepare")
     for field in ("baseline", "artifacts", "previous", "executable", "output"):
         packet.add_argument(field, type=Path)
-    commands.add_parser("compare").add_argument("root", type=Path)
+    verify = commands.add_parser("compare")
+    verify.add_argument("root", type=Path)
+    verify.add_argument("--output", type=Path)
+    verify.add_argument("--normalize", action="store_true")
     args = parser.parse_args()
     if args.command == "prepare":
         prepare(args.baseline, args.artifacts, args.previous, args.executable, args.output)
     else:
-        compare(args.root)
+        compare(args.root, args.output, args.normalize)
 
 
 if __name__ == "__main__":

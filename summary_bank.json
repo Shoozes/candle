@@ -19,15 +19,19 @@
   },
   "groups": {
     "workflow__lfm2_230m_preservation": {
-      "description": "Pinned LFM2.5-230M CPU preservation, Q8/Q4 compression and BF16/QAD prompt comparison with frozen prompts, greedy decode and separate output-format and answer scoring. Load feature__lfm2_text for shared model code and workflow__local_verification for the bounded runner.",
+      "description": "Pinned 230M CPU preservation, paired BF16/Q8/Q4/QAD grading, offline normalization and the packed w3 token experiment. Includes the 350M source admission, QAD conversion and study preparation. Load feature__lfm2_text for shared model code and workflow__local_verification for the bounded runner.",
       "status": "active",
       "paths": [
         "docs/lfm2-vl/LFM2_230M.md",
         "candle-examples/examples/lfm2-preservation.rs",
+        "candle-examples/examples/lfm2-w3-probe.rs",
         "tools/lfm2/preservation.py",
         "tools/lfm2/compression.py",
         "tools/lfm2/output_contract.py",
-        "tools/lfm2/test_compression.py"
+        "tools/lfm2/qad350.py",
+        "tools/lfm2/test_compression.py",
+        "tools/lfm2/w3.py",
+        "tools/lfm2/w3_study.py"
       ]
     },
     "feature__lfm3_audio": {

@@ -16,22 +16,38 @@ were verified. Completed release proof is in
 
 ### LFM2.5-230M task preservation and ternary follow-up
 
-1. Try one development-only output handling control for BF16 and QAD on
-   Windows CPU. The [prompt comparison](LFM2_230M.md#output-contract-development-study)
-   reproduced the fenced JSON and guessed room numbers in both models.
-   Measure whether explicit label and JSON normalization recovers valid
-   output for already-correct answers. Measure missing-field abstention
-   separately so a valid format cannot hide an invented answer. Done when
-   the control reports raw and processed grades, refuses ambiguous output,
-   and shows any regression against the original development lanes. Use the
-   frozen final split for a separate candidate decision.
-2. Qualify one opt-in 2560 × 1024 LFM2 `w3` projection against the measured
-   low-bit baselines. Start with parent binding and a tiny signed-Hadamard
-   transform/activation fixture, then verify the 573,440-byte PTQ1 payload,
-   native CPU parity and task loss. Use the separate LFM2 inventory. The
-   [independent GenUni exchange](../lfm3-audio/TODO.md#lfm3-single-w3-follow-ups)
-   remains the prerequisite for scale recovery and before/after scoring of
-   an exported packed derivative.
+1. Qualify the [opt-in layer-0 `w3` token path](LFM2_230M.md#opt-in-cpu-token-experiment)
+   using the [resealed Windows CPU packet](D:/Compact_Evidence/candle/runs/lfm25-230m-w3-token-review-20261201/plan.json).
+   Obtain fresh stock admission or explicit approval for this packet's verified
+   GenAce-only exception. Keep one Job at a time, a 4 GiB Job cap, a 2 GiB host
+   reserve, and a clear build and model census. First require matching prefill
+   and cached token IDs, full logits within `0.002`, exact reset in each lane,
+   and clean owner exits. Then score both lanes on the eight frozen research
+   cases. Record loss, paired outcomes, packed bytes, Job peaks and throughput
+   with token counts. Keep the separate output and LFM3 case sets sealed.
+2. Run one scale-only recovery after the CPU study and the
+   [independent GenUni checkpoint/reload proof](../lfm3-audio/TODO.md#lfm3-single-w3-follow-ups).
+   Score the reloaded export on the same evaluation inputs. Improvement,
+   no improvement, and regression are all valid measured outcomes.
+3. Run the separate [350M Windows CPU evaluation](LFM2_230M.md#windows-conversion-result)
+   after its own host admission. Use the pinned BF16 teacher and exact
+   published QAD Q4_0 on the same four rendered cases. Done when both owned
+   Jobs release and the same targets yield paired content, EOS, loss and
+   resource measurements. The conversion proof covers all 148 payloads
+   and the reconstructed whole-file digest with release metadata.
+4. Proceed to the [24B QAD-Q2 dispatch gate](#separate-follow-up--lfm25-24b-a2b-qad-qualification)
+   using its checked header inventory.
+5. Decide the optional BF16 and QAD output profile on the eight frozen and
+   unrun final cases. Bind both original-prompt runs to the CPU binary and
+   artifacts, then apply the same [offline rubric and normalizer](LFM2_230M.md#offline-output-normalization).
+   Record content, form, EOS, abstention, memory and latency. Close with a
+   bounded profile or a measured unsuccessful control. Claims spanning all
+   four task types require semantic correctness on all eight cases.
+6. If resident memory becomes the next priority, evaluate distinct packed
+   Q6_K lookup for the published QAD vocabulary table. Done when the packed
+   rows agree with dense lookup, tied output storage is accounted for,
+   unsupported layouts are refused, and measured peak memory and latency
+   are recorded for the same artifact.
 
 ### LFM3 single-w3 follow-ups
 
@@ -41,6 +57,17 @@ input is the GenUni checkpoint reload proof and its two packed outputs.
 The warmed allocation control held all 286 synthetic allocations at 8 GiB.
 The next Candle gate is a fresh RTX 4090 numerical parity plan with actual
 model memory measurement. [LFM3 owner queue](../lfm3-audio/TODO.md#lfm3-single-w3-follow-ups).
+
+### Separate follow-up — LFM2.5-24B-A2B QAD qualification
+
+- Use the [exact QAD-Q2_K_L header inventory](D:/Compact_Evidence/candle/runs/lfm25-230m-r12-20261201/moe-qad-q2-header.json).
+  Admit Q2_K only in routed gate, up and down expert banks. Exercise mixed
+  Q2_K/Q4_K banks, several selected experts, prefill rows and one-row cached
+  decode through the actual grouped path. Compare packed arithmetic, routing
+  and accumulation against a fixed independent reference. Verify bounded
+  scratch, packed residency and the existing Q4 schedule. Then qualify the
+  exact artifact on Windows CPU and RTX 4090 with matched inputs and timing.
+  Custom ternary and downstream adoption have separate gates.
 
 ### Bonsai packed text follow-ups
 

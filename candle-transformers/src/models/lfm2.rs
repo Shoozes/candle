@@ -9,9 +9,11 @@
 
 use crate::models::with_tracing::{linear_no_bias as linear, Embedding, Linear, RmsNorm};
 use crate::utils::repeat_kv;
+use candle::quantized::{GgmlDType, QMatMul, QTensor};
 use candle::{DType, Device, IndexOp, Module, Result, Tensor};
 use candle_nn::{Conv1d, Conv1dConfig, VarBuilder};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 include!("lfm2/config.rs");
 include!("lfm2/cache.rs");
@@ -46,6 +48,36 @@ mod tests {
             eos_token_id: Some(2),
             use_flash_attn: false,
         }
+    }
+
+    #[test]
+    fn first_w3_requires_matching_cpu_ptq1_weights() -> Result<()> {
+        let device = Device::Cpu;
+        let mut cfg = tiny_config(true);
+        cfg.hidden_size = 512;
+        cfg.intermediate_size = 128;
+        cfg.num_attention_heads = 8;
+        let zeros = Tensor::zeros((128, 512), DType::F32, &device)?;
+        let vb = VarBuilder::zeros(DType::F32, &device);
+        for wrong in [
+            QTensor::quantize(&zeros, GgmlDType::Q8_0)?,
+            QTensor::quantize(&zeros.t()?.contiguous()?, GgmlDType::PTQ1_0)?,
+        ] {
+            let err = Model::new_with_cpu_ptq1_first_w3(&cfg, vb.clone(), wrong).unwrap_err();
+            assert!(err.to_string().contains("matching PTQ1_0 matrix"));
+        }
+        let weights = QTensor::quantize(&zeros, GgmlDType::PTQ1_0)?;
+        let model = Model::new_with_cpu_ptq1_first_w3(&cfg, vb, weights)?;
+        let mut cache = Cache::new(true, DType::F32, &cfg, &device)?;
+        let input = Tensor::new(&[[1u32, 2]], &device)?;
+        let prefill = model.forward(&input, 0, &mut cache)?.to_vec2::<f32>()?;
+        model.forward(&Tensor::new(&[[3u32]], &device)?, 2, &mut cache)?;
+        cache.clear();
+        assert_eq!(
+            prefill,
+            model.forward(&input, 0, &mut cache)?.to_vec2::<f32>()?
+        );
+        Ok(())
     }
 
     #[test]

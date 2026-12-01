@@ -13,8 +13,11 @@ from tools.lfm2_vl.reference.inspect_gguf_header import inspect_gguf_header
 
 DENSE = "40cb2ad3b3044d5a41eee083a6103c8b523afa45"
 DENSE_REPO = "LiquidAI/LFM2.5-230M"
+DENSE_WEIGHTS_SHA256 = "f630da86651136c9aee893b04b7542007e90fdd718355358e57e7ecc31517cfd"
 GGUF = "03502067c64ce32ac4fe87b0cec0310a1a13d3e9"
+GGUF_REPO = "LiquidAI/LFM2.5-230M-GGUF"
 GGUF_NAME = "LFM2.5-230M-BF16.gguf"
+GGUF_SHA256 = "9a47cffa8c86d071e4cdb2adf6861251fecd6191c226c88607a193a0d9cc5a38"
 DENSE_METADATA = {
     "config.json": "7889b3e0cc33c91ded72d818112705b075b73ae8",
     "generation_config.json": "323dd874121de0ec6ada96a3282404cfd537b70e",
@@ -24,6 +27,9 @@ DENSE_METADATA = {
 }
 MAX_ABS = 0.002
 PROMPT = "Reply with the capital of France in one word."
+PROMPT_IDS = (1, 6, 6423, 708, 58423, 916, 779, 5706, 803, 4481, 797, 1235, 2359, 523, 7, 708, 6, 64015, 708)
+RENDERED_PROMPT_SHA256 = "e5f4c8e184ba189d9213eaf9bc45984df4d4ab3d71a695f51cdf767cea738022"
+EOS, CONTEXT, BUDGET = 7, 64, 4
 GGUF_ROLES = {
     "attn_norm": "operator_norm", "ffn_norm": "ffn_norm",
     "ffn_down": "feed_forward.w2", "ffn_gate": "feed_forward.w1", "ffn_up": "feed_forward.w3",
@@ -61,31 +67,43 @@ def admit_dense_files(dense):
         data = (dense / name).read_bytes()
         blob = hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
         require(blob == expected, f"upstream Git blob differs for {name}")
-    require(dense_files["model.safetensors"]["sha256"] ==
-            "f630da86651136c9aee893b04b7542007e90fdd718355358e57e7ecc31517cfd", "BF16 weights differ")
+    require(dense_files["model.safetensors"]["sha256"] == DENSE_WEIGHTS_SHA256, "BF16 weights differ")
     return dense_files
 
 
-def prepare(dense, gguf, case_file, assets_file):
-    from transformers import AutoTokenizer
+def expected_case():
+    return {"prompt_ids": list(PROMPT_IDS), "eos_id": EOS, "context": CONTEXT, "max_new_tokens": BUDGET}
 
+
+def admit_baseline_assets(dense, gguf):
     dense_files = admit_dense_files(dense)
     require(gguf.name == GGUF_NAME, "expected the official BF16 GGUF filename")
     gguf_id = identity(gguf)
-    require(gguf_id["sha256"] ==
-            "9a47cffa8c86d071e4cdb2adf6861251fecd6191c226c88607a193a0d9cc5a38", "BF16 GGUF bytes differ")
+    require(gguf_id["sha256"] == GGUF_SHA256, "BF16 GGUF bytes differ")
     header = inspect_gguf_header(gguf, full_file=True)
     info = header["gguf"]
     metadata = info["metadata"]
     generation = read(dense / "generation_config.json")
     config = read(dense / "config.json")
-    eos = generation["eos_token_id"]
     require(metadata["general.architecture"] == config["model_type"] == "lfm2", "LFM2 architecture differs")
-    require(metadata["tokenizer.ggml.eos_token_id"] == config["eos_token_id"] == eos, "EOS IDs differ")
+    require(metadata["tokenizer.ggml.eos_token_id"] == config["eos_token_id"]
+            == generation["eos_token_id"] == EOS, "EOS IDs differ")
     require(info["tensors"]["token_embd.weight"]["shape"] == [config["vocab_size"], config["hidden_size"]],
             "GGUF lookup shape differs")
-    require({tensor["dtype"] for tensor in info["tensors"].values()} <= {"BF16", "F32"}, "unexpected GGUF dtype")
+    dtypes = {tensor["dtype"] for tensor in info["tensors"].values()}
+    require(dtypes == {"BF16", "F32"}, "unexpected GGUF dtype")
     require(header["file"]["matches_declared_file_size"], "GGUF tensor extents differ")
+    return {
+        "dense": {"repo": DENSE_REPO, "revision": DENSE, "files": dense_files},
+        "gguf": {"repo": GGUF_REPO, "revision": GGUF, "file": gguf_id,
+                 "prefix": header["prefix"], "tensors": info["tensor_count"], "dtypes": sorted(dtypes)},
+    }
+
+
+def prepare(dense, gguf, case_file, assets_file):
+    from transformers import AutoTokenizer
+
+    operands = admit_baseline_assets(dense, gguf)
     tokenizer = AutoTokenizer.from_pretrained(dense, local_files_only=True, trust_remote_code=False)
     messages = [{"role": "user", "content": PROMPT}]
     template = (dense / "chat_template.jinja").read_text(encoding="utf-8")
@@ -93,16 +111,13 @@ def prepare(dense, gguf, case_file, assets_file):
     ids = tokenizer.encode(rendered, add_special_tokens=False)
     templated = tokenizer.apply_chat_template(messages, tokenize=True, add_generation_prompt=True, chat_template=template)
     require(ids == templated["input_ids"], "direct template tokenization differs from the frozen render")
-    require(tokenizer.eos_token_id == eos, "tokenizer EOS differs")
-    case = {"prompt_ids": ids, "eos_id": eos, "context": 64, "max_new_tokens": 4}
-    require(0 < len(ids) <= case["context"] - case["max_new_tokens"], "prompt exceeds case context")
+    require(tuple(ids) == PROMPT_IDS and tokenizer.eos_token_id == EOS, "tokenizer differs from the published baseline case")
+    require(hashlib.sha256(rendered.encode()).hexdigest() == RENDERED_PROMPT_SHA256,
+            "rendered prompt differs from the published baseline case")
+    case = expected_case()
     write(case_file, case)
     write(assets_file, {
-        "dense": {"repo": DENSE_REPO, "revision": DENSE, "files": dense_files},
-        "gguf": {"repo": "LiquidAI/LFM2.5-230M-GGUF", "revision": GGUF, "file": gguf_id,
-                 "prefix": header["prefix"], "tensors": info["tensor_count"],
-                 "dtypes": sorted({tensor["dtype"] for tensor in info["tensors"].values()})},
-        "prompt": PROMPT, "rendered_prompt_sha256": hashlib.sha256(rendered.encode()).hexdigest(),
+        **operands, "prompt": PROMPT, "rendered_prompt_sha256": RENDERED_PROMPT_SHA256,
         "case": identity(case_file), "max_abs_tolerance": MAX_ABS,
     })
 
@@ -146,7 +161,7 @@ def match_gguf_precision(model, path):
     return counts
 
 
-def reference(dense, case, gguf=None):
+def reference(dense, case, gguf=None, *, prepare_model=None):
     import torch
     import transformers
     from transformers import AutoModelForCausalLM
@@ -159,6 +174,8 @@ def reference(dense, case, gguf=None):
     require(next(model.parameters()).device.type == "cpu", "reference did not load on CPU")
     require(model.config.eos_token_id == case["eos_id"], "reference EOS differs")
     precision = match_gguf_precision(model, gguf) if gguf else None
+    if prepare_model is not None:
+        prepare_model(model)
 
     @torch.inference_mode()
     def trace():
@@ -202,11 +219,19 @@ def owned_report(job_path):
 def compare(case_path, assets_path, ref_job, dense_job, gguf_ref_job, gguf_job):
     case = read(case_path)
     assets = read(assets_path)
+    require(case == expected_case() and all(type(value) is int for value in (
+        *case["prompt_ids"], case["eos_id"], case["context"], case["max_new_tokens"],
+    )), "case differs from the published baseline tokens, EOS, context, or budget")
     require(identity(case_path) == assets["case"], "selected case bytes differ")
     dense = assets["dense"]["files"]
     gguf = assets["gguf"]["file"]
-    for record in (*dense.values(), gguf):
-        require(identity(Path(record["path"])) == record, f"selected asset differs: {record['path']}")
+    require(dense.keys() == {*DENSE_METADATA, "model.safetensors"}, "incomplete or extra dense metadata in the receipt")
+    for key, repo, revision in (("dense", DENSE_REPO, DENSE), ("gguf", GGUF_REPO, GGUF)):
+        require((assets[key]["repo"], assets[key]["revision"]) == (repo, revision), f"{key} published revision differs")
+    operands = admit_baseline_assets(Path(dense["config.json"]["path"]).parent, Path(gguf["path"]))
+    require(all(assets[key] == record for key, record in operands.items()), "receipt differs from admitted published assets")
+    require((assets["prompt"], assets["rendered_prompt_sha256"], assets["max_abs_tolerance"])
+            == (PROMPT, RENDERED_PROMPT_SHA256, MAX_ABS), "receipt prompt or tolerance differs from the published baseline")
     case_name = str(case_path.resolve())
     commands = {
         "transformers": ["-B", "-m", "tools.lfm2.preservation", "reference",
