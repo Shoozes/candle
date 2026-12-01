@@ -35,9 +35,9 @@ were verified. Completed release proof is in
    Jobs release and the same targets yield paired content, EOS, loss and
    resource measurements. The conversion proof covers all 148 payloads
    and the reconstructed whole-file digest with release metadata.
-4. Qualify the [24B QAD-Q2 CPU candidate](#separate-follow-up--lfm25-24b-a2b-qad-qualification)
-   against the pinned artifact and independent reference after its own host
-   admission. The model-free grouped dispatch proof is complete.
+4. Qualify the [24B QAD-Q2 CPU candidate](#separate-follow-up--lfm25-24b-a2b-qad-qualification).
+   The exact checkpoint, linked probes and model-free readback are ready
+   for a separately selected CPU attempt.
 5. Decide the optional BF16 and QAD output profile on the eight frozen and
    unrun final cases. Bind both original-prompt runs to the CPU binary and
    artifacts, then apply the same [offline rubric and normalizer](LFM2_230M.md#offline-output-normalization).
@@ -61,14 +61,16 @@ model memory measurement. [LFM3 owner queue](../lfm3-audio/TODO.md#lfm3-single-w
 
 ### Separate follow-up — LFM2.5-24B-A2B QAD qualification
 
-- Bind the complete QAD-Q2_K_L artifact to the size and SHA-256 in the
-  [exact header inventory](D:/Compact_Evidence/candle/runs/lfm25-230m-r12-20261201/moe-qad-q2-header.json).
-  Use the [synthetically verified CPU dispatch](../lfm2-moe/STATUS.md#local-24b-qad-q2_k-cpu-dispatch)
-  and one pinned independent reference. Done when real Windows CPU prefill,
-  cached decode and reset match on the same inputs and the owned run records
-  packed residency, memory peak and timings. Review and qualify the CUDA
-  dispatch on the RTX 4090 after CPU passes. Custom ternary and downstream
-  adoption have separate gates.
+1. **Qualify one Windows CPU attempt.** Use the
+   [pinned inert packet](C:/DevStuff/candle/artifacts/lfm2-moe/r14-q2-seal-20261201/cpu-packet-final/packet.json)
+   and its [CPU qualification contract](../lfm2-moe/QUALIFICATION.md#qad-q2-windows-cpu-qualification).
+   Record fresh host admission and repeat the prelaunch readback. Run the
+   four CPU children in order. Done when prefill, cached decode and reset
+   pass both cases and the owned run records packed storage, Job peaks,
+   cleanup and phase timings. Keep the frozen numerical/resource limits
+   and one-attempt boundary.
+2. Review RTX 4090 dispatch after CPU parity. Custom ternary and downstream
+   adoption have separate gates.
 
 ### Bonsai packed text follow-ups
 

@@ -253,6 +253,13 @@ table. Q2_K appears in 95 routed expert banks. Nineteen expert banks use
 Q4_K. The 107 Q8_0 tensors include the embedding and both dense FFNs.
 The [local CPU dispatch](../lfm2-moe/STATUS.md#local-24b-qad-q2_k-cpu-dispatch)
 passed model-free mixed-bank projection, grouping, cached decode and reset.
+The [CPU packet contract](../lfm2-moe/QUALIFICATION.md#qad-q2-windows-cpu-qualification)
+now enforces selected-logit and reset agreement, packed expert storage and
+owned Job evidence. Both owned Release links passed with clean Jobs. The
+pinned full GGUF and archive matched their locks. Model-free inspection and
+readback passed on the linked executables and the actual GGUF. Stock admission
+found competing work before launch. The single CPU attempt remains available
+after a fresh admission check.
 [Exact artifact CPU gate](TODO.md#separate-follow-up--lfm25-24b-a2b-qad-qualification).
 
 The preceding upstream-sync publication is `5f094821fa7612bdeea156f729ba6de35cda3e5d`,

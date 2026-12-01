@@ -399,6 +399,13 @@ fn mixed_q2_banks_load_packed_and_refuse_q2_outside_routed_roles() -> Result<()>
     let ids = Tensor::new(&[[1u32, 4, 3, 5]], &device)?;
     let mut model = load(&bytes, &device)?;
     assert_eq!(model.quantized_expert_matrices(), 6);
+    let expected_expert_bytes = metadata
+        .roles
+        .iter()
+        .filter(|role| role.name.ends_with("_exps.weight"))
+        .map(|role| role.resident_bytes)
+        .sum::<usize>();
+    assert_eq!(model.packed_expert_bytes(), expected_expert_bytes);
     let prefill = model.forward(&ids, 0)?;
     let mut cache = lfm2_moe::Cache::new(
         true,

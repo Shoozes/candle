@@ -5,10 +5,12 @@ use candle::{DType, Device, Tensor};
 use candle_nn::VarBuilder;
 use candle_transformers::models::{lfm2_moe, quantized_lfm2_moe};
 use clap::{ArgGroup, Parser};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     fs::File,
     path::{Component, Path, PathBuf},
+    time::Instant,
 };
 use tokenizers::Tokenizer;
 
@@ -39,6 +41,8 @@ struct Args {
     teacher_forced_ids: Option<PathBuf>,
     #[arg(long)]
     logit_probe_ids: Option<PathBuf>,
+    #[arg(long)]
+    reset_replay: bool,
 }
 
 enum Backend {
@@ -56,6 +60,83 @@ impl Backend {
             Self::Gguf(model) => model.forward(ids, position),
         }
     }
+
+    fn clear(&mut self) {
+        match self {
+            Self::Native(_, cache) => cache.clear(),
+            Self::Gguf(model) => model.clear_cache(),
+        }
+    }
+}
+
+struct PassOutput {
+    tokens: Vec<u32>,
+    top1: Vec<u32>,
+    logits: Vec<Vec<f32>>,
+    prefill_seconds: f64,
+    decode_seconds: f64,
+}
+
+fn run_pass(
+    model: &mut Backend,
+    input: &[u32],
+    count: usize,
+    forced: Option<&[u32]>,
+    probe_ids: &[u32],
+    device: &Device,
+    eos: Option<u32>,
+) -> Result<PassOutput> {
+    let prefill_start = Instant::now();
+    let mut logits = None;
+    for position in (0..input.len()).step_by(128) {
+        let length = (input.len() - position).min(128);
+        let chunk = input
+            .get(position..position + length)
+            .context("invalid prefill chunk")?;
+        logits = Some(model.forward(&Tensor::new(chunk, device)?.unsqueeze(0)?, position)?);
+    }
+    let prefill_seconds = prefill_start.elapsed().as_secs_f64();
+    let mut logits = logits.context("empty prefill")?;
+    let decode_start = Instant::now();
+    let mut generated = Vec::new();
+    let mut top1 = Vec::new();
+    let mut probe_logits = Vec::new();
+    for step in 0..count {
+        let next = logits
+            .argmax(1)?
+            .to_vec1::<u32>()?
+            .into_iter()
+            .next()
+            .context("empty logits")?;
+        top1.push(next);
+        if !probe_ids.is_empty() {
+            probe_logits.push(
+                logits
+                    .squeeze(0)?
+                    .index_select(&Tensor::new(probe_ids, device)?, 0)?
+                    .to_vec1::<f32>()?,
+            );
+        }
+        let token = match forced {
+            Some(ids) => *ids.get(step).context("missing forced token")?,
+            None => next,
+        };
+        generated.push(token);
+        if forced.is_none() && Some(token) == eos {
+            break;
+        }
+        if step + 1 < count {
+            logits = model.forward(&Tensor::new(&[[token]], device)?, input.len() + step)?;
+        }
+    }
+    let decode_seconds = decode_start.elapsed().as_secs_f64();
+    Ok(PassOutput {
+        tokens: generated,
+        top1,
+        logits: probe_logits,
+        prefill_seconds,
+        decode_seconds,
+    })
 }
 
 fn native_files(root: &Path) -> Result<Vec<PathBuf>> {
@@ -101,6 +182,9 @@ fn native_files(root: &Path) -> Result<Vec<PathBuf>> {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    if args.reset_replay && (args.context != 512 || args.cuda.is_some() || args.gguf.is_none()) {
+        bail!("--reset-replay requires --gguf, --context 512, and CPU")
+    }
     if args.context == 0 || args.max_new_tokens == 0 || args.max_new_tokens > 2048 {
         bail!("require positive context and 1..=2048 output tokens")
     }
@@ -116,6 +200,7 @@ fn main() -> Result<()> {
         args.prompt.clone().unwrap_or_default()
     };
     let source;
+    let mut chat_template_sha256 = None;
     let tokenizer;
     let eos;
     let limit;
@@ -123,6 +208,15 @@ fn main() -> Result<()> {
     if let Some(path) = &args.gguf {
         let mut file = File::open(path)?;
         let content = gguf_file::Content::read(&mut file)?;
+        chat_template_sha256 = content
+            .metadata
+            .get("tokenizer.chat_template")
+            .and_then(|value| match value {
+                gguf_file::Value::String(value) => {
+                    Some(format!("{:x}", Sha256::digest(value.as_bytes())))
+                }
+                _ => None,
+            });
         let metadata = quantized_lfm2_moe::inspect_gguf_metadata(&content)?;
         vocab = metadata.vocab_size;
         limit = args.context.min(metadata.context_length);
@@ -174,10 +268,14 @@ fn main() -> Result<()> {
         .get_ids()
         .to_vec();
     if args.tokenize_only {
-        println!(
-            "{}",
-            serde_json::json!({"rendered":prompt,"token_ids":input,"weight_payload_loaded":false})
-        );
+        let mut result =
+            serde_json::json!({"rendered":prompt,"token_ids":input,"weight_payload_loaded":false});
+        if args.reset_replay {
+            if let Some(digest) = chat_template_sha256 {
+                result["chat_template_sha256"] = digest.into();
+            }
+        }
+        println!("{}", result);
         return Ok(());
     }
     let forced: Option<Vec<u32>> = args
@@ -212,6 +310,7 @@ fn main() -> Result<()> {
         Some(index) => Device::new_cuda(index)?,
         None => Device::Cpu,
     };
+    let load_start = Instant::now();
     let mut model = match source {
         Source::Gguf(content, mut file) => {
             if dtype != DType::F32 {
@@ -230,53 +329,56 @@ fn main() -> Result<()> {
             )
         }
     };
-    let mut logits = None;
-    for position in (0..input.len()).step_by(128) {
-        let length = (input.len() - position).min(128);
-        let chunk = input
-            .get(position..position + length)
-            .context("invalid prefill chunk")?;
-        logits = Some(model.forward(&Tensor::new(chunk, &device)?.unsqueeze(0)?, position)?);
-    }
-    let mut logits = logits.context("empty prefill")?;
-    let mut generated = Vec::new();
-    let mut probes = Vec::new();
-    let mut probe_logits = Vec::new();
-    for step in 0..count {
-        let next = logits
-            .argmax(1)?
-            .to_vec1::<u32>()?
-            .into_iter()
-            .next()
-            .context("empty logits")?;
-        probes.push(next);
-        if !probe_ids.is_empty() {
-            probe_logits.push(
-                logits
-                    .squeeze(0)?
-                    .index_select(&Tensor::new(probe_ids.as_slice(), &device)?, 0)?
-                    .to_vec1::<f32>()?,
-            );
-        }
-        let token = match &forced {
-            Some(ids) => *ids.get(step).context("missing forced token")?,
-            None => next,
-        };
-        generated.push(token);
-        if forced.is_none() && Some(token) == eos {
-            break;
-        }
-        if step + 1 < count {
-            logits = model.forward(&Tensor::new(&[[token]], &device)?, input.len() + step)?;
-        }
-    }
+    let load_seconds = load_start.elapsed().as_secs_f64();
+    let first = run_pass(
+        &mut model,
+        &input,
+        count,
+        forced.as_deref(),
+        &probe_ids,
+        &device,
+        eos,
+    )?;
+    let replay = if args.reset_replay {
+        model.clear();
+        Some(run_pass(
+            &mut model,
+            &input,
+            count,
+            forced.as_deref(),
+            &probe_ids,
+            &device,
+            eos,
+        )?)
+    } else {
+        None
+    };
     let text = tokenizer
-        .decode(&generated, false)
+        .decode(&first.tokens, false)
         .map_err(anyhow::Error::msg)?;
-    println!(
-        "{}",
-        serde_json::json!({"input_tokens":input.len(),"input_token_ids":if forced.is_some() { Some(&input) } else { None },"output_tokens":generated.len(),
-        "teacher_forced":forced.is_some(),"probe_top1":probes,"probe_token_ids":probe_ids,"probe_logits":probe_logits,"tokens":generated,"text":text})
-    );
+    let mut result = serde_json::json!({"input_tokens":input.len(),"input_token_ids":if forced.is_some() { Some(&input) } else { None },"output_tokens":first.tokens.len(),
+        "teacher_forced":forced.is_some(),"probe_top1":first.top1,"probe_token_ids":probe_ids,"probe_logits":first.logits,"tokens":first.tokens,"text":text});
+    if let Some(replay) = replay {
+        result["backend"] = "gguf".into();
+        result["device"] = "cpu".into();
+        result["context"] = limit.into();
+        result["reset_replay"] = serde_json::json!({
+            "probe_top1": replay.top1,
+            "probe_logits": replay.logits,
+            "tokens": replay.tokens,
+        });
+        result["timing"] = serde_json::json!({
+            "load_seconds": load_seconds,
+            "prefill_seconds": first.prefill_seconds,
+            "decode_seconds": first.decode_seconds,
+            "replay_prefill_seconds": replay.prefill_seconds,
+            "replay_decode_seconds": replay.decode_seconds,
+        });
+        if let Backend::Gguf(model) = &model {
+            result["quantized_expert_matrices"] = model.quantized_expert_matrices().into();
+            result["packed_expert_bytes"] = model.packed_expert_bytes().into();
+        }
+    }
+    println!("{}", result);
     Ok(())
 }

@@ -1164,10 +1164,11 @@
       ]
     },
     "workflow__lfm2_moe_qualification": {
-      "description": "Current LFM2-MoE status, frozen production cases, pinned llama.cpp probe and Candle parity comparison for Windows CPU and RTX 4090. Read feature__lfm2_moe for implementation.",
+      "description": "LFM2-MoE status, frozen cases and pinned llama.cpp/Candle parity. Covers the retained Q4 CPU/RTX 4090 proof and the inert QAD-Q2 Windows CPU profile. Read feature__lfm2_moe for implementation.",
       "status": "active",
       "paths": [
         "docs/lfm2-moe/QUALIFICATION.md",
+        "docs/lfm2-moe/q2-cpu-profile.json",
         "docs/lfm2-moe/STATUS.md",
         "tests/fixtures/lfm2_moe_tiny/qualification_inputs.json",
         "tools/lfm2_moe/CMakeLists.txt",
@@ -1175,8 +1176,10 @@
         "tools/lfm2_moe/llama_probe.cpp",
         "tools/lfm2_moe/prepare_packet.py",
         "tools/lfm2_moe/prepare_qualification.py",
+        "tools/lfm2_moe/q2_cpu.py",
         "tools/lfm2_moe/test_compare_probes.py",
-        "tools/lfm2_moe/test_prepare_packet.py"
+        "tools/lfm2_moe/test_prepare_packet.py",
+        "tools/lfm2_moe/test_q2_cpu.py"
       ]
     }
   },

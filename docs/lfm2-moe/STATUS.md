@@ -373,6 +373,34 @@ The focused Windows gate passed 13 tests with two retained-fixture tests
 ignored. The MoE example check and strict transformer Clippy also passed.
 [Windows proof and Job cleanup](D:/Compact_Evidence/candle/runs/lfm25-24b-q2-cpu-dispatch-20261201/summary.json).
 
+The local [QAD-Q2 CPU profile](QUALIFICATION.md#qad-q2-windows-cpu-qualification)
+now freezes two cases, four owned Job commands and exact in-process reset
+replay. Synthetic packet tests accepted the complete pair and rejected wrong
+model, tokenizer, source, command, logits and Job evidence. Windows MSVC
+checked both probe sources, and 13 focused Rust tests passed with two
+retained-fixture tests ignored. Strict transformer Clippy passed. The complete
+QAD-Q2_K_L GGUF was absent during that check.
+[R14 model-free receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cpu-profile-20261201/summary.json).
+
+The R14 recheck added model-free prelaunch readback and final GGUF rehashing.
+The updated suite passed 22 tests, including same-path model replacement,
+changed executables and changed packet evidence.
+[R14 recheck receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-recheck-20261201/summary.json).
+
+The next preparation recovered the full pinned GGUF and source archive,
+linked both CPU probes, and verified 1,865 llama.cpp files against the archive.
+The released model's tokenizer reproduced both frozen prompts and both
+eight-token continuation prefixes without reading the weight payload.
+Candle estimated 9,694,626,816 live bytes at 512 positions. The owned
+reference link binds the actual compiler, cache, source and executable.
+The sealed packet passed model-free readback. Stock host admission stopped
+on concurrent build and Python processes before opening a Job. The one CPU
+attempt remains available after fresh admission.
+[Packet receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-sealed-cpu-20261201/summary.json)
+and [admission receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cpu-admission-20261201/summary.json).
+The [runtime queue](../lfm2-vl/TODO.md#separate-follow-up--lfm25-24b-a2b-qad-qualification)
+owns the CPU attempt and the subsequent CUDA decision.
+
 ## Implementation and retained proof
 
 The November 10 capability was published as Candle

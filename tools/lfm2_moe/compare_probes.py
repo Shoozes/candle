@@ -93,12 +93,29 @@ def compare(reference, candidate, case, probe_ids, reference_revision):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--reference", type=Path, required=True)
-    parser.add_argument("--candidate", type=Path, required=True)
-    parser.add_argument("--inputs", type=Path, required=True)
-    parser.add_argument("--case", required=True)
+    parser.add_argument("--reference", type=Path)
+    parser.add_argument("--candidate", type=Path)
+    parser.add_argument("--inputs", type=Path)
+    parser.add_argument("--case")
+    parser.add_argument("--q2-packet", type=Path)
+    parser.add_argument("--packet-sha256")
+    parser.add_argument("--check-inputs-only", action="store_true",
+                        help="revalidate a reviewed Q2 packet locally without launching probes or grading Jobs")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
+    q4_args = (args.reference, args.candidate, args.inputs, args.case)
+    if args.q2_packet or args.packet_sha256 or args.check_inputs_only:
+        if not args.q2_packet or not args.packet_sha256 or any(q4_args):
+            parser.error("Q2 requires --q2-packet and --packet-sha256 without legacy comparison arguments")
+        from q2_cpu import check_inputs_for_launch, qualify
+        try:
+            action = check_inputs_for_launch if args.check_inputs_only else qualify
+            print(json.dumps(action(root, args.q2_packet, args.packet_sha256), allow_nan=False))
+        except (OSError, ValueError) as error:
+            parser.exit(1, f"{error}\n")
+        return
+    if not all(q4_args):
+        parser.error("legacy comparison requires --reference, --candidate, --inputs and --case")
     lock = json.loads((root / "docs/lfm2-moe/source-lock.json").read_text(encoding="utf-8"))
     inputs = json.loads(args.inputs.read_text(encoding="utf-8"))
     case = select_case(inputs, args.case, lock["native_revision"])

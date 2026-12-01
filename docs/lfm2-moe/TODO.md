@@ -23,6 +23,13 @@
 
 ## Remaining gates in order
 
+For the separate 24B QAD-Q2 line, qualify the local pinned checkpoint using
+the linked CPU probes and the reviewed
+[CPU-only packet](QUALIFICATION.md#qad-q2-windows-cpu-qualification).
+Use the
+[QAD-Q2 qualification queue](../lfm2-vl/TODO.md#separate-follow-up--lfm25-24b-a2b-qad-qualification)
+for the next runtime selection and CUDA sequencing.
+
 The frozen Candle supplier gate passed on one executable. The two pinned CPU
 references and all four Candle comparisons have release evidence.
 [Qualification audit](D:/Compact_Evidence/candle/runs/lfm2-moe-arithmetic-mixture-ablation-20261118-remaining/qualification-audit.json).

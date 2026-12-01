@@ -27,6 +27,7 @@ release inventories, D1 proof and consumer pins remain unchanged.
 - `docs/lfm2-moe/HISTORY.md`
 - `docs/lfm2-moe/MOD_MANIFEST.md`
 - `docs/lfm2-moe/QUALIFICATION.md`
+- `docs/lfm2-moe/q2-cpu-profile.json`
 - `docs/lfm2-moe/SOURCES.md`
 - `docs/lfm2-moe/STATUS.md`
 - `docs/lfm2-moe/TODO.md`
@@ -46,8 +47,10 @@ release inventories, D1 proof and consumer pins remain unchanged.
 - `tools/lfm2_moe/llama_probe.cpp`
 - `tools/lfm2_moe/prepare_packet.py`
 - `tools/lfm2_moe/prepare_qualification.py`
+- `tools/lfm2_moe/q2_cpu.py`
 - `tools/lfm2_moe/test_compare_probes.py`
 - `tools/lfm2_moe/test_prepare_packet.py`
+- `tools/lfm2_moe/test_q2_cpu.py`
 - `tools/lfm2_moe/verify_tokenizer.py`
 
 ## Shared hunk ownership

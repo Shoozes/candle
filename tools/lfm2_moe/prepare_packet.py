@@ -7,7 +7,12 @@ import re
 import subprocess
 import sys
 
-def digest(path): return hashlib.sha256(path.read_bytes()).hexdigest()
+def digest(path):
+    sha256 = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(4 * 1024**2), b""):
+            sha256.update(chunk)
+    return sha256.hexdigest()
 
 
 # Local inputs to the Candle CPU/CUDA example and the reference/comparison tools.
@@ -60,8 +65,27 @@ def main():
     p.add_argument('--candle-binary', type=Path, required=True)
     p.add_argument('--reference-binary', type=Path, required=True)
     p.add_argument('--output', type=Path, required=True)
+    p.add_argument('--profile', choices=('q4', 'qad-q2-cpu'), default='q4')
+    p.add_argument('--profile-lock', type=Path)
+    p.add_argument('--model', type=Path)
+    p.add_argument('--reference-archive', type=Path)
+    p.add_argument('--reference-build-cache', type=Path)
+    p.add_argument('--reference-build-receipt', type=Path)
     a = p.parse_args()
     root = Path(__file__).resolve().parents[2]
+    q2_options = (a.profile_lock, a.model, a.reference_archive, a.reference_build_cache, a.reference_build_receipt)
+    if a.profile == 'qad-q2-cpu':
+        if not all(q2_options):
+            p.error('qad-q2-cpu requires --profile-lock, --model, --reference-archive, '
+                    '--reference-build-cache and --reference-build-receipt')
+        from q2_cpu import prepare
+        try:
+            print(json.dumps(prepare(root, a), allow_nan=False))
+        except (OSError, ValueError) as error:
+            p.exit(1, f"{error}\n")
+        return
+    if any(q2_options):
+        p.error('Q2 inputs require the explicit qad-q2-cpu profile')
     inputs = root / 'tests/fixtures/lfm2_moe_tiny/qualification_inputs.json'
     data = json.loads(inputs.read_text(encoding='utf-8'))
     model = Path('C:/llamacpp/models/LFM2.5-24B-A2B-Q4_K_M.gguf')

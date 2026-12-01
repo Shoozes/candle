@@ -1,0 +1,32 @@
+{
+  "schema": "candle.lfm2-moe.qad-q2-cpu-profile.v1",
+  "model": {
+    "repository": "LiquidAI/LFM2.5-24B-A2B-GGUF",
+    "revision": "d790f111166905bfb36a81e12a403701ac23a1ca",
+    "filename": "LFM2.5-24B-A2B-QAD-Q2_K_L.gguf",
+    "bytes": 9535455392,
+    "sha256": "7c8e0365ca9cc40df48fd5b7cbc60476cc08e13c48750859751cb45880a2b4ca",
+    "header_bytes": 8251040,
+    "header_sha256": "787ac721b0a8f0e74ca89774600f0729c08f0971fb4e714923708644ee87c8e0",
+    "expert_matrices": 7296,
+    "packed_expert_bytes": 8427405312
+  },
+  "inputs_sha256": "4dda35dfd6249fccbdfd5a203e269d42cedacdcaf69ab920de56bbc9f1cec5d4",
+  "cases": ["arithmetic", "unicode"],
+  "limits": {
+    "children": 4,
+    "forced_positions": 8,
+    "context_tokens": 512,
+    "cpu_threads": 2,
+    "job_bytes": 25769803776,
+    "minimum_host_available_bytes": 27917287424,
+    "minimum_commit_headroom_bytes": 27917287424,
+    "child_seconds": 240,
+    "wall_seconds": 1020
+  },
+  "numerics": {
+    "max_absolute": 0.25,
+    "max_rms": 0.08,
+    "reset_max_absolute": 0.0
+  }
+}

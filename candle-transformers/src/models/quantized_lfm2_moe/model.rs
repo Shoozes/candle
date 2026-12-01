@@ -228,6 +228,24 @@ impl ModelWeights {
             })
             .sum()
     }
+
+    /// Bytes in retained packed routed-expert weights, excluding dense projections.
+    pub fn packed_expert_bytes(&self) -> usize {
+        self.layers
+            .iter()
+            .filter_map(|layer| match &layer.ff {
+                FeedForward::Sparse { experts, .. } => Some(experts),
+                FeedForward::Dense(_) => None,
+            })
+            .flatten()
+            .flat_map(|expert| [&expert.gate, &expert.up, &expert.down])
+            .filter_map(|weight| match weight {
+                QMatMul::QTensor(tensor) => Some(tensor.storage_size_in_bytes()),
+                _ => None,
+            })
+            .sum()
+    }
+
     pub fn from_gguf<R: Read + Seek>(
         ct: gguf_file::Content,
         reader: &mut R,

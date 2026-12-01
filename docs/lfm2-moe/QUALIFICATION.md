@@ -1,4 +1,6 @@
-# Held Q4 production qualification
+# LFM2-MoE qualification
+
+## Held Q4 production qualification
 
 This protocol is inert. It authorizes no execution, installation, activation,
 package assembly, publication or consumer repin. A fresh exact owner grant and
@@ -68,5 +70,103 @@ Full native-checkpoint/Q8 production, Metal and 131,072-token context acceptance
 remain outside the selected delivery. Native and other implemented storage
 types retain their deterministic fixture scope.
 
+## QAD-Q2 Windows CPU qualification
+
+Use the explicit [QAD-Q2 CPU profile](q2-cpu-profile.json) for the published
+9,535,455,392-byte `QAD-Q2_K_L` checkpoint. The Q4 default and retained
+qualification receipts continue to use their original contract.
+
+1. Supply the complete local GGUF from the pinned LiquidAI revision, an
+   offline CPU Candle `lfm2-moe.exe`, and a static CPU Release reference
+   probe rebuilt from the pinned llama.cpp archive and the current
+   `tools/lfm2_moe` directory. Keep the archive, CMake cache and build
+   receipts with the binaries for source review.
+2. Prepare a fresh packet directory. From the repository root, run the
+   following with `$model`, `$candle`, `$reference`, `$archive`,
+   `$cache`, `$buildReceipt` and `$packetDir` pointing to those local
+   inputs and the fresh output directory.
+
+~~~powershell
+python -B tools/lfm2_moe/prepare_packet.py `
+  --profile qad-q2-cpu --profile-lock docs/lfm2-moe/q2-cpu-profile.json `
+  --model $model --candle-binary $candle --reference-binary $reference `
+  --reference-archive $archive --reference-build-cache $cache `
+  --reference-build-receipt $buildReceipt --output $packetDir
+~~~
+
+The preparer streams the full model hash, checks the directory prefix and
+records Candle's estimate at 512 positions. Header-only tokenization verifies
+both authored prompt ID sequences and continuation prefixes against the
+actual GGUF and binds the embedded chat-template hash. The command cannot
+launch a child inference lane. Review the resulting packet SHA-256, the exact
+binary build receipts and source inventory before requesting runtime admission.
+
+The reference build receipt uses schema
+`candle.lfm2-moe.qad-q2-cpu-reference-build.v1`. Its `build`, `producer`
+and `job` fields identify the link record and the two Windows owner
+receipts by absolute path, byte length and SHA-256. The link record binds
+`source` (archive, checked source, probe, and cache identities), `executable`,
+`compiler`, `sdk`, the exact `configure_argv` and `link_argv`, and
+their exit codes. Build the Release `candle-lfm2-moe-reference` target with
+two jobs. Bind the retained link log by the same identity in `log`.
+Preparation and readback reject a changed or unrelated link, executable or
+Job record.
+
+With the pinned MSVC and Ninja Multi-Config, set
+`-DCMAKE_TRY_COMPILE_CONFIGURATION=Release` alongside the Release-only
+configuration. In the R14 check, the default Debug compiler probe invoked
+`/Zi` and stopped with `C1902`. Keep the same compiler and SDK for the
+Release configure and link.
+
+After source review and before the first child, revalidate the same packet with
+the reviewed digest. Retain the successful result with the attempt.
+
+~~~powershell
+python -B tools/lfm2_moe/compare_probes.py `
+  --q2-packet (Join-Path $packetDir 'packet.json') --packet-sha256 $reviewedSha256 `
+  --check-inputs-only
+~~~
+
+This prelaunch command starts zero probes. It streams the full GGUF once and
+checks both executables, the Job runner, the frozen cases, the tokenizer
+verification and the source inventory. Keep the checked files stable throughout
+the attempt. Final grading streams the full GGUF again and binds the probe
+executables to the actual Job receipts.
+
+For a separately selected attempt, run only the four listed children in order
+through `scripts/lfm2-vl/run-bounded-oracle.ps1` with the recorded
+environment, path, arguments, memory cap, timeout, log and evidence path. Each
+case uses the reference first and Candle second. Each process loads once,
+checks prefill and teacher-forced cached decode, then clears the same loaded
+model's cache and replays. The profile permits two CPU threads, a 512-position
+context, eight probe positions per child and zero retries.
+
+The initial 24 GiB Job ceiling accounts for the 9.54 GB source, the
+8,427,405,312-byte routed payload, and loader/cache/scratch headroom. The
+retained header gives a 9,694,626,816-byte estimate using Candle's 512-position
+formula. Packet preparation checks the estimate from the actual GGUF.
+Require fresh host admission with at least 26 GiB available physical memory and 26 GiB commit
+headroom before each child. Keep the two GiB between the ceiling and admission
+floor, the 240-second child limit and the 1,020-second overall wall limit.
+Retain the host admission and enforce the overall deadline in the controller.
+Record the observed peak and release alongside the effective limits.
+
+~~~powershell
+python -B tools/lfm2_moe/compare_probes.py `
+  --q2-packet (Join-Path $packetDir 'packet.json') --packet-sha256 $reviewedSha256
+~~~
+
+Both cases require identical top IDs at every position, finite selected
+logits, maximum absolute cross-runtime difference at most 0.25 and RMS at
+most 0.08. Each runtime's reset replay must reproduce its own selected logits
+and top IDs exactly. These are predeclared acceptance ceilings for the
+independent F32 CPU reduction schedules with identical packed Q2/Q4 weights.
+Real-checkpoint acceptance still has to meet them. The comparator also checks
+the four owned Job terminals, log hashes, serialized timestamps and Candle's
+7,296 loaded packed expert matrices. The scope covers selected logits at
+these exact probe IDs.
+
 ---
 AI-edited: 2026-11-13 | agent=Codex/root | task=lfm2-moe-prefill-review | change=document example package build inputs in the packet inventory
+AI-edited: 2026-12-01 | agent=Codex/root | task=qad-q2-cpu-profile | change=record the inert CPU packet and selected-logit acceptance
+AI-edited: 2026-12-01 | agent=Codex/root | task=qad-q2-packet-recheck | change=document prelaunch and grading readback with linked reference proof
