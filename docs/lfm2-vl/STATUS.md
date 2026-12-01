@@ -248,6 +248,13 @@ needs a reference binary from the updated probe source.
 Builds, further production model execution, deployment and consumer adoption
 remain held.
 
+The separate 24B QAD-Q2 candidate header has 428 tensors and a tied output
+table. Q2_K appears in 95 routed expert banks. Nineteen expert banks use
+Q4_K. The 107 Q8_0 tensors include the embedding and both dense FFNs.
+The [local CPU dispatch](../lfm2-moe/STATUS.md#local-24b-qad-q2_k-cpu-dispatch)
+passed model-free mixed-bank projection, grouping, cached decode and reset.
+[Exact artifact CPU gate](TODO.md#separate-follow-up--lfm25-24b-a2b-qad-qualification).
+
 The preceding upstream-sync publication is `5f094821fa7612bdeea156f729ba6de35cda3e5d`,
 including local merge `311d267b` of Candle 0.11.1 at
 `cfcbd7186d13271843ce7eb41d25659bd0835850`, from clean fork `7b9b9a94`.
@@ -653,3 +660,4 @@ AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-review-cleanup | chang
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-scale-exchange | change=link the synthetic exchange proof and remaining producer boundary
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-scale-exchange-intake | change=record fixture intake readiness at the producer boundary
 AI-edited: 2026-12-01 | agent=Codex/root | task=context-delivery-replay | change=record the deterministic replay and both measured controls
+AI-edited: 2026-12-01 | agent=Codex/root | task=qad-q2-cpu-dispatch | change=record the scoped model-free CPU result

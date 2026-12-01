@@ -1105,7 +1105,7 @@
       ]
     },
     "feature__lfm2_moe": {
-      "description": "Native and mixed quantized LFM2-MoE routing/loading, CPU/CUDA synthetic proof and local example. Expand feature__lfm2_moe_cpu_schedules for CPU arithmetic, feature__lfm2_moe_cuda_q4k for CUDA Q4_K projection, feature__lfm2_text for shared mixers, and workflow__lfm2_moe_qualification for production. Read docs/lfm2-moe/HISTORY.md for completed work.",
+      "description": "Native and mixed quantized LFM2-MoE routing/loading, CPU/CUDA synthetic proof and local example. Expand feature__lfm2_moe_cpu_schedules for CPU arithmetic, feature__lfm2_moe_cuda_q4k for CUDA Q4_K projection, feature__lfm2_text for shared mixers, and workflow__lfm2_moe_qualification for status and production proof.",
       "status": "active",
       "paths": [
         "candle-examples/examples/lfm2-moe/README.md",
@@ -1121,7 +1121,6 @@
         "candle-transformers/src/models/quantized_lfm2_moe/model.rs",
         "candle-transformers/src/models/quantized_lfm2_moe/tests.rs",
         "docs/lfm2-moe/MOD_MANIFEST.md",
-        "docs/lfm2-moe/STATUS.md",
         "docs/lfm2-moe/TODO.md",
         "docs/lfm2-moe/source-lock.json",
         "tests/fixtures/lfm2_moe_tiny/README.md",
@@ -1165,10 +1164,11 @@
       ]
     },
     "workflow__lfm2_moe_qualification": {
-      "description": "Frozen production cases, pinned llama.cpp probe and Candle parity comparison for Windows CPU and RTX 4090. Read feature__lfm2_moe for implementation and current status.",
+      "description": "Current LFM2-MoE status, frozen production cases, pinned llama.cpp probe and Candle parity comparison for Windows CPU and RTX 4090. Read feature__lfm2_moe for implementation.",
       "status": "active",
       "paths": [
         "docs/lfm2-moe/QUALIFICATION.md",
+        "docs/lfm2-moe/STATUS.md",
         "tests/fixtures/lfm2_moe_tiny/qualification_inputs.json",
         "tools/lfm2_moe/CMakeLists.txt",
         "tools/lfm2_moe/compare_probes.py",

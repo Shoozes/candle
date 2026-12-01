@@ -257,13 +257,20 @@ pub fn inspect_gguf_metadata(ct: &gguf_file::Content) -> Result<Lfm2MoeGgufMetad
             info.ggml_dtype,
             GgmlDType::F32 | GgmlDType::F16 | GgmlDType::BF16
         );
-        if !(dense_type
-            || (!auxiliary
-                && matches!(
-                    info.ggml_dtype,
-                    GgmlDType::Q4K | GgmlDType::Q6K | GgmlDType::Q8_0
-                )))
-        {
+        let q2_expert_bank = info.ggml_dtype == GgmlDType::Q2K
+            && [
+                ".ffn_gate_exps.weight",
+                ".ffn_up_exps.weight",
+                ".ffn_down_exps.weight",
+            ]
+            .into_iter()
+            .any(|suffix| name.ends_with(suffix));
+        let packed_type = q2_expert_bank
+            || matches!(
+                info.ggml_dtype,
+                GgmlDType::Q4K | GgmlDType::Q6K | GgmlDType::Q8_0
+            );
+        if !(dense_type || (!auxiliary && packed_type)) {
             candle::bail!(
                 "unsupported LFM2-MoE dtype {:?} for {name}",
                 info.ggml_dtype

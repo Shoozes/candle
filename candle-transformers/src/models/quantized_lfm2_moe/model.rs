@@ -89,14 +89,22 @@ impl Expert {
             .all(|w| matches!(w, QMatMul::QTensor(q) if q.dtype() == GgmlDType::Q4K))
             && matches!(&self.down, QMatMul::QTensor(q)
                 if matches!(q.dtype(), GgmlDType::Q4K | GgmlDType::Q6K));
-        if !scheduled {
-            return self.forward(x);
-        }
-        if x.device().is_cpu() {
+        let has_q2 = [&self.gate, &self.up, &self.down]
+            .into_iter()
+            .any(|w| matches!(w, QMatMul::QTensor(q) if q.dtype() == GgmlDType::Q2K));
+        if x.device().is_cpu() && (scheduled || has_q2) {
             let project = |weight: &QMatMul, input: &Tensor| {
-                cpu::project(weight, input, cpu::Projection::Indexed)
+                if matches!(weight, QMatMul::QTensor(q) if matches!(q.dtype(), GgmlDType::Q4K | GgmlDType::Q6K))
+                {
+                    cpu::project(weight, input, cpu::Projection::Indexed)
+                } else {
+                    forward_matrix(weight, input)
+                }
             };
             return self.forward_with(x, project, cpu::silu, project);
+        }
+        if !scheduled {
+            return self.forward(x);
         }
         #[cfg(feature = "cuda")]
         if x.device().is_cuda() {
@@ -229,6 +237,14 @@ impl ModelWeights {
             candle::bail!("LFM2-MoE supports CPU and CUDA devices only")
         }
         let metadata = inspect_gguf_metadata(&ct)?;
+        if device.is_cuda()
+            && ct
+                .tensor_infos
+                .values()
+                .any(|info| info.ggml_dtype == GgmlDType::Q2K)
+        {
+            candle::bail!("LFM2-MoE Q2_K expert banks currently require a CPU device");
+        }
         let file_len = reader.seek(SeekFrom::End(0))?;
         for role in &metadata.roles {
             let info = ct
@@ -611,6 +627,123 @@ mod tests {
                 assert_eq!(observed.dims(), [rows, 512]);
                 assert_eq!(bits(observed)?, expected, "{dtype:?}, gathered rows {rows}");
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn packed_q2_and_q4_grouping_matches_independent_dense_dot() -> Result<()> {
+        let device = &Device::Cpu;
+        let width = 256;
+        let identity = Tensor::eye(width, DType::F32, device)?;
+        let quant = |scale: f64, dtype: GgmlDType| -> Result<QMatMul> {
+            let packed = QTensor::quantize(&(&identity * scale)?, dtype)?;
+            assert_eq!(
+                packed.storage_size_in_bytes(),
+                width * width / dtype.block_size() * dtype.type_size()
+            );
+            let matrix = matrix(packed)?;
+            assert!(matches!(&matrix, QMatMul::QTensor(q) if q.dtype() == dtype));
+            Ok(matrix)
+        };
+        let experts = [
+            [GgmlDType::Q2K, GgmlDType::Q2K, GgmlDType::Q2K],
+            [GgmlDType::Q2K, GgmlDType::Q4K, GgmlDType::Q4K],
+            [GgmlDType::Q4K, GgmlDType::Q4K, GgmlDType::Q4K],
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, [gate, up, down])| {
+            Ok(Expert {
+                gate: quant(1., gate)?,
+                up: quant(0.5, up)?,
+                down: quant((i + 1) as f64, down)?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+        let slopes = [1f32, -1., 0.];
+        let router = (Tensor::new(&slopes, device)?
+            .unsqueeze(1)?
+            .broadcast_as((slopes.len(), width))?
+            / width as f64)?
+            .contiguous()?;
+        let bias = Tensor::zeros(slopes.len(), DType::F32, device)?;
+        let signs = [1f32, -1., 0.5];
+        let input = Tensor::new(&signs, device)?
+            .reshape((3, 1))?
+            .broadcast_as((3, width))?
+            .contiguous()?;
+        let routes = [[0, 2], [1, 2], [0, 2]];
+        let (ids, _) = routing::route_gguf(&input.matmul(&router.t()?)?, &bias, 2)?;
+        assert_eq!(
+            ids.to_vec2::<u32>()?,
+            routes.map(|row| row.map(|i| i as u32))
+        );
+
+        // Reference the Q8_K input and dequantized weights with an ordinary F32 dot.
+        let project = |weight: &QMatMul, x: &Tensor| -> Result<Tensor> {
+            let QMatMul::QTensor(packed) = weight else {
+                unreachable!("fixture expert must remain packed");
+            };
+            // Quantize the selected row's own storage, including nonzero-offset views.
+            QTensor::quantize(&x.force_contiguous()?, GgmlDType::Q8K)?
+                .dequantize(device)?
+                .matmul(&packed.dequantize(device)?.t()?)
+        };
+        let close = |actual: &Tensor, reference: &Tensor, stage: &str| -> Result<()> {
+            let max_abs = (actual - reference)?.abs()?.max_all()?.to_scalar::<f32>()?;
+            assert!(
+                max_abs <= 2e-5,
+                "{stage}: maximum grouped Q2_K error {max_abs}; first actual {}, reference {}",
+                actual.flatten_all()?.i(0)?.to_scalar::<f32>()?,
+                reference.flatten_all()?.i(0)?.to_scalar::<f32>()?
+            );
+            Ok(())
+        };
+        let check_dot = |weight: &QMatMul, x: &Tensor, stage: &str| -> Result<Tensor> {
+            let expected = project(weight, x)?;
+            let packed = if matches!(weight, QMatMul::QTensor(q) if q.dtype() == GgmlDType::Q2K) {
+                forward_matrix(weight, x)?
+            } else {
+                cpu::project(weight, x, cpu::Projection::Indexed)?
+            };
+            close(&packed, &expected, stage)?;
+            Ok(expected)
+        };
+        let mut rows = Vec::new();
+        for (row, route) in routes.into_iter().enumerate() {
+            let x = input.narrow(0, row, 1)?;
+            let scores = route.map(|i| (1. + (-signs[row] * slopes[i]).exp()).recip());
+            let denominator = scores.iter().sum::<f32>() + 1e-6;
+            let mut expected = x.zeros_like()?;
+            for (id, score) in route.into_iter().zip(scores) {
+                let expert = &experts[id];
+                let gate = check_dot(&expert.gate, &x, "gate projection")?;
+                let gate = (&gate / (gate.neg()?.exp()? + 1.)?)?;
+                let hidden = (gate * check_dot(&expert.up, &x, "up projection")?)?;
+                let down = check_dot(&expert.down, &hidden, "down projection")?;
+                close(&expert.forward_indexed(&x)?, &down, "individual expert")?;
+                expected = (&expected + (down * (score / denominator) as f64)?)?;
+            }
+            rows.push(expected);
+        }
+        let expected = Tensor::stack(&rows, 1)?;
+        assert!(expected.abs()?.max_all()?.to_scalar::<f32>()? > 0.1);
+        let grouped = FeedForward::Sparse {
+            router,
+            bias,
+            experts,
+            topk: 2,
+        };
+        let input = input.reshape((1, 3, width))?;
+        close(&grouped.forward(&input)?, &expected, "grouped prefill")?;
+        for row in 0..3 {
+            close(
+                &grouped.forward(&input.narrow(1, row, 1)?)?,
+                &expected.narrow(1, row, 1)?,
+                "one-row grouped decode",
+            )?;
         }
         Ok(())
     }

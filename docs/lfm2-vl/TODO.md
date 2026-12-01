@@ -35,8 +35,9 @@ were verified. Completed release proof is in
    Jobs release and the same targets yield paired content, EOS, loss and
    resource measurements. The conversion proof covers all 148 payloads
    and the reconstructed whole-file digest with release metadata.
-4. Proceed to the [24B QAD-Q2 dispatch gate](#separate-follow-up--lfm25-24b-a2b-qad-qualification)
-   using its checked header inventory.
+4. Qualify the [24B QAD-Q2 CPU candidate](#separate-follow-up--lfm25-24b-a2b-qad-qualification)
+   against the pinned artifact and independent reference after its own host
+   admission. The model-free grouped dispatch proof is complete.
 5. Decide the optional BF16 and QAD output profile on the eight frozen and
    unrun final cases. Bind both original-prompt runs to the CPU binary and
    artifacts, then apply the same [offline rubric and normalizer](LFM2_230M.md#offline-output-normalization).
@@ -60,14 +61,14 @@ model memory measurement. [LFM3 owner queue](../lfm3-audio/TODO.md#lfm3-single-w
 
 ### Separate follow-up — LFM2.5-24B-A2B QAD qualification
 
-- Use the [exact QAD-Q2_K_L header inventory](D:/Compact_Evidence/candle/runs/lfm25-230m-r12-20261201/moe-qad-q2-header.json).
-  Admit Q2_K only in routed gate, up and down expert banks. Exercise mixed
-  Q2_K/Q4_K banks, several selected experts, prefill rows and one-row cached
-  decode through the actual grouped path. Compare packed arithmetic, routing
-  and accumulation against a fixed independent reference. Verify bounded
-  scratch, packed residency and the existing Q4 schedule. Then qualify the
-  exact artifact on Windows CPU and RTX 4090 with matched inputs and timing.
-  Custom ternary and downstream adoption have separate gates.
+- Bind the complete QAD-Q2_K_L artifact to the size and SHA-256 in the
+  [exact header inventory](D:/Compact_Evidence/candle/runs/lfm25-230m-r12-20261201/moe-qad-q2-header.json).
+  Use the [synthetically verified CPU dispatch](../lfm2-moe/STATUS.md#local-24b-qad-q2_k-cpu-dispatch)
+  and one pinned independent reference. Done when real Windows CPU prefill,
+  cached decode and reset match on the same inputs and the owned run records
+  packed residency, memory peak and timings. Review and qualify the CUDA
+  dispatch on the RTX 4090 after CPU passes. Custom ternary and downstream
+  adoption have separate gates.
 
 ### Bonsai packed text follow-ups
 
@@ -603,3 +604,4 @@ AI-edited: 2026-11-29 | agent=Codex/root | task=lfm3-real-w3-cpu-parity | change
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-cap-admission | change=link the resealed CPU closeout to the remaining LFM3 queue
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-review-cleanup | change=route to the synthetic recovery exchange and the blocked CUDA gate
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-scale-exchange | change=route to the remaining GenUni producer handoff
+AI-edited: 2026-12-01 | agent=Codex/root | task=qad-q2-cpu-dispatch | change=advance the 24B queue to exact-artifact CPU qualification

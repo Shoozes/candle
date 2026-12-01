@@ -352,6 +352,27 @@ Production parity and Edge acceptance were open at that checkpoint.
 [TODO](TODO.md) owns the remaining MoE gates. [Production qualification](QUALIFICATION.md)
 binds two frozen cases and eight teacher-forced positions each.
 
+## Local 24B QAD Q2_K CPU dispatch
+
+The retained QAD-Q2_K_L header has 95 Q2_K expert banks and 19 Q4_K
+expert banks. Layers 2–8 mix a Q2_K gate with Q4_K up and down banks.
+Layer 9 uses Q4_K for all three. CPU admission permits Q2_K in the routed
+gate, up and down roles. The grouped path keeps Q2_K weights packed and
+uses the existing Q8_K activation dot, with the established indexed Q4_K
+schedule for Q4_K projections. CUDA loading checks the Q2_K restriction
+before reading tensor payloads. [Exact header inventory](D:/Compact_Evidence/candle/runs/lfm25-230m-r12-20261201/moe-qad-q2-header.json).
+
+Windows model-free tests compared individual projections, grouped prefill
+and one-row decode against a separate dense dot over the same packed weights
+and Q8_K activations. The fixture verifies packed byte accounting, the
+declared scratch bound, exact reset and rejection of Q2_K outside routed
+banks. The reference quantizes an owned row copy because quantization of a
+narrowed view can use its backing storage's first row. Real-checkpoint
+parity, memory and timing remain in the [CPU qualification queue](../lfm2-vl/TODO.md#separate-follow-up--lfm25-24b-a2b-qad-qualification).
+The focused Windows gate passed 13 tests with two retained-fixture tests
+ignored. The MoE example check and strict transformer Clippy also passed.
+[Windows proof and Job cleanup](D:/Compact_Evidence/candle/runs/lfm25-24b-q2-cpu-dispatch-20261201/summary.json).
+
 ## Implementation and retained proof
 
 The November 10 capability was published as Candle
@@ -1458,3 +1479,4 @@ AI-edited: 2026-11-18 | agent=Codex/root | task=moe-unicode-position2 | change=r
 AI-edited: 2026-11-18 | agent=Codex/root | task=moe-ordered-attention | change=record the same-binary Unicode pass, arithmetic mismatch and operator controls
 AI-edited: 2026-11-18 | agent=Codex/root | task=moe-frozen-qualification | change=record the four passing Candle comparisons and release receipts
 AI-edited: 2026-11-18 | agent=Codex/root | task=moe-edge-qualification | change=record the Edge CPU and RTX 4090 qualification
+AI-edited: 2026-12-01 | agent=Codex/root | task=qad-q2-cpu-dispatch | change=record scoped grouped CPU proof and exact-artifact qualification queue

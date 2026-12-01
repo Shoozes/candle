@@ -29,6 +29,10 @@ fn fixture_with_context(mode: u8, context: Option<usize>) -> Result<Vec<u8>> {
             GgmlDType::F32
         } else if mode == 2 {
             GgmlDType::Q8_0
+        } else if mode == 5
+            && (name.ends_with(".ffn_gate_exps.weight") || name.ends_with(".ffn_down_exps.weight"))
+        {
+            GgmlDType::Q2K
         } else if down {
             GgmlDType::Q6K
         } else {
@@ -360,6 +364,76 @@ fn mixed_q4_q6_and_q8_preserve_cache_and_bounded_quantization_error() -> Result<
         assert_close(&model.forward(&ids, 0)?, &first, 0.)?;
         let memory = model.metadata().memory_estimate(64, 16)?;
         assert!(memory.peak_bytes > memory.resident_bytes && memory.cache_bytes > 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn mixed_q2_banks_load_packed_and_refuse_q2_outside_routed_roles() -> Result<()> {
+    let bytes = fixture(5)?;
+    let mut ct = gguf_file::Content::read(&mut Cursor::new(&bytes))?;
+    let metadata = inspect_gguf_metadata(&ct)?;
+    for name in ["blk.1.ffn_gate_exps.weight", "blk.1.ffn_down_exps.weight"] {
+        let info = &ct.tensor_infos[name];
+        assert_eq!(info.ggml_dtype, GgmlDType::Q2K);
+        let role = metadata
+            .roles
+            .iter()
+            .find(|role| role.name == name)
+            .expect("fixture role");
+        let expected =
+            info.shape.elem_count() / GgmlDType::Q2K.block_size() * GgmlDType::Q2K.type_size();
+        assert_eq!((role.bytes, role.resident_bytes), (expected, expected));
+    }
+    assert_eq!(
+        ct.tensor_infos["blk.1.ffn_up_exps.weight"].ggml_dtype,
+        GgmlDType::Q4K
+    );
+    let memory = metadata.memory_estimate(64, 16)?;
+    let old = gguf_file::Content::read(&mut Cursor::new(fixture(1)?))?;
+    let old = inspect_gguf_metadata(&old)?.memory_estimate(64, 16)?;
+    assert!(memory.resident_bytes < old.resident_bytes);
+    assert_eq!(memory.scratch_bytes, old.scratch_bytes);
+
+    let device = Device::Cpu;
+    let ids = Tensor::new(&[[1u32, 4, 3, 5]], &device)?;
+    let mut model = load(&bytes, &device)?;
+    assert_eq!(model.quantized_expert_matrices(), 6);
+    let prefill = model.forward(&ids, 0)?;
+    let mut cache = lfm2_moe::Cache::new(
+        true,
+        DType::F32,
+        &serde_json::from_str(CONFIG).map_err(candle::Error::wrap)?,
+        &device,
+    )?;
+    assert_close(
+        &prefill,
+        &dequantized_reference(&bytes)?.forward(&ids, 0, &mut cache)?,
+        0.02,
+    )?;
+    let next = Tensor::new(&[[6u32]], &device)?;
+    let decode = model.forward(&next, 4)?;
+    model.clear_cache();
+    assert_close(&model.forward(&ids, 0)?, &prefill, 0.)?;
+    assert_close(&model.forward(&next, 4)?, &decode, 0.)?;
+
+    for name in [
+        "token_embd.weight",
+        "blk.0.ffn_gate.weight",
+        "blk.1.ffn_gate_inp.weight",
+    ] {
+        let info = ct.tensor_infos.get_mut(name).expect("fixture tensor");
+        let original = info.ggml_dtype;
+        info.ggml_dtype = GgmlDType::Q2K;
+        let error = inspect_gguf_metadata(&ct).unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("unsupported LFM2-MoE dtype Q2K for {name}")),
+            "{error}"
+        );
+        ct.tensor_infos
+            .get_mut(name)
+            .expect("fixture tensor")
+            .ggml_dtype = original;
     }
     Ok(())
 }
