@@ -47,6 +47,11 @@ admits the BF16 teacher and FP32 QAD source independently. The pinned Windows
 conversion reproduced all 148 QAD tensor payloads and the whole-file digest
 in the release layout. Four 350M cases are frozen for the separate CPU gate.
 
+The [context delivery replay](HISTORY.md#2026-12-01---startup-and-publication-context-replay)
+passed at published `9b0cfe17`. The scripted startup and publication packets
+replayed identically. Omitting lines 288–301 failed coverage with the byte
+budget green. Repeating them failed the zero-repeat budget by 794 source bytes.
+
 The separate LFM3 single-w3 packed checkpoint passed Windows CPU parity.
 The independent bundle export passed byte readback and the focused Windows
 build. At `350933ea` its CPU run inputs were reverified offline. The
@@ -647,3 +652,4 @@ AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-scale-derivative | cha
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-review-cleanup | change=surface the derivative and CUDA preparation recheck repairs
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-scale-exchange | change=link the synthetic exchange proof and remaining producer boundary
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-scale-exchange-intake | change=record fixture intake readiness at the producer boundary
+AI-edited: 2026-12-01 | agent=Codex/root | task=context-delivery-replay | change=record the deterministic replay and both measured controls

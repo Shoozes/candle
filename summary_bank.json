@@ -933,6 +933,7 @@
       "paths": [
         "summary_bank.json",
         "scripts/lfm2-vl/verify-summary-bank.ps1",
+        "scripts/lfm2-vl/replay-context-delivery.py",
         "docs/lfm2-vl/START_HERE.md",
         "docs/lfm2-vl/STATUS.md",
         "docs/lfm2-vl/TODO.md",

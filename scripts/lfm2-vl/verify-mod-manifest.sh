@@ -128,8 +128,8 @@ if [[ "$modified_count" -ne 20 ]]; then
     exit 1
 fi
 
-if [[ "$added_count" -ne 206 ]]; then
-    printf 'error: expected exactly 206 LFM2-VL additions, found %s\n' "$added_count" >&2
+if [[ "$added_count" -ne 207 ]]; then
+    printf 'error: expected exactly 207 LFM2-VL additions, found %s\n' "$added_count" >&2
     exit 1
 fi
 

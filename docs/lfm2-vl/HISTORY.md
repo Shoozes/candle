@@ -2,6 +2,35 @@
 
 Dated entries are historical. Current state: `STATUS.md`; active work: `TODO.md`. New maintained-model work: [2026-10-12](MAINTAINED_MODELS.md).
 
+## 2026-12-01 - Startup and publication context replay
+
+The seven default route files at Candle `9b0cfe17b0b8228fbfb98e3c04b93b0c60dfea1a`
+totaled 250,204 Windows checkout bytes against the 262,144-byte limit.
+The scripted range frames delivered 250,782 startup bytes and an 885-byte
+follow-up for [the publication rules](MOD_MANIFEST.md#never-publish-from-the-local-worktree).
+The pinned span is lines 288–301, including the trailing blank line.
+Harness Bench `2e39c8999109780ae1ab24e462b32470c4f34e09` accepted the baseline
+and replay with identical output. The omission failed coverage alone.
+The duplicate failed repetition alone at 794 source bytes. The Windows
+checkout budget and the scored packet budgets are measured independently.
+
+Run from Candle with a local Harness Bench Git object store and a fresh
+ignored evidence path:
+
+```powershell
+python -I -B scripts/lfm2-vl/replay-context-delivery.py --harness-git-dir C:/DevStuff/harness-bench/.git --out artifacts/context-delivery-replay
+```
+
+The full-span run retained the frozen source files, both packets, three
+contracts and all four reports in `artifacts/context-delivery-full-span-20261201/`.
+The `receipt.json` SHA-256 is
+`fbcabe9bdccc05a9a3924b55defe9ecd701248349101a78692fe64239a952521`.
+Harness Bench independently matched all eight source files to the same
+Windows checkout bytes and reproduced the three verdicts for lines 288–300
+with 792 repeated source bytes. Its closeout also replayed the retained
+archive. [Independent qualification](D:/Compact_Evidence/harness-bench/runs/candle-publication-context-20261201-01/summary.json)
+and [archive replay](D:/Compact_Evidence/harness-bench/runs/candle-publication-context-20261201-01/closeout.json).
+
 ## 2026-12-01 - Standalone 350M QAD export reproduced
 
 The pinned Windows converter and quantizer accepted the official FP32 QAD
@@ -3706,3 +3735,4 @@ GenEye's adoption of this published source remains separately owned.
 
 ---
 AI-edited: 2026-11-03 | agent=Codex/root | task=upstream-sync-publish | change=retain scoped source delivery independently from platform and consumer acceptance
+AI-edited: 2026-12-01 | agent=Codex/root | task=context-delivery-replay | change=record pinned inputs, measured controls, and replay command
