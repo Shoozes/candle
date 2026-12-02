@@ -23,9 +23,10 @@
 
 ## Remaining gates in order
 
-The local 24B QAD-Q2 CPU FFN and residual replays passed.
-The [QAD-Q2 qualification queue](../lfm2-vl/TODO.md#separate-follow-up--lfm25-24b-a2b-qad-qualification)
-owns the fresh Release CPU qualification.
+The local 24B QAD-Q2 R21 CPU candidate passed both cases and reset.
+The [QAD-Q2 queue](../lfm2-vl/TODO.md#separate-follow-up--lfm25-24b-a2b-qad-qualification)
+owns the exact CPU production binding and the separate CUDA checkpoint
+qualification. The RTX 4090 component gate passed.
 
 The frozen Candle supplier gate passed on one executable. The two pinned CPU
 references and all four Candle comparisons have release evidence.
@@ -157,3 +158,6 @@ AI-edited: 2026-11-18 | agent=Codex/root | task=moe-ordered-attention | change=q
 AI-edited: 2026-11-18 | agent=Codex/root | task=moe-frozen-qualification | change=close the Candle supplier gate and retain the separate Edge gates
 AI-edited: 2026-11-18 | agent=Codex/root | task=moe-edge-qualification | change=close the live Edge gate and select reviewed dependency adoption
 AI-edited: 2026-12-01 | agent=Codex/root | task=qad-q2-dense-down-replay | change=route to the fresh arithmetic-first CPU gate
+AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-r21-cpu-qualification | change=advance the queue to CPU closeout and packed CUDA proof
+AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-r21-source-scope | change=bind local proof and the separate CPU code candidate
+AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-cuda-components | change=record packed CUDA component proof and production gate

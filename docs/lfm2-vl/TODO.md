@@ -16,15 +16,18 @@ were verified. Completed release proof is in
 
 ### Separate follow-up — LFM2.5-24B-A2B QAD qualification
 
-1. **Bind a fresh QAD-Q2 Release CPU qualification.** Build one successor
-   and bind its source, executable, pinned model, frozen inputs, and updated
-   scratch estimate through the [CPU profile](../lfm2-moe/QUALIFICATION.md#qad-q2-windows-cpu-qualification).
-   [Layer-2 FFN and residual proof](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r20-slot-merge-20261202/slot-merge-replay.json).
-   With fresh authorization and admission, run arithmetic first. Require
-   exact choice and reset, maximum error `0.25` and RMS `0.08` before Unicode.
-   R18 packet `8c7fce4b` and R19 trace `a46aa454` are consumed.
-   CUDA follows CPU parity. Custom ternary and downstream adoption have
-   separate gates.
+1. **Rebind production CPU qualification to a clean Release build.**
+   The [`d9816038` result](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-tiled-env-successor-20261202/attempt/qualification-receipt.json)
+   applies to its local Release binary. Rebuild and seal the exact
+   support candidate before a fresh arithmetic-first run. `e3be2025`
+   and `d9816038` are consumed.
+2. **Qualify sealed QAD-Q2 CUDA packet `35896e70` on the RTX 4090.**
+   Bind a fresh launch grant, host admission and a measured VRAM ceiling
+   to the [inert packet](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-cuda-components-20261202/inert-packet/packet.json).
+   Grade arithmetic against retained `d9816038` CPU results before
+   Unicode. Both cases require exact top IDs and reset, the existing
+   error ceilings, packed expert residency and clean Job release.
+   [Qualification runbook](../lfm2-moe/QUALIFICATION.md#qad-q2-cuda-qualification).
 
 ### LFM2.5-230M task preservation and ternary follow-up
 
@@ -604,3 +607,6 @@ AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-review-cleanup | chang
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-scale-exchange | change=route to the remaining GenUni producer handoff
 AI-edited: 2026-12-01 | agent=Codex/root | task=qad-q2-cpu-dispatch | change=advance the 24B queue to exact-artifact CPU qualification
 AI-edited: 2026-12-01 | agent=Codex/root | task=qad-q2-dense-down-replay | change=advance the selected gate to a fresh source-bound CPU successor
+AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-r21-cpu-qualification | change=close the CPU run and queue source review and packed CUDA proof
+AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-r21-source-scope | change=bind local proof and the separate CPU code candidate
+AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-cuda-components | change=record packed CUDA component proof and production gate

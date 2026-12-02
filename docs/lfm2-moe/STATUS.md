@@ -580,6 +580,39 @@ the merge and the legacy expert-ID control. Whole-model CPU qualification
 remains open.
 [Slot-order replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r20-slot-merge-20261202/slot-merge-replay.json).
 
+R21's x86-64 CPU F32 indexed Q2_K fallback uses nearest-even Q8_K
+activation rounding. The authored half-tie fixture passed at one, seven
+and eight rows and verified restoration of the ordinary rounding scope.
+The bounded Release build and inert packet readback passed. Its inventory
+binds the actual local GGUF-reader and SNAC owner deltas.
+[Half-tie proof](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-short-group-20261202/short-group.json).
+
+Packet `e3be2025` stopped at arithmetic (max `0.894418`, RMS `0.221422`).
+An empty PowerShell environment value disabled tiling in the pinned
+reference. The model-free control reproduced this change. The separately
+authorized `d9816038` used explicit tiling on and force off with the same
+executables and inputs. Arithmetic and Unicode each matched all eight
+top IDs and all 56 selected logits, with exact reset in all four Jobs.
+All Jobs released, and Candle's largest Job peak was 9.03 GiB. The scope
+is the local Windows Release binary, two CPU threads and context 512.
+The [source-scope readback](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-cpu-scope-20261202/cpu-source-scope.json)
+matched all 539 build inputs and retained the two-file CPU code scope.
+The [component closeout](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-publish-20261202/)
+binds the scoped checkout separately.
+[Consumed attempt and environment control](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-short-group-20261202/attempt/qualification-receipt.json) · [Passing qualification](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-tiled-env-successor-20261202/attempt/qualification-receipt.json).
+
+### Packed QAD-Q2 CUDA component verification
+
+The RTX 4090 Release suite passed 31 tests with two retained-trace tests
+ignored. Packed Q2_K gate and up matched the CPU at one, seven, eight and
+sixteen gathered rows with Q4_K and Q6_K down. The selected-slot order
+test passed. The tiny mixed GGUF retained all six packed matrices,
+matched top IDs, and replayed prefill and cached decode exactly after
+reset. Its cross-device maximum errors were `0.004195` for prefill and
+`0.004357` for cached decode under the existing `0.02` fixture tolerance.
+The [inert packet `35896e70`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-cuda-components-20261202/inert-packet/packet.json) awaits launch approval.
+[Component receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-cuda-components-20261202/component-receipt.json).
+
 ## Implementation and retained proof
 
 The November 10 capability was published as Candle
@@ -1688,3 +1721,6 @@ AI-edited: 2026-11-18 | agent=Codex/root | task=moe-frozen-qualification | chang
 AI-edited: 2026-11-18 | agent=Codex/root | task=moe-edge-qualification | change=record the Edge CPU and RTX 4090 qualification
 AI-edited: 2026-12-01 | agent=Codex/root | task=qad-q2-cpu-dispatch | change=record scoped grouped CPU proof and exact-artifact qualification queue
 AI-edited: 2026-12-01 | agent=Codex/root | task=qad-q2-dense-down-replay | change=record the packed Q8_0 dense down parity and native regression
+AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-r21-cpu-qualification | change=record the consumed attempt and exact CPU qualification
+AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-r21-source-scope | change=bind local proof and the separate CPU code candidate
+AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-cuda-components | change=record packed CUDA component proof and production gate

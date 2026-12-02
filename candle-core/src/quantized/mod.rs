@@ -965,8 +965,8 @@ impl QMatMul {
     }
 
     /// Projects the gathered rows of a single expert with Q8_K activations.
-    /// Q4_K uses the full-block fold. Q6_K uses the plain CPU dot below
-    /// eight gathered rows and the tiled fold otherwise.
+    /// Q4_K uses the full-block fold. Q2_K and Q6_K use the plain x86 CPU
+    /// dot below eight gathered rows and the tiled fold otherwise.
     #[cfg(feature = "cuda")]
     pub fn forward_cuda_indexed_q8k(&self, xs: &Tensor) -> Result<Tensor> {
         self.forward_cuda_with_q8k(xs, None, Q8KProjection::Indexed)

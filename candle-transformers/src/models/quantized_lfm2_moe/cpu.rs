@@ -283,7 +283,14 @@ pub(crate) fn project(weight: &QMatMul, input: &Tensor, mode: Projection) -> Res
     if indexed_q2 && !use_tiled_q2(input) {
         return candle::quantized::with_cpu_quantized_matmul_mode(
             candle::quantized::CpuQuantizedMatmulMode::GenericTiled,
-            || weight.forward(input),
+            || {
+                #[cfg(target_arch = "x86_64")]
+                if input.device().is_cpu() && input.dtype() == DType::F32 {
+                    // The GGML activation scope also selects nearest-even for Q8_K.
+                    return weight.forward_ggml_q8_0(input);
+                }
+                weight.forward(input)
+            },
         );
     }
     if !input.device().is_cpu() || !(indexed_q2 || matches!(dtype, GgmlDType::Q4K | GgmlDType::Q6K))

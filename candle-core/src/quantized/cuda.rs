@@ -1098,12 +1098,14 @@ impl QCudaStorage {
             super::Q8KProjection::DenseQ6K => total_rows == 1,
             super::Q8KProjection::Indexed => total_rows < 8,
         };
+        let indexed = matches!(projection, super::Q8KProjection::Indexed);
         let kernel = match self.dtype {
+            GgmlDType::Q2K if indexed => "matmul_q2_k_q8_k_indexed",
             GgmlDType::Q4K if ggml_q4k_row => "matmul_q4_k_q8_k_ggml_row",
             GgmlDType::Q4K => "matmul_q4_k_q8_k_activation",
             GgmlDType::Q6K if plain_q6k => "matmul_q6_k_q8_k_plain_activation",
             GgmlDType::Q6K => "matmul_q6_k_q8_k_activation",
-            _ => crate::bail!("Q8_K CUDA projection requires Q4_K or Q6_K weights"),
+            _ => crate::bail!("Q8_K CUDA projection requires Q4_K, Q6_K or indexed Q2_K weights"),
         };
         let blocks_per_row = width / BLOCK;
         let checked_product = |a: usize, b: usize| {
@@ -1125,7 +1127,7 @@ impl QCudaStorage {
         let width_arg = u32::try_from(blocks_per_row).map_err(crate::Error::wrap)?;
         // With one row per group, Q4_K takes the full-block fold for every
         // gathered row while still quantizing and projecting in one launch.
-        let rows_arg = if matches!(projection, super::Q8KProjection::Indexed) {
+        let rows_arg = if indexed {
             1
         } else {
             u32::try_from(rows).map_err(crate::Error::wrap)?
@@ -1154,7 +1156,10 @@ impl QCudaStorage {
         let mut dot = dot.builder();
         dot.arg(&self.data.inner).arg(&activations).arg(&mut result);
         barg!(dot, cell_count, columns_arg, width_arg);
-        if self.dtype == GgmlDType::Q4K && !ggml_q4k_row {
+        let plain_q2k = u32::from(total_rows < 8);
+        if self.dtype == GgmlDType::Q2K {
+            dot.arg(&plain_q2k);
+        } else if self.dtype == GgmlDType::Q4K && !ggml_q4k_row {
             dot.arg(&rows_arg);
         }
         unsafe {

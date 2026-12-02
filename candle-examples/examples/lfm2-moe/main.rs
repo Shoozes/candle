@@ -238,8 +238,8 @@ fn trace_prefill(
 
 fn main() -> Result<()> {
     let args = Args::parse();
-    if args.reset_replay && (args.context != 512 || args.cuda.is_some() || args.gguf.is_none()) {
-        bail!("--reset-replay requires --gguf, --context 512, and CPU")
+    if args.reset_replay && (args.context != 512 || args.gguf.is_none()) {
+        bail!("--reset-replay requires --gguf and --context 512")
     }
     if args.prefill_trace.is_some()
         && (args.gguf.is_none()
@@ -433,7 +433,7 @@ fn main() -> Result<()> {
         "teacher_forced":forced.is_some(),"probe_top1":first.top1,"probe_token_ids":probe_ids,"probe_logits":first.logits,"tokens":first.tokens,"text":text});
     if let Some(replay) = replay {
         result["backend"] = "gguf".into();
-        result["device"] = "cpu".into();
+        result["device"] = if device.is_cuda() { "cuda" } else { "cpu" }.into();
         result["context"] = limit.into();
         result["reset_replay"] = serde_json::json!({
             "probe_top1": replay.top1,

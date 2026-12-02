@@ -44,12 +44,12 @@ and maintained GGUF routing divide the gathered unbiased weights by
 `sum + 1e-6`. The pinned llama.cpp `582eab71` graph divides by
 `max(sum, 2^-14)`. The formulas differ even above the clamp threshold.
 
-A validated GGUF with a Q2_K routed bank uses the clamp on CPU for every
-sparse layer, including all-Q4 layers of that artifact. The inventory
-determines compatibility. Both GGUF policies share the same selection,
-unbiased slot probabilities and F64-to-F32 raw sum. Q2_K banks require CPU.
+A validated GGUF with a Q2_K routed bank uses the clamp on CPU and CUDA
+for every sparse layer, including all-Q4 layers of that artifact. The
+inventory determines compatibility. Both GGUF policies share the same
+selection, unbiased slot probabilities and F64-to-F32 raw sum.
 
-The same CPU compatibility path places each separately rounded weighted
+The same compatibility path places each separately rounded weighted
 projection in its original slot, then adds from slot zero in selection
 order. Each expert keeps its complete group through projection. The
 footprint adds the slot values and the largest temporary scatter index.
@@ -185,12 +185,25 @@ The tied Q8_0 head remains on generic tiling with default rounding.
 ## CPU QAD-Q2 indexed Q2_K projection
 
 Select the tiled Q2_K fold for x86-64 AVX2 CPU F32 projections with at
-least eight gathered expert rows. Smaller groups use the existing plain
-Q2_K dot. Reuse the packed Q8_K activation and unpack one Q2_K weight
+least eight gathered expert rows. In the x86-64 CPU F32 fallback, keep the
+plain Q2_K dot and scope nearest-even Q8_K activation to the indexed call.
+The one-, seven-, and eight-row test distinguishes ordinary `+3/-3` from
+compatible `+2/-2` at exact half ties. [Focused proof](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-short-group-20261202/short-group.json).
+The tiled path reuses packed Q8_K activation and unpacks one Q2_K weight
 block at a time. Reduce its code and minimum terms in integers before
 separate F32 multiplies, subtraction and accumulation. This follows the
 pinned Windows GGML tiled epilogue with the retained compiler profile.
 [Tiled fold replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r20-tiled-20261202/tiled-replay.json).
+
+## CUDA QAD-Q2 indexed Q2_K projection
+
+Reuse packed Q2_K weights and the existing Q8_K activation quantizer.
+Below eight gathered rows, the CUDA dot uses the eight x86 FMA lanes
+and the same final reduction order. Larger groups use the integer code
+and minimum fold with separately rounded F32 operations. Mixed Q4_K
+and Q6_K down keep their indexed paths. The slot merge uses the shared
+clamped GGUF policy.
+[Windows RTX 4090 component proof](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-cuda-components-20261202/component-receipt.json).
 
 ## CUDA block RMSNorm
 
@@ -212,3 +225,4 @@ AI-edited: 2026-11-14 | agent=Codex/root | task=lfm2-moe-maintained-reduction | 
 AI-edited: 2026-11-17 | agent=Codex/root | task=moe-cuda-shortconv | change=bind the crossed replay and Q4_K activation sum correction
 AI-edited: 2026-11-18 | agent=Codex/root | task=moe-unicode-position2 | change=identify the pinned plain dot for one dense FFN row
 AI-edited: 2026-12-01 | agent=Codex/root | task=qad-q2-dense-down-replay | change=document the scoped dense Q8_0 down activation policy
+AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-cuda-components | change=record packed CUDA component proof and production gate

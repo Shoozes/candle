@@ -81,11 +81,12 @@ qualification receipts continue to use their original contract.
    reference probe. Keep the Candle source inventory, Cargo lock,
    toolchain and both compiler and Job results with the executable
    digest. Read back the same build inputs before sealing and at launch.
-   For a repair-only result, use the reviewed base and attention patch
-   as the source inventory. Retain any other inputs explicitly included
-   in a broader build. The R18 component check used a debug executable.
-   Use a distinct Release executable path for qualification so previous
-   packet bindings remain available. Reuse the reference Release link if preparation verifies its
+   Record the reviewed base and every live build input in the combined
+   source inventory. Identify the selected router, metadata, Q2 projection
+   and slot-merge changes and any other local source deltas included.
+   The R18 component check used a debug executable. Retain the successor
+   Release executable at a distinct path so older packet bindings remain
+   recoverable. Reuse the reference Release link if preparation verifies its
    executable, pinned archive, materialized sources, CMake cache and
    owned build receipts.
 2. Prepare a fresh packet directory. From the repository root, run the
@@ -151,6 +152,11 @@ model's cache and replays. The profile permits two CPU threads, a 512-position
 context, eight probe positions per child and zero retries. Position 0 is
 the prefill row. Positions 1–7 follow seven cached decode calls.
 
+For the pinned R21 reference build, bind `GGML_CPU_TILED_MM=1` and
+`GGML_CPU_TILED_MM_FORCE=0` to the approved controller and record their
+values before the first reference Job. In PowerShell, setting these
+process variables to `$null` can pass empty strings that GGML reads as zero.
+
 The initial 24 GiB Job ceiling accounts for the 9.54 GB source, the
 8,427,405,312-byte routed payload, and loader/cache/scratch headroom. The
 previous 512-position estimate was 9,694,626,816 bytes. For the 128-row
@@ -162,13 +168,12 @@ headroom before each child. Keep the two GiB between the ceiling and admission
 floor, the 240-second child limit and the 1,020-second overall wall limit.
 Retain the host admission and enforce the overall deadline in the controller.
 Record the observed peak and release alongside the effective limits.
-Use fresh stock admission or the exception explicitly approved for the
-exact packet. After a stock refusal, apply only the approved exception.
-The R17 controller admitted freshly verified GenAce workers and
-required the build and model censuses to be clear. The earlier
-capacity-based run had its own approval for concurrent work. Record
-the admission decision, check for active MoE processes and rehash the
-planned executable before each launch.
+Use fresh stock admission or an exception approved for the exact packet.
+A prior packet's allowance or worker census is historical. For a verified
+GenAce worker exception, revalidate every worker at launch and retain
+the current evidence with the unchanged memory, Job and deadline checks.
+Record the admission decision, check for competing model and build
+processes, and rehash the planned executable before each launch.
 [F-0050 QAD-Q2 follow-up](../lfm2-vl/FAILURE_LOG.md#q-why-did-a-busy-host-block-the-24b-cpu-packet-with-ram-to-spare).
 
 After the two arithmetic Jobs, grade them before launching Unicode. Require
@@ -211,7 +216,26 @@ with Candle's `ffn_norm-N`. Compare the selected final prefill logits in
 each trace against its retained qualification log before grading upstream
 boundaries.
 
+## QAD-Q2 CUDA qualification
+
+The Windows RTX 4090 [component suite](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-cuda-components-20261202/component-receipt.json)
+covers packed routed projections, selected-slot order and tiny-GGUF
+prefill, cached decode and reset. The example accepts `--cuda 0` with
+`--reset-replay`, `--gguf` and `--context 512`. Its reset receipt records
+the selected backend and the retained expert count and bytes.
+
+The [inert packet `35896e70`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-cuda-components-20261202/inert-packet/packet.json) awaits launch approval.
+Use the qualified `d9816038` CPU logs as the exact comparator. Obtain
+fresh authorization and bind the owned launch, exclusive GPU slot and
+measured VRAM limit before execution. Grade arithmetic first with exact
+top IDs, exact reset, and maximum and RMS logit ceilings `0.25` and
+`0.08`. Only then run Unicode. Require `7,296` packed expert matrices
+with `8,427,405,312` packed bytes and keep GPU residency and Job cleanup
+evidence for both cases.
+
 ---
 AI-edited: 2026-11-13 | agent=Codex/root | task=lfm2-moe-prefill-review | change=document example package build inputs in the packet inventory
 AI-edited: 2026-12-01 | agent=Codex/root | task=qad-q2-cpu-profile | change=record the inert CPU packet and selected-logit acceptance
 AI-edited: 2026-12-01 | agent=Codex/root | task=qad-q2-packet-recheck | change=document prelaunch and grading readback with linked reference proof
+AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-r21-cpu-qualification | change=bind the reference tiling environment before launch
+AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-cuda-components | change=record packed CUDA component proof and production gate

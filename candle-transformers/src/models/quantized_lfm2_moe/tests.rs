@@ -36,8 +36,11 @@ fn fixture_with_context(mode: u8, context: Option<usize>) -> Result<Vec<u8>> {
             GgmlDType::F32
         } else if mode == 2 {
             GgmlDType::Q8_0
-        } else if (mode == 5 || (mode == 6 && name.starts_with(&first_sparse)))
-            && (name.ends_with(".ffn_gate_exps.weight") || name.ends_with(".ffn_down_exps.weight"))
+        } else if ((mode == 5 || (mode == 6 && name.starts_with(&first_sparse)))
+            && (name.ends_with(".ffn_gate_exps.weight") || name.ends_with(".ffn_down_exps.weight")))
+            || (mode == 7
+                && (name.ends_with(".ffn_gate_exps.weight")
+                    || name.ends_with(".ffn_up_exps.weight")))
         {
             GgmlDType::Q2K
         } else if down && !(mode == 6 && name.ends_with(".ffn_down_exps.weight")) {
@@ -671,6 +674,62 @@ fn cuda_quantized_fixture_matches_cpu_and_recovers() -> Result<()> {
         assert_close(&gpu.forward(&ids, 0)?, &prefill, 1e-5)?;
         assert_close(&gpu.forward(&decode, 4)?, &decoded, 1e-5)?;
     }
+    Ok(())
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+fn cuda_q2_mixed_fixture_keeps_packed_banks_and_resets() -> Result<()> {
+    let host = Device::Cpu;
+    let cuda = Device::new_cuda(0)?;
+    let bytes = fixture(7)?;
+    let mut cpu = load(&bytes, &host)?;
+    let mut gpu = load(&bytes, &cuda)?;
+    assert_eq!(gpu.quantized_expert_matrices(), 6);
+    let packed_bytes: usize = gpu
+        .metadata()
+        .roles
+        .iter()
+        .filter(|role| role.name.ends_with("_exps.weight"))
+        .map(|role| role.bytes)
+        .sum();
+    assert!(packed_bytes > 0);
+    assert_eq!(gpu.packed_expert_bytes(), packed_bytes);
+    assert_eq!(cpu.packed_expert_bytes(), packed_bytes);
+
+    let ids = Tensor::new(&[[1u32, 4, 3, 5]], &host)?;
+    let decode = Tensor::new(&[[6u32]], &host)?;
+    let pos = ids.dim(1)?;
+    let cpu_prefill = cpu.forward(&ids, 0)?;
+    let cpu_decode = cpu.forward(&decode, pos)?;
+    let ids = ids.to_device(&cuda)?;
+    let decode = decode.to_device(&cuda)?;
+    let gpu_prefill = gpu.forward(&ids, 0)?;
+    let gpu_decode = gpu.forward(&decode, pos)?;
+    assert!(gpu_prefill.device().is_cuda());
+    assert!(gpu_decode.device().is_cuda());
+    // Reuse the tiny GGUF CPU/CUDA tolerance for the complete model. The
+    // projection and selected-slot tests require exact component results.
+    for (phase, gpu, cpu) in [
+        ("prefill", &gpu_prefill, &cpu_prefill),
+        ("cached decode", &gpu_decode, &cpu_decode),
+    ] {
+        let actual = gpu.to_device(&host)?;
+        let max_error = (&actual - cpu)?.abs()?.max_all()?.to_scalar::<f32>()?;
+        assert!(
+            max_error.is_finite() && max_error <= 0.02,
+            "{phase} maximum error {max_error}"
+        );
+        assert_eq!(
+            actual.argmax(candle::D::Minus1)?.to_vec1::<u32>()?,
+            cpu.argmax(candle::D::Minus1)?.to_vec1::<u32>()?,
+            "{phase} top ID"
+        );
+        eprintln!("{phase} maximum CPU/CUDA logit error {max_error}");
+    }
+    gpu.clear_cache();
+    assert_close(&gpu.forward(&ids, 0)?, &gpu_prefill, 0.)?;
+    assert_close(&gpu.forward(&decode, pos)?, &gpu_decode, 0.)?;
     Ok(())
 }
 

@@ -116,13 +116,16 @@ impl Expert {
         if x.device().is_cpu() && (scheduled || has_q2) {
             return self.forward_with(x, Self::project_indexed, cpu::silu, Self::project_indexed);
         }
-        if !scheduled {
-            return self.forward(x);
-        }
         #[cfg(feature = "cuda")]
-        if x.device().is_cuda() {
+        if x.device().is_cuda() && (scheduled || has_q2) {
             let project = |weight: &QMatMul, input: &Tensor| {
-                weight.forward_cuda_indexed_q8k(&input.contiguous()?)
+                if matches!(weight, QMatMul::QTensor(q)
+                    if matches!(q.dtype(), GgmlDType::Q2K | GgmlDType::Q4K | GgmlDType::Q6K))
+                {
+                    weight.forward_cuda_indexed_q8k(&input.contiguous()?)
+                } else {
+                    forward_matrix(weight, input)
+                }
             };
             return self.forward_with(x, project, super::cuda::silu, project);
         }
@@ -171,7 +174,7 @@ impl FeedForward {
                 let logits = cpu::router(&flat, router)?;
                 let (ids, weights) = routing::route_gguf(&logits, bias, *topk, *normalization)?;
                 let weights = weights.flatten_all()?;
-                // The admitted CPU Q2_K policy uses both GGML's clamp and selected-slot fold.
+                // The Q2_K policy uses both GGML's clamp and selected-slot fold.
                 let merge_slots = *normalization == routing::GgufNormalization::Clamp;
                 let mut output = if merge_slots {
                     let slots = weights.elem_count();
@@ -306,11 +309,7 @@ impl ModelWeights {
             candle::bail!("LFM2-MoE supports CPU and CUDA devices only")
         }
         let metadata = inspect_gguf_metadata(&ct)?;
-        let has_q2_experts = metadata.has_q2_experts;
-        if device.is_cuda() && has_q2_experts {
-            candle::bail!("LFM2-MoE Q2_K expert banks currently require a CPU device");
-        }
-        let normalization = if device.is_cpu() && has_q2_experts {
+        let normalization = if metadata.has_q2_experts {
             routing::GgufNormalization::Clamp
         } else {
             routing::GgufNormalization::AddEpsilon
@@ -647,9 +646,7 @@ mod tests {
     use super::*;
     use routing::GgufNormalization;
 
-    #[test]
-    fn cpu_q2_compatibility_merge_uses_original_slot_order() -> Result<()> {
-        let device = &Device::Cpu;
+    fn assert_q2_compatibility_merge(device: &Device) -> Result<()> {
         let one = Tensor::ones((1, 1), DType::F32, device)?;
         let input = Tensor::new(&[[[1f32]], [[2.]]], device)?;
         let run = |normalization| {
@@ -687,6 +684,17 @@ mod tests {
             .to_vec1::<f32>()?;
         assert_eq!(single_slot[0].to_bits(), (-0.0f32).to_bits());
         Ok(())
+    }
+
+    #[test]
+    fn cpu_q2_compatibility_merge_uses_original_slot_order() -> Result<()> {
+        assert_q2_compatibility_merge(&Device::Cpu)
+    }
+
+    #[test]
+    #[cfg(feature = "cuda")]
+    fn cuda_q2_compatibility_merge_uses_original_slot_order() -> Result<()> {
+        assert_q2_compatibility_merge(&Device::new_cuda(0)?)
     }
 
     #[test]
@@ -835,8 +843,6 @@ mod tests {
             )?;
             Ok((matrix(host)?, matrix(device)?))
         };
-        let (cg, gg) = quant(256, 512, 7, GgmlDType::Q4K)?;
-        let (cu, gu) = quant(256, 512, 13, GgmlDType::Q4K)?;
         let bits = |x: Tensor| -> Result<Vec<u32>> {
             Ok(x.flatten_all()?
                 .to_vec1::<f32>()?
@@ -847,7 +853,14 @@ mod tests {
         let indexed = |weight: &QMatMul, input: &Tensor| {
             super::cpu::project(weight, input, super::cpu::Projection::Indexed)
         };
-        for dtype in [GgmlDType::Q4K, GgmlDType::Q6K] {
+        for (gate_up, dtype) in [
+            (GgmlDType::Q4K, GgmlDType::Q4K),
+            (GgmlDType::Q4K, GgmlDType::Q6K),
+            (GgmlDType::Q2K, GgmlDType::Q4K),
+            (GgmlDType::Q2K, GgmlDType::Q6K),
+        ] {
+            let (cg, gg) = quant(256, 512, 7, gate_up)?;
+            let (cu, gu) = quant(256, 512, 13, gate_up)?;
             let (cd, gd) = quant(512, 256, 17, dtype)?;
             let host = Expert {
                 gate: cg.clone(),
@@ -863,10 +876,81 @@ mod tests {
                 let x = tensor(rows, 512, 23)?;
                 let expected = bits(host.forward_with(&x, indexed, cpu::silu, indexed)?)?;
                 assert_eq!(bits(host.forward_indexed(&x)?)?, expected);
-                let observed = device.forward_indexed(&x.to_device(&cuda)?)?;
+                let gpu_input = x.to_device(&cuda)?;
+                for (cpu, gpu) in [(&host.gate, &device.gate), (&host.up, &device.up)] {
+                    assert_eq!(
+                        bits(gpu.forward_cuda_indexed_q8k(&gpu_input)?)?,
+                        bits(indexed(cpu, &x)?)?,
+                        "{gate_up:?} projection, gathered rows {rows}"
+                    );
+                }
+                let observed = device.forward_indexed(&gpu_input)?;
                 assert_eq!(observed.dims(), [rows, 512]);
-                assert_eq!(bits(observed)?, expected, "{dtype:?}, gathered rows {rows}");
+                assert_eq!(
+                    bits(observed)?,
+                    expected,
+                    "{gate_up:?}/{dtype:?}, gathered rows {rows}"
+                );
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn indexed_q2_rounds_positive_and_negative_half_ties_to_even() -> Result<()> {
+        use candle::quantized::QStorage;
+        use std::borrow::Cow;
+
+        let device = &Device::Cpu;
+        let width = 256;
+        let mut raw = [0u8; 168];
+        for (column, block) in raw.chunks_exact_mut(84).enumerate() {
+            block[0] = 1;
+            block[17 + column] = 1;
+            block[80..82].copy_from_slice(&[0, 0x3c]);
+        }
+        let storage = QStorage::from_data(Cow::Borrowed(&raw), device, GgmlDType::Q2K)?;
+        let weight = matrix(QTensor::new(storage, (2, width))?)?;
+        #[cfg(feature = "cuda")]
+        let cuda = Device::new_cuda(0)?;
+        #[cfg(feature = "cuda")]
+        let cuda_weight = matrix(candle::quantized::ggml_file::qtensor_from_ggml(
+            GgmlDType::Q2K,
+            &raw,
+            vec![2, width],
+            &cuda,
+        )?)?;
+
+        let mut rows = vec![0f32; 9 * width];
+        for row in rows.chunks_exact_mut(width).skip(1) {
+            row[..3].copy_from_slice(&[-127., 2.5, -2.5]);
+        }
+        let input = Tensor::from_vec(rows, (9, width), device)?;
+        for rows in [1, 7, 8] {
+            let gathered = input.narrow(0, 1, rows)?;
+            let legacy = vec![vec![3., -3.]; rows];
+            assert_eq!(
+                forward_matrix(&weight, &gathered)?.to_vec2::<f32>()?,
+                legacy
+            );
+            assert_eq!(
+                Expert::project_indexed(&weight, &gathered)?.to_vec2::<f32>()?,
+                vec![vec![2., -2.]; rows],
+                "gathered rows: {rows}"
+            );
+            #[cfg(feature = "cuda")]
+            assert_eq!(
+                cuda_weight
+                    .forward_cuda_indexed_q8k(&gathered.to_device(&cuda)?.contiguous()?)?
+                    .to_vec2::<f32>()?,
+                vec![vec![2., -2.]; rows],
+                "CUDA gathered rows: {rows}"
+            );
+            assert_eq!(
+                forward_matrix(&weight, &gathered)?.to_vec2::<f32>()?,
+                legacy
+            );
         }
         Ok(())
     }
@@ -898,17 +982,34 @@ mod tests {
                 .map(f32::to_bits)
                 .collect())
         };
+        let avx2 = std::is_x86_feature_detected!("avx2");
+        // Independent nearest-even quantization and plain dot, with distinct x86
+        // lane-FMA and scalar fold results for the authored two-block weight.
+        let short = if avx2 && std::is_x86_feature_detected!("fma") {
+            [
+                0x4216208f, 0x40d1e5ba, 0xc2129c11, 0xc232d55c, 0xc20df055, 0x412e2b14, 0x424d1807,
+                0xc1fc1aa3,
+            ]
+        } else {
+            [
+                0x4216208f, 0x40d1e5b6, 0xc2129c12, 0xc232d55c, 0xc20df055, 0x412e2b13, 0x424d1808,
+                0xc1fc1aa4,
+            ]
+        };
         for rows in [1, 7] {
             let gathered = input.narrow(0, 1, rows)?;
             assert_eq!(
                 bits(Expert::project_indexed(&weight, &gathered)?)?,
-                bits(forward_matrix(&weight, &gathered)?)?
+                short[..rows]
             );
         }
         let gathered = input.narrow(0, 1, 8)?;
         let observed = bits(Expert::project_indexed(&weight, &gathered)?)?;
-        let plain = bits(forward_matrix(&weight, &gathered)?)?;
-        if std::is_x86_feature_detected!("avx2") {
+        let plain = bits(candle::quantized::with_cpu_quantized_matmul_mode(
+            candle::quantized::CpuQuantizedMatmulMode::GenericTiled,
+            || weight.forward_ggml_q8_0(&gathered),
+        )?)?;
+        if avx2 {
             // Independent packed-block fold with a separately rounded F32 epilogue.
             assert_eq!(
                 observed,
@@ -919,7 +1020,7 @@ mod tests {
             );
             assert_ne!(observed, plain);
         } else {
-            assert_eq!(observed, plain);
+            assert_eq!(observed, short);
         }
         Ok(())
     }

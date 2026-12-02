@@ -2136,6 +2136,17 @@ slot-order repair scatters rounded products after projection. A
 cancellation test distinguishes slot order from expert-ID order.
 [Q2_K slot-order replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r20-slot-merge-20261202/slot-merge-replay.json).
 
+The retained rows did not test half ties. The R21 authored short-group
+fixture exposed a separate nearest-even gap. Keep its one-, seven- and
+eight-row controls, including the ordinary result after the scoped call.
+[Native half-tie proof](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-short-group-20261202/short-group.json).
+
+R21 packet `e3be2025` repeated the empty-environment tiling failure.
+PowerShell passed an empty `GGML_CPU_TILED_MM` through the Job runner,
+and GGML treated it as zero. The saved layer-2 operands reproduced both
+schedules. Bind explicit `1` and force `0` in the launch receipt.
+[Consumed attempt and model-free control](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-short-group-20261202/attempt/qualification-receipt.json).
+
 The later layer-5 arithmetic replay reproduced its full stock output.
 Its Q4_K down bank sent the entire expert through stock arithmetic even
 though gate and up were eligible for indexed Q8_K. The indexed Q4_K down
@@ -2387,3 +2398,4 @@ AI-edited: 2026-11-18 | agent=Codex/root | task=moe-ordered-attention | change=r
 AI-edited: 2026-11-18 | agent=Codex/root | task=moe-arithmetic-mixture | change=record the two-factor replay and the copied probe-count pitfall
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-cap-admission | change=record measured Job peaks and fresh verified-worker admission
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-verified-workers | change=record when bounded CPU can admit verified workers without an empty census
+AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-r21-cpu-qualification | change=record the empty environment regression and model-free control

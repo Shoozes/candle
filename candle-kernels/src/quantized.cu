@@ -553,6 +553,57 @@ extern "C" __global__ void quantize_q8_k_activation(
     }
 }
 
+// Indexed Q2_K: the short-group path reproduces the eight AVX2 FMA lanes.
+// The tiled path reduces in integers before the separate F32 scale operations.
+extern "C" __global__ void matmul_q2_k_q8_k_indexed(
+    const void * __restrict__ weights, const void * __restrict__ activation,
+    float * __restrict__ output, unsigned int cells, unsigned int columns,
+    unsigned int blocks, unsigned int plain) {
+    const unsigned int index = blockIdx.x * blockDim.y + threadIdx.y;
+    if (index >= cells) return;
+    const unsigned int lane = threadIdx.x;
+    if (plain && lane >= 8) return;
+    const auto * w = static_cast<const block_q2_K *>(weights) + size_t(index % columns) * blocks;
+    const auto * a = static_cast<const block_q8_K *>(activation) + size_t(index / columns) * blocks;
+
+    float sum = 0.0f;
+    for (unsigned int block = 0; block < blocks; ++block) {
+        const auto * q2 = reinterpret_cast<const int *>(w[block].qs);
+        const auto * q8 = reinterpret_cast<const int *>(a[block].qs);
+        int dot = 0;
+        for (unsigned int pack = lane; pack < QK_K / 4; pack += (plain ? 8 : 32)) {
+            const unsigned int shift = 2 * ((pack / 8) % 4);
+            const int codes = (q2[(pack / 32) * 8 + pack % 8] >> shift) & 0x03030303;
+            dot += (w[block].scales[pack / 4] & 15) * ggml_cuda_dp4a(codes, q8[pack], 0);
+        }
+        const float d = __low2float(w[block].dm);
+        const float dmin = __high2float(w[block].dm);
+        if (plain) {
+            const unsigned int group = 2 * lane;
+            const int minimum = (w[block].scales[group] >> 4) * a[block].bsums[group]
+                + (w[block].scales[group + 1] >> 4) * a[block].bsums[group + 1];
+            sum = __fmaf_rn(__fmul_rn(-a[block].d, dmin), float(minimum), sum);
+            sum = __fmaf_rn(__fmul_rn(a[block].d, d), float(dot), sum);
+        } else {
+            int minimum = lane < QK_K / 16
+                ? (w[block].scales[lane] >> 4) * a[block].bsums[lane] : 0;
+            for (unsigned int delta = 16; delta > 0; delta >>= 1) {
+                dot += __shfl_xor_sync(0xffffffff, dot, delta);
+                minimum += __shfl_xor_sync(0xffffffff, minimum, delta);
+            }
+            const float contribution = __fsub_rn(
+                __fmul_rn(d, float(dot)), __fmul_rn(dmin, float(minimum)));
+            sum = __fadd_rn(sum, __fmul_rn(contribution, a[block].d));
+        }
+    }
+    if (plain) {
+        for (unsigned int delta = 4; delta > 0; delta >>= 1) {
+            sum = __fadd_rn(sum, __shfl_xor_sync(0xff, sum, delta));
+        }
+    }
+    if (lane == 0) output[index] = sum;
+}
+
 extern "C" __global__ void matmul_q4_k_q8_k_activation(
     const void * __restrict__ weights, const void * __restrict__ activation,
     float * __restrict__ output, unsigned int cells, unsigned int columns,

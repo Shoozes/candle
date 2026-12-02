@@ -354,7 +354,16 @@ R20's local CPU clamp matched all 148 selected weights. The layer-2
 residual maximum fell to `2.98023e-8`. The scoped CPU Q2_K tiled fold
 then matched all 227,328 gate values and every weighted expert value.
 The CPU slot-order merge matched all 75,776 values in each of the saved
-FFN and residual tensors. Next is a fresh Release CPU qualification.
+FFN and residual tensors. R21 closed the short-group half-tie boundary.
+On the local Release candidate, corrected packet `d9816038` passed both
+Windows CPU cases with all 16 top IDs and 112 selected logits exact.
+Prefill, cached decode and reset passed. The
+[CPU source review](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-cpu-scope-20261202/cpu-source-scope.json)
+isolated CPU code-only tree `d54f78c6`. Production acceptance stays
+bound to the exact binary that ran the two cases.
+The [packed CUDA component gate](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-cuda-components-20261202/component-receipt.json) passed all 31
+selected Windows tests on the RTX 4090. The [inert packet `35896e70`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-cuda-components-20261202/inert-packet/packet.json) awaits launch approval.
+[R21 CPU qualification](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-tiled-env-successor-20261202/attempt/qualification-receipt.json).
 [Slot-order replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r20-slot-merge-20261202/slot-merge-replay.json).
 [Router replay receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r20-router-20261202/router-replay.json).
 [Layer-2 FFN replay receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-layer2-ffn-20261202/summary.json).
@@ -768,3 +777,6 @@ AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-scale-exchange-intake | cha
 AI-edited: 2026-12-01 | agent=Codex/root | task=context-delivery-replay | change=record the deterministic replay and both measured controls
 AI-edited: 2026-12-01 | agent=Codex/root | task=qad-q2-cpu-dispatch | change=record the scoped model-free CPU result
 AI-edited: 2026-12-01 | agent=Codex/root | task=qad-q2-dense-down-replay | change=record the exact shared-input dense down repair and scoped proof
+AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-r21-cpu-qualification | change=record the exact two-case Windows CPU qualification
+AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-r21-source-scope | change=bind local proof and the separate CPU code candidate
+AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-cuda-components | change=record packed CUDA component proof and production gate
