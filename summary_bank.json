@@ -312,7 +312,7 @@
       ]
     },
     "project_start": {
-      "description": "Small first load for project policy, product contract, current execution, status, backlog, and context routing. Load workflow__publication_provenance for publication manifests.",
+      "description": "Small first load for project policy, product contract, current execution, status, backlog, and context routing. Load workflow__publication_provenance for publication manifests. Load workflow__fork_overlays for shared paths and cross-overlay ownership.",
       "status": "active",
       "paths": [
         "AGENTS.md",
@@ -320,7 +320,6 @@
         "docs/lfm2-vl/START_HERE.md",
         "docs/lfm2-vl/STATUS.md",
         "docs/lfm2-vl/TODO.md",
-        "docs/FORK_OVERLAYS.md",
         "summary_bank.json"
       ]
     },
@@ -1164,7 +1163,7 @@
       ]
     },
     "workflow__lfm2_moe_qualification": {
-      "description": "LFM2-MoE status, frozen cases and pinned llama.cpp/Candle parity for the Q4 and QAD-Q2 CPU profiles. Read workflow__lfm2_moe_qad_q2_cuda for the retained-Candle-CPU comparator and feature__lfm2_moe for implementation.",
+      "description": "LFM2-MoE frozen Q4 and QAD-Q2 parity. Load workflow__lfm2_moe_qad_q2_cpu for build provenance and workflow__lfm2_moe_qad_q2_cuda for the Windows CUDA owner.",
       "status": "active",
       "paths": [
         "docs/lfm2-moe/QUALIFICATION.md",
@@ -1177,13 +1176,11 @@
         "tools/lfm2_moe/prepare_packet.py",
         "tools/lfm2_moe/prepare_qualification.py",
         "tools/lfm2_moe/q2_cpu.py",
-        "tools/lfm2_moe/test_compare_probes.py",
-        "tools/lfm2_moe/test_prepare_packet.py",
-        "tools/lfm2_moe/test_q2_cpu.py"
+        "tools/lfm2_moe/test_compare_probes.py"
       ]
     },
     "workflow__lfm2_moe_qad_q2_cuda": {
-      "description": "QAD-Q2 RTX 4090 approval, arithmetic-first Windows Job sequencing and VRAM sampling, with the pinned CPU comparator and model-free controls.",
+      "description": "QAD-Q2 CUDA admission, exact optional GenAce worker identities, arithmetic-first Windows Jobs and VRAM sampling, retained CPU comparator and model-free tests.",
       "status": "active",
       "paths": [
         "docs/lfm2-moe/QUALIFICATION.md",
@@ -1195,6 +1192,16 @@
         "scripts/lfm2-vl/q2_cuda_sequence.py",
         "scripts/lfm2-vl/q2_cuda_windows.py",
         "scripts/lfm2-vl/test-q2-cuda-sequence.py"
+      ]
+    },
+    "workflow__lfm2_moe_qad_q2_cpu": {
+      "description": "QAD-Q2 CPU packet source and Cargo provenance, Windows materialization checks and focused tests.",
+      "status": "active",
+      "paths": [
+        "tools/lfm2_moe/prepare_packet.py",
+        "tools/lfm2_moe/q2_cpu.py",
+        "tools/lfm2_moe/test_prepare_packet.py",
+        "tools/lfm2_moe/test_q2_cpu.py"
       ]
     }
   },

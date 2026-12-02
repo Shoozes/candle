@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
 from q2_cuda_sequence import ROOT, q2_cpu, q2_cuda, run_cuda_sequence
@@ -22,6 +23,7 @@ TOOLS = (Path(__file__).resolve(), BRIDGE, PREFLIGHT, HERE / "q2_cuda_sequence.p
          ROOT / "scripts/lfm3/monitored-job.psm1")
 GPU_UUID = re.compile(r"GPU-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 SCHEMA = "candle.qad-q2.cuda-slot-approval.v1"
+WORKER_CLASSIFIER_SHA256 = "fda89708f15b58bbeaa4e1389ae2d16d3319e0d62bba163955fff9e4c15eaece"
 require = q2_cpu.require
 
 
@@ -74,11 +76,21 @@ def check_approval(path, digest, packet_sha256, packed_bytes):
             and q2_cpu.identity(Path(approval["nvidia_smi"]["path"])) == approval["nvidia_smi"],
             "CUDA admission, monitor or GPU probe source changed")
     require(isinstance(approval["baseline_clients"], list), "CUDA approval must list its reviewed desktop GPU clients")
+    if "host_worker_policy" in approval:
+        policy = approval["host_worker_policy"]
+        require(isinstance(policy, dict) and set(policy) == {"mode", "classifier", "workers"}
+                and policy["mode"] == "verified-genace", "CUDA host worker policy is not recognized")
+        classifier = policy["classifier"]
+        require(isinstance(classifier, dict) and classifier.get("sha256") == WORKER_CLASSIFIER_SHA256
+                and Path(classifier["path"]).is_absolute()
+                and q2_cpu.identity(Path(classifier["path"])) == classifier,
+                "CUDA host worker classifier differs from the reviewed bytes")
+        worker_identities(policy["workers"], "executable")
     utc(approval["expires_at_utc"])
     return approval
 
 
-def check_admission(host, sample, approval, limits, timeout, packed_bytes, *, now):
+def check_admission(host, sample, approval, limits, timeout, packed_bytes, *, now, controller=None, worker_readback=None):
     require(now + timedelta(seconds=timeout) <= utc(approval["expires_at_utc"]),
             "The approved CUDA slot expires before the bounded Job can finish")
     checks = host["admission"]
@@ -87,9 +99,19 @@ def check_admission(host, sample, approval, limits, timeout, packed_bytes, *, no
     require(host["schema"] == "candle-lfm2-vl-resource-preflight-v1"
             and checks["physical_memory_probe_complete"] is True and checks["commit_probe_complete"] is True
             and checks["model_processes_absent"] is True and checks["llama_processes_absent"] is True
+            and checks["build_processes_absent"] is True and checks["python_processes_absent"] is False
             and type(available) is int and available >= limits["minimum_host_available_bytes"]
             and type(headroom) is int and headroom >= limits["minimum_commit_headroom_bytes"],
             "CUDA host memory or competing model admission refused")
+    controller = controller if controller is not None else read_controller_identity()
+    if "host_worker_policy" in approval:
+        check_worker_census(host, controller, approval["host_worker_policy"], worker_readback)
+    else:
+        check_controller_python(host, controller)
+    require(host["admission"]["build_processes_absent"] is True
+            and host.get("build_processes") == [] and host.get("model_processes") == []
+            and host.get("llama_processes") == [],
+            "CUDA admission found an unapproved build or model process")
     require(timedelta(0) <= now - utc(host["generated_at_utc"]) <= timedelta(seconds=15)
             and timedelta(0) <= now - utc(sample["observed_at_utc"]) <= timedelta(seconds=10),
             "CUDA admission observations are stale")
@@ -97,6 +119,82 @@ def check_admission(host, sample, approval, limits, timeout, packed_bytes, *, no
             and sample["used_bytes"] + packed_bytes <= approval["ceiling_bytes"] <= sample["total_bytes"],
             "CUDA VRAM admission refused")
     check_clients(sample, approval)
+
+
+def check_controller_python(host, controller):
+    python_processes = host.get("python_processes")
+    require(isinstance(python_processes, list) and len(python_processes) == 1,
+            "CUDA admission requires exactly the controller Python process")
+    owner = python_processes[0]
+    require(isinstance(owner, dict) and isinstance(controller, dict)
+            and owner.get("pid") == controller["pid"]
+            and _same_windows_path(owner.get("path"), controller["path"])
+            and owner.get("started_at_utc") == controller["started_at_utc"]
+            and isinstance(owner.get("name"), str)
+            and owner["name"].casefold() in ("python", "pythonw"),
+            "CUDA controller Python identity is unresolved, reused, or mismatched")
+    return owner
+
+
+def worker_identities(rows, path_key):
+    require(isinstance(rows, list), "CUDA GenAce worker census is missing")
+    identities = {}
+    for row in rows:
+        require(isinstance(row, dict) and type(row.get("pid")) is int and row["pid"] > 0
+                and row["pid"] not in identities and type(row.get("parent_pid")) is int and row["parent_pid"] > 0
+                and isinstance(row.get(path_key), str) and Path(row[path_key]).is_absolute()
+                and isinstance(row.get("started_at_utc"), str), "CUDA GenAce worker identity is malformed or duplicated")
+        utc(row["started_at_utc"])
+        identities[row["pid"]] = (row["parent_pid"], os.path.normcase(os.path.normpath(row[path_key])), row["started_at_utc"])
+    return identities
+
+
+def check_worker_census(host, controller, policy, readback):
+    require(isinstance(policy, dict) and policy.get("mode") == "verified-genace"
+            and isinstance(readback, dict) and readback.get("memory_floors_passed") is True
+            and readback.get("model_and_build_census_clear") is True,
+            "CUDA GenAce worker option requires a fresh native verification")
+    rows = host.get("python_processes")
+    require(isinstance(rows, list) and all(isinstance(row, dict) for row in rows), "CUDA Python census is missing or malformed")
+    pid = controller["pid"]
+    check_controller_python({"python_processes": [row for row in rows if row.get("pid") == pid]}, controller)
+    others = [row for row in rows if row.get("pid") != pid]
+    require(all(row.get("name") == "python" for row in others), "CUDA host contains an unapproved Python process")
+    observed = worker_identities(others, "path")
+    verified = worker_identities(readback.get("verified_genace"), "executable")
+    allowed = worker_identities(policy["workers"], "executable")
+    rejected = readback.get("rejected_python")
+    # The standalone GenAce probe classifies the controller as a non-GenAce Python process.
+    require(isinstance(rejected, list) and len(rejected) == 1 and isinstance(rejected[0], dict)
+            and rejected[0].get("pid") == pid and observed == verified
+            and all(allowed.get(worker) == identity for worker, identity in verified.items()),
+            "CUDA host contains an unapproved or changed GenAce worker")
+
+
+def _same_windows_path(left, right):
+    return (isinstance(left, str) and isinstance(right, str)
+            and os.path.normcase(os.path.abspath(left)) == os.path.normcase(os.path.abspath(right)))
+
+
+def read_controller_identity():
+    """Read this Python process' live Windows identity independently of preflight."""
+    require(os.name == "nt", "CUDA controller identity requires native Windows")
+    pid = os.getpid()
+    script = (
+        "$p = Get-Process -Id " + str(pid) + " -ErrorAction Stop; "
+        "$p | Select-Object @{n='pid';e={$_.Id}}, @{n='path';e={$_.Path}}, "
+        "@{n='started_at_utc';e={$_.StartTime.ToUniversalTime().ToString('O')}} "
+        "| ConvertTo-Json -Compress"
+    )
+    result = subprocess.run(["pwsh.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                            cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=15)
+    require(result.returncode == 0, result.stderr.strip() or "Unable to resolve CUDA controller identity")
+    identity = json.loads(result.stdout)
+    require(identity.get("pid") == pid and _same_windows_path(identity.get("path"), sys.executable)
+            and isinstance(identity.get("started_at_utc"), str),
+            "CUDA controller identity is unresolved")
+    utc(identity["started_at_utc"])
+    return identity
 
 
 def check_clients(sample, approval):
@@ -137,6 +235,23 @@ def read_probe(result):
     return json.loads(result.stdout)
 
 
+def read_genace_workers(host, policy, job_bytes):
+    # Load the known classifier bytes once and execute only after their hash matches.
+    script = r"""
+$ErrorActionPreference = 'Stop'
+$request = [Console]::In.ReadToEnd() | ConvertFrom-Json -AsHashtable
+$raw = [IO.File]::ReadAllBytes($request.path)
+$sha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($raw)).ToLowerInvariant()
+if ($sha -cne '__CLASSIFIER_SHA__') { throw 'CUDA host worker classifier hash changed' }
+. ([scriptblock]::Create([Text.Encoding]::UTF8.GetString($raw)))
+Get-GenAceAdmission $request.host ([UInt64]$request.job_bytes) | ConvertTo-Json -Depth 8 -Compress
+""".replace("__CLASSIFIER_SHA__", WORKER_CLASSIFIER_SHA256)
+    request = {"path": policy["classifier"]["path"], "host": host, "job_bytes": job_bytes}
+    return read_probe(subprocess.run(["pwsh.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                                     cwd=ROOT, input=json.dumps(request), capture_output=True,
+                                     text=True, encoding="utf-8", timeout=15))
+
+
 def run(packet_path, packet_sha256, approval_path, approval_sha256):
     require(os.name == "nt", "Use the native Windows CUDA qualification host")
     packet, *_ = q2_cuda.verify_packet(ROOT, packet_path, packet_sha256)
@@ -146,6 +261,7 @@ def run(packet_path, packet_sha256, approval_path, approval_sha256):
     request = {"device": approval["device"], "nvidia_smi": approval["nvidia_smi"]["path"],
                "packet_sha256": packet_sha256, "ceiling_bytes": approval["ceiling_bytes"]}
     baselines = {}
+    owner_receipt_written = [False]
 
     def probe():
         return read_probe(powershell(BRIDGE, "-Action", "Probe", timeout=30, request=request))
@@ -154,12 +270,24 @@ def run(packet_path, packet_sha256, approval_path, approval_sha256):
         require(check_approval(approval_path, approval_sha256, packet_sha256, packed) == approval,
                 "CUDA approval changed before dispatch")
         directory = output / child["id"]
-        directory.mkdir()
+        controller = read_controller_identity()
         host = read_probe(powershell(PREFLIGHT, "-AsJson", timeout=30))
+        policy = approval.get("host_worker_policy")
+        worker_readback = read_genace_workers(host, policy, packet["limits"]["job_bytes"]) if policy is not None else None
         before = probe()
-        write_receipt(directory / "admission.json", {"host": host, "gpu": before, "approval_sha256": approval_sha256})
         check_admission(host, before, approval, packet["limits"], child["timeout_seconds"] + 60, packed,
-                        now=datetime.now(timezone.utc))
+                        now=datetime.now(timezone.utc), controller=controller, worker_readback=worker_readback)
+        require(read_controller_identity() == controller,
+                "CUDA controller identity changed during admission")
+        directory.mkdir()
+        write_receipt(directory / "admission.json", {"host": host, "gpu": before,
+                      "controller": controller, "approval_sha256": approval_sha256,
+                      "host_worker_readback": worker_readback})
+        if not owner_receipt_written[0]:
+            write_receipt(output / "owner.json", {"packet_sha256": packet_sha256,
+                          "approval_sha256": approval_sha256, "exclusive_slot": approval["exclusive_slot"],
+                          "device": approval["device"], "controller": controller})
+            owner_receipt_written[0] = True
         baselines[child["id"]] = before
 
     def launch(child):
@@ -184,8 +312,6 @@ def run(packet_path, packet_sha256, approval_path, approval_sha256):
         require(not os.path.lexists(packet_path.parent / "sequence-attempt.json"),
                 "The reviewed CUDA packet has already consumed its attempt")
         output = Path(tempfile.mkdtemp(prefix="windows-owner-", dir=packet_path.parent))
-        write_receipt(output / "owner.json", {"packet_sha256": packet_sha256, "approval_sha256": approval_sha256,
-                      "exclusive_slot": approval["exclusive_slot"], "device": approval["device"]})
         terminal = output / "terminal.json"
         try:
             result = run_cuda_sequence(packet, packet_sha256, admit=admit, launch=launch,

@@ -1,6 +1,7 @@
 """Prepare and judge the opt-in QAD Q2 Windows CPU qualification packet."""
 from datetime import datetime
 import hashlib
+from io import BytesIO
 import json
 import math
 import os
@@ -18,6 +19,9 @@ LEGACY_PACKET_SCHEMA = "candle.lfm2-moe.qad-q2-cpu-packet.v1"
 PACKET_SCHEMA = "candle.lfm2-moe.qad-q2-cpu-packet.v2"
 JOB_RUNNER = "scripts/lfm2-vl/run-bounded-oracle.ps1"
 CANDLE_EXAMPLE = "candle-examples/examples/lfm2-moe/main.rs"
+CANDLE_BUILD_SCHEMA = "candle.lfm2-moe.qad-q2-support-build.v2"
+HISTORICAL_CANDLE_BUILD_SHA256 = "e2f48b80eb0e396a6215090bfdbd7027afece098a7634c1b114c3d322ea147cf"
+CANDLE_TARGET_FIELDS = ("kind", "crate_types", "edition", "required-features", "test", "doctest", "doc")
 REFERENCE_BUILD_SCHEMA = "candle.lfm2-moe.qad-q2-cpu-reference-build.v1"
 REFERENCE_TARGET = "candle-lfm2-moe-reference"
 ORDER = ("reference_cpu", "candle_cpu")
@@ -153,6 +157,103 @@ def verify_reference_build(receipt_path, sources, executable):
     return identity(receipt_path)
 
 
+def verify_candle_snapshot(root, receipt, *, check_files=True):
+    """Check the retained inventory against the claimed tree and checkout bytes."""
+    source = read_bound_json(receipt["source"], "Candle CPU support source receipt")
+    base = receipt["base"]
+    require(re.fullmatch(r"[0-9a-f]{40}", base), "Candle CPU clean source must bind one full Git commit")
+    tree = subprocess.check_output(["git", "rev-parse", f"{base}^{{tree}}"], cwd=root, text=True).strip()
+    require(source["base"] == base and source["tree"] == receipt["tree"] == tree,
+            "Candle CPU build source does not match its Git tree")
+    files = source["files"]
+    snapshot = Path(source["source"])
+    entries = subprocess.check_output(["git", "ls-tree", "-r", "-z", base], cwd=root)
+    blobs = {}
+    for row in filter(None, entries.decode().split("\0")):
+        header, name = row.split("\t", 1)
+        mode, kind, oid = header.split()
+        require(kind == "blob" and mode in ("100644", "100755") and "\r" not in name and "\n" not in name
+                and not name.casefold().startswith((".git/", ".tools/.secrets/")),
+                f"Candle CPU support source contains an unsupported Git entry: {name}")
+        blobs[name] = oid
+    require(set(files) == set(blobs), "Candle CPU support source snapshot inventory differs from the Git tree")
+    if check_files:
+        require(snapshot.is_absolute() and snapshot.is_dir() and snapshot.resolve() == snapshot
+                and not (snapshot / ".git").exists(), "Candle CPU support source snapshot is missing or moved")
+        actual = {path.relative_to(snapshot).as_posix() for path in snapshot.rglob("*") if not path.is_dir()}
+        require(actual == set(blobs), "Candle CPU support source snapshot entries changed")
+        for name in sorted(blobs):
+            path = snapshot / name
+            require(path.resolve() == path and path.is_file() and digest(path) == files[name],
+                    f"Candle CPU support source snapshot changed: {name}")
+
+    def batch(options, arguments, requests):
+        data = subprocess.check_output(["git", *options, "cat-file", "--batch", *arguments],
+                                       cwd=root, input=requests.encode())
+        return BytesIO(data)
+
+    raw = batch([], [], "".join(f"{oid}\n" for oid in blobs.values()))
+    converted = {}
+    for name, oid in blobs.items():
+        found, kind, length = raw.readline().decode().split()
+        require(found == oid and kind == "blob", f"Candle CPU Git blob lookup differs: {name}")
+        payload = raw.read(int(length))
+        require(raw.read(1) == b"\n", f"Incomplete Candle CPU Git blob: {name}")
+        if hashlib.sha256(payload).hexdigest() != files[name]:
+            windows = payload.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+            require(windows != payload and hashlib.sha256(windows).hexdigest() == files[name],
+                    f"Candle CPU snapshot bytes differ from the Git blob: {name}")
+            converted[name] = oid, len(windows)
+    require(not raw.read(1), "Unexpected trailing Candle CPU Git blobs")
+    if converted:
+        # The byte transform is constrained above. Ask Git's selected-tree
+        # attributes whether this path actually permits Windows CRLF bytes.
+        filtered = batch([f"--attr-source={base}", "-c", "core.autocrlf=true", "-c", "core.eol=crlf"],
+                         ["--filters"], "".join(f"{oid} {name}\n" for name, (oid, _) in converted.items()))
+        for name, (oid, length) in converted.items():
+            header = filtered.readline().decode().split()
+            require(header[:2] == [oid, "blob"] and hashlib.sha256(filtered.read(length)).hexdigest() == files[name]
+                    and filtered.read(1) == b"\n", f"Candle CPU snapshot Windows materialization differs: {name}")
+        require(not filtered.read(1), "Unexpected trailing Candle CPU filtered Git blobs")
+    return len(blobs)
+
+
+def verify_candle_execution(receipt, source, cargo, owner, job, executable, *, check_artifact):
+    script = Path(receipt["build"]["path"])
+    require(identity(script) == receipt["build"], "Candle CPU build payload changed")
+    payload = owner.get("payload_argv", [])
+    require(isinstance(payload, list) and len(payload) == 5 and Path(payload[0]).name.lower() == "pwsh.exe"
+            and payload[1:] == ["-NoProfile", "-NonInteractive", "-File", str(script)]
+            and job.get("payload_argv") == payload and job.get("exact_job_name") == owner.get("exact_job_name")
+            and isinstance(owner.get("exact_job_name"), str) and owner["exact_job_name"]
+            and job.get("producer_pid") == owner.get("owner_pid") == cargo.get("producer_pid")
+            and type(cargo.get("producer_pid")) is int and cargo["producer_pid"] > 0
+            and type(job.get("assigned_child_pid")) is int and job["assigned_child_pid"] > 0
+            and cargo.get("working_directory") == source["source"] and cargo.get("build") == receipt["build"]
+            and cargo.get("log") == receipt["log"] and cargo.get("exit_code") == 0,
+            "Candle CPU Job and producer do not bind the observed build payload and Cargo execution")
+    command = cargo["cargo_executable"]
+    require(cargo["argv"][0] == command["path"] and Path(command["path"]).name.lower() == "cargo.exe",
+            "Candle CPU Cargo executable differs from the observed command")
+    original, alias = (cargo["target_metadata"][key] for key in ("original", "alias"))
+    original_path = Path(source["example"]["path"])
+    require(original["name"] == "lfm2-moe" and alias["name"] == source["alias"]
+            and Path(original["src_path"]) == original_path
+            and Path(alias["src_path"]) == original_path.parent.parent / source["alias"] / "main.rs"
+            and all(field in original and field in alias for field in CANDLE_TARGET_FIELDS if field != "required-features")
+            and all(original.get(field) == alias.get(field) for field in CANDLE_TARGET_FIELDS)
+            and original["kind"] == ["example"] and original["crate_types"] == ["bin"]
+            and cargo.get("alias_source_sha256") == source["example"]["sha256"],
+            "Candle CPU build alias differs in example source or target metadata")
+    artifact = cargo["artifact"]
+    require(Path(artifact["path"]).parts[-3:] == ("release", "examples", source["alias"] + ".exe")
+            and (artifact["bytes"], artifact["sha256"]) == (executable["bytes"], executable["sha256"]),
+            "Candle CPU retained executable differs from the Cargo output")
+    if check_artifact:
+        require(identity(Path(command["path"])) == command and identity(Path(artifact["path"])) == artifact,
+                "Candle CPU observed Cargo executable or original build output changed")
+
+
 def verify_candle_build(root, bound, executable, *, check_snapshot=False):
     receipt = read_bound_json(bound, "Candle CPU support build receipt")
     require(receipt.get("status") == "clean-published-source-release-built"
@@ -190,24 +291,16 @@ def verify_candle_build(root, bound, executable, *, check_snapshot=False):
             and Path(cargo["retained"]) == Path(executable["path"])
             and cargo["sha256"] == executable["sha256"],
             "Candle CPU support Cargo identity differs")
-    require(cargo["argv"][1:] == ["build", "--release", "--locked", "--offline", "-j", "2",
-                                 "-p", "candle-examples", "--example", source["alias"]]
-            and set(cargo["equivalent_metadata"]) == {
-                "kind", "crate_types", "edition", "required-features", "test", "doctest", "doc"},
+    require(re.fullmatch(r"lfm2-moe-[a-z0-9-]+", source["alias"])
+            and cargo["argv"][1:] == ["build", "--release", "--locked", "--offline", "-j", "2",
+                                     "-p", "candle-examples", "--example", source["alias"]],
             "Candle CPU build is not the reviewed locked offline Release example")
-    if check_snapshot:
-        require(snapshot.is_dir() and snapshot.resolve() == snapshot and not (snapshot / ".git").exists(),
-                "Candle CPU support source snapshot is missing or moved")
-        tracked = subprocess.check_output(["git", "ls-tree", "-r", "--name-only", "-z", base], cwd=root)
-        names = set(filter(None, tracked.decode("utf-8").split("\0")))
-        require(set(files) == names, "Candle CPU snapshot inventory does not cover the selected Git tree")
-        actual = {path.relative_to(snapshot).as_posix() for path in snapshot.rglob("*") if not path.is_dir()}
-        require(actual == names, "Candle CPU support source snapshot entries changed")
-        for name in sorted(names):
-            path = snapshot / name
-            require(not name.casefold().startswith((".git/", ".tools/.secrets/"))
-                    and path.resolve() == path and path.is_file() and digest(path) == files[name],
-                    f"Candle CPU support source snapshot changed: {name}")
+    if receipt.get("schema") != CANDLE_BUILD_SCHEMA:
+        require(not check_snapshot and bound["sha256"] == HISTORICAL_CANDLE_BUILD_SHA256,
+                "Candle CPU fresh support build requires direct Job, payload and Cargo provenance")
+        return receipt
+    verify_candle_execution(receipt, source, cargo, owner, job, executable, check_artifact=check_snapshot)
+    verify_candle_snapshot(root, receipt, check_files=check_snapshot)
     return receipt
 
 

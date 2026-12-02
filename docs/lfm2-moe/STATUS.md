@@ -641,7 +641,27 @@ Grading writes each case receipt once. Packets `35896e70` and
 reviewed RTX 4090 slot, UUID lock, resource checks and monitored Job to
 the arithmetic-first sequence. Model-free tests covered refusal, cleanup
 and live device sampling with a harmless child. The production packet
-still needs slot and VRAM approval.
+from R22 is superseded for launch and remains intact.
+
+### R23 CUDA launch and CPU support evidence
+
+The [inert successor `fa4f3f94`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r23-verified-worker-20261202/cuda-final/packet.json)
+binds the current Windows owner and retains the `d9816038` CPU comparison
+and CUDA binary. The [model-free native readback](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r23-verified-worker-20261202/native-classifier-readback.json)
+verified 14 GenAce workers and the exact controller at the existing host
+memory floors. The stock check refused the additional Python processes.
+The optional path requires packet-specific approval and a fresh exact
+worker roster. The packet still needs the exclusive slot, desktop GPU
+client review and VRAM limits before production dispatch.
+
+The [native readback](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r23-work-20261202/support-build-audit.json)
+verified all 1,600 snapshot files against the claimed Git tree, matched
+the retained and linked executables, and recomputed equivalent Cargo
+target metadata offline. Both historical grades read back exactly.
+The original Job and producer records omit the observed payload argv
+and a direct shared Job/producer identity. A fresh support-build receipt
+requires that execution capture. The completed CPU grades retain their
+original receipts and exact numerical scope.
 
 ## Implementation and retained proof
 
@@ -1758,3 +1778,5 @@ AI-edited: 2026-12-02 | agent=Codex/root | task=r22-qad-q2-contracts | change=re
 AI-edited: 2026-12-02 | agent=Codex/root | task=r22-qualification-recheck | change=record the verified build binding and latest CUDA qualification boundary
 AI-edited: 2026-12-02 | agent=Codex/root | task=r22-cpu-cuda-work | change=record bounded qualification progress
 AI-edited: 2026-12-02 | agent=Codex/root | task=r22-cpu-successor-cuda-owner | change=close clean CPU parity and bind the CUDA admission path
+AI-edited: 2026-12-02 | agent=Codex/root | task=r23-qad-q2-guards | change=record exact CUDA and build provenance evidence
+AI-edited: 2026-12-02 | agent=Codex/root | task=r23-cuda-worker-admission | change=record model-free native admission proof and next CUDA gate

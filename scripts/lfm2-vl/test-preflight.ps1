@@ -46,7 +46,14 @@ foreach ($llama in @($report.llama_processes)) {
     Assert-Condition ([string]$llama.name -match '(?i)llama|mtmd') "llama_processes contained a non-llama/MTMD record"
 }
 foreach ($model in @($report.model_processes)) {
-    Assert-Condition ([string]$model.name -match '(?i)llama|mtmd|lfm2-vl|^lfm3-text(?:-[0-9a-f]+)?$') "model_processes contained a non-model record"
+    Assert-Condition ([string]$model.name -match '(?i)llama|mtmd|lfm2-vl|lfm2[-_]moe|^lfm3-text(?:-[0-9a-f]+)?$') "model_processes contained a non-model record"
+}
+$preflightSource = Get-Content -LiteralPath $scriptPath -Raw
+$patternMatch = [regex]::Match($preflightSource, "(?m)^\`$modelProcessPattern = '([^']+)'")
+Assert-Condition $patternMatch.Success "preflight omitted its maintained model census pattern"
+$modelPattern = $patternMatch.Groups[1].Value
+foreach ($name in @("lfm2-moe", "lfm2_moe", "lfm2-moe-QAD-Q2", "lfm2_moe_cpu")) {
+    Assert-Condition ($name -match $modelPattern) "model census omitted supported alias $name"
 }
 foreach ($build in @($report.build_processes)) {
     Assert-Condition ([string]$build.name -match '(?i)cargo|rustc|ninja|cmake') "build_processes contained a non-build record"

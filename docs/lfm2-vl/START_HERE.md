@@ -103,15 +103,18 @@ Before any production-model run:
 
 1. Run `scripts/lfm2-vl/preflight.ps1 -AsJson` and retain its read-only report
    outside Git. `review` still requires explicit owner approval. `blocked`
-   stops stock admission. The verified-worker exception in step 4 applies
-   only to the exact approved CPU plan.
+   stops stock admission. Apply any worker exception only to the exact
+   packet and identities in its separate approval.
 2. Run `tools/lfm2_vl/reference/inspect_artifact.py --model <450m|1.6b> --model-dir <regular-file-snapshot> --output <external-manifest.json> --allow-production` and verify the exact repository revision plus every model-snapshot config, tokenizer, processor, index, and weight identity. Pass that same `<regular-file-snapshot>` as Python oracle `--model-dir` and native Candle `--model-dir`; the Python trace refuses cache-only or download-backed model resolution, both lanes rehash their inputs after inference, and the comparator requires Candle's consumed-file sizes and hashes to match the oracle manifest. Record the source-image identity separately in each trace. This is a local-only hash pass; it never downloads or serializes weights.
 3. Record physical memory, Windows committed bytes and limit, GPU memory, and all existing inference PIDs.
 4. Refuse concurrent Python, build, llama, or model execution; `quiet_host`
    requires all dedicated workload sets to be empty in stock preflight. A
    separately approved bounded CPU plan can admit exact, freshly verified
-   GenAce workers while keeping host headroom and Job limits. See
-   [F-0050](FAILURE_LOG.md#f-0050-python-work-must-participate-in-quiet-host-admission).
+   GenAce workers while keeping host headroom and Job limits. The QAD-Q2
+   CUDA owner allows its exact Python identity by default and can admit
+   separately approved GenAce identities after a fresh native census.
+   See [the QAD-Q2 runbook](../lfm2-moe/QUALIFICATION.md#qad-q2-cuda-qualification)
+   and [F-0050](FAILURE_LOG.md#f-0050-python-work-must-participate-in-quiet-host-admission).
 5. For Transformers parity, run the bounded Python oracle first. Its `--prompt` is user text and its `metadata.json.prompt` is the exact official chat-template output containing the image sentinel. Pass that recorded prompt value plus the same image to Candle CPU F32 natively on Windows; do not pass the untemplated user text. Use WSL only as a later portability replay.
 6. Launch every production Python, Candle, or llama.cpp inference executable through `scripts/lfm2-vl/run-bounded-oracle.ps1`; never wrap `cargo run`. Use name-wide concurrency for unique model tools, exact-executable concurrency for generic interpreters, and retain `-LogPath` so nonzero children preserve their combined stdout/stderr.
 7. Verify the owner and complete process tree exit, then repeat the host/GPU census.
@@ -172,3 +175,5 @@ prohibited.
 ---
 AI-edited: 2026-11-03 | agent=Codex/root | task=upstream-sync | change=separate live 0.11.1 integration from frozen release expectations
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-verified-workers | change=point bounded CPU admission at the verified-worker pitfall
+AI-edited: 2026-12-02 | agent=Codex/root | task=r23-qad-q2-guards | change=record exact CUDA and build provenance evidence
+AI-edited: 2026-12-02 | agent=Codex/root | task=r23-cuda-worker-admission | change=scope the optional CUDA worker policy to its exact packet and approval

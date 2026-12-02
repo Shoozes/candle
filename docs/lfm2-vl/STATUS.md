@@ -33,12 +33,10 @@ The local [single-w3 experiment](LFM2_230M.md#single-w3-projection-experiment)
 verified the pinned 573,440-byte export and exact isolated Windows CPU
 projection parity. The [opt-in layer-0 token path](LFM2_230M.md#opt-in-cpu-token-experiment)
 now builds and passes synthetic Windows prefill, cached decode and reset.
-The real-checkpoint trace and eight-case evaluation are resealed with the
-reference environment and executable identities. Model-free resume checks
-verified that matching receipts are reused and stale or incomplete evidence
-is refused. The
-[next gate](TODO.md#lfm25-230m-task-preservation-and-ternary-follow-up)
-is fresh host admission for both CPU studies and the reference trace.
+The [230M CPU successor `a2d73c30`](D:/Compact_Evidence/candle/runs/lfm25-230m-w3-r13-verified-worker-20261202/work-receipt.json)
+verified 32 frozen inputs, 14 live GenAce identities and 13 refusal
+controls. Real-model parity and the eight-case study still need host
+admission. [Next gate](TODO.md#lfm25-230m-task-preservation-and-ternary-follow-up).
 Scale recovery awaits the independent GenUni exchange. The optional frozen
 output decision stays in its separate queue item.
 
@@ -353,7 +351,7 @@ both saved residuals exactly. All 148 selected expert IDs matched.
 R20 and R21 closed the QAD-Q2 CPU discrepancies. The clean Windows
 Release packet `6461ceb7` matched arithmetic, Unicode and reset exactly.
 The [MoE qualification record](../lfm2-moe/STATUS.md#r22-qualification-contracts)
-binds the CPU proof and the separate CUDA launch gate for `680153ad`.
+binds the CPU proof and the pending CUDA launch gate for `fa4f3f94`.
 The [completed history](../lfm2-moe/HISTORY.md#2026-12-02---clean-24b-qad-q2-cpu-qualification)
 retains the R18–R21 diagnostic receipts.
 
@@ -771,3 +769,6 @@ AI-edited: 2026-12-02 | agent=Codex/root | task=r22-qad-q2-contracts | change=re
 AI-edited: 2026-12-02 | agent=Codex/root | task=r22-qualification-recheck | change=record the rechecked CPU and CUDA packet identities
 AI-edited: 2026-12-02 | agent=Codex/root | task=r22-cpu-cuda-work | change=record bounded qualification progress
 AI-edited: 2026-12-02 | agent=Codex/root | task=r22-cpu-successor-cuda-owner | change=close clean CPU parity and bind the CUDA admission path
+AI-edited: 2026-12-02 | agent=Codex/root | task=r23-qad-q2-guards | change=record exact CUDA and build provenance evidence
+AI-edited: 2026-12-02 | agent=Codex/root | task=r23-cuda-worker-admission | change=point current status to exact CUDA admission proof
+AI-edited: 2026-12-02 | agent=Codex/root | task=r13-w3-worker-admission | change=record verified 230M admission tooling and the unrun parity gate

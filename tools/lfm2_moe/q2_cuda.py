@@ -9,12 +9,19 @@ import re
 from compare_probes import compare_candle_cpu_cuda, compare_candle_cuda_reset
 import q2_cpu as q
 
-PACKET_SCHEMA = "candle.lfm2-moe.qad-q2-cuda-packet.v1"
+PACKET_SCHEMA = "candle.lfm2-moe.qad-q2-cuda-packet.v2"
 CPU_PACKET_SHA256 = "d98160381ac74872fa7ef5dbb5665664f95714e5c2963c2992ac246113a26a39"
 CPU_RECEIPT_SHA256 = "0b70efadb177fa966c55fc4522f1ad504943ba4435db23e352b6f4e56708ccd6"
 CPU_BASE = "228dda4b308f680e4a8126451646921df0c1b67b"
 CPU_TREE = "50aa772c0a21c671dfd9bd2878680d9abe7691bb"
 CPU_CASES = ("arithmetic", "unicode")
+BASELINE_DISPOSITION = ("Retained local Candle CPU executable qualified for this comparison. "
+                        "The clean Windows CPU support executable passed separately.")
+OWNER_TOOL_PATHS = (
+    "scripts/lfm2-vl/q2-cuda-job.ps1", "scripts/lfm2-vl/preflight.ps1",
+    "scripts/lfm2-vl/q2_cuda_sequence.py", "scripts/lfm2-vl/q2_cuda_windows.py",
+    "scripts/lfm3/monitored-job.psm1",
+)
 CUDA_COMPONENT_TESTS = {
     "cuda_grouped_expert_matches_cpu_indexed_schedules",
     "cuda_q2_compatibility_merge_uses_original_slot_order",
@@ -37,6 +44,10 @@ def bind(value, label):
     path = Path(value["path"])
     require(path.is_file() and q.identity(path) == value, f"{label} changed")
     return path
+
+
+def owner_sources(root):
+    return {name: q.identity(root / name) for name in OWNER_TOOL_PATHS}
 
 
 def verify_cpu(root, packet_path, packet_sha256, receipt_path, receipt_sha256):
@@ -185,6 +196,7 @@ def prepare(root, *, output, cpu_packet, cpu_packet_sha256, cpu_receipt, cpu_rec
     runner = q.identity(root / q.JOB_RUNNER)
     grader_sources = {name: q.identity(Path(__file__).with_name(name))
                       for name in ("q2_cuda.py", "q2_cpu.py", "prepare_packet.py", "compare_probes.py")}
+    windows_owner_sources = owner_sources(root)
     environment = dict(cpu["environment"]) | CUDA_ENVIRONMENT
     require(cpu["limits"]["children"] == 4 and cpu["cases"] == list(CPU_CASES),
             "CPU baseline does not contain the frozen arithmetic/unicode pair")
@@ -199,7 +211,7 @@ def prepare(root, *, output, cpu_packet, cpu_packet_sha256, cpu_receipt, cpu_rec
                                 terminal=q.identity(cpu_receipt), source_base=terminal["source_base"],
                                 source_tree=terminal["source_tree"], source_inventory=cpu["source_inventory"],
                                 executable=cpu["binaries"]["candle_cpu"],
-                                support_disposition="Local executable qualified; clean maintained CPU support build remains pending."),
+                                support_disposition=BASELINE_DISPOSITION),
                   model=cpu["model"], model_metadata=profile["model"], case_files=cpu["case_files"],
                   source_lock=cpu["source_lock"], native_revision=cpu["native_revision"],
                   cpu_results=dict(arithmetic=replay["results"]["arithmetic"], unicode=replay["results"]["unicode"]),
@@ -208,7 +220,8 @@ def prepare(root, *, output, cpu_packet, cpu_packet_sha256, cpu_receipt, cpu_rec
                   component_scope=components["scope"], shared_cpu_source_sha256=cpu_by_path[
                       "candle-transformers/src/models/quantized_lfm2_moe/cpu.rs"],
                   limits=limits, numerics=cpu["numerics"], environment=environment,
-                  children=children, owner_job_runner=runner, grader_sources=grader_sources)
+                  children=children, owner_job_runner=runner, grader_sources=grader_sources,
+                  owner_sources=windows_owner_sources)
     q.save(output / "packet.json", packet)
     return dict(status=packet["status"], packet=str(output / "packet.json"),
                 sha256=q.digest(output / "packet.json"), model_runs=0)
@@ -246,8 +259,7 @@ def verify_packet(root, path, packet_sha256):
             and packet["baseline"]["source_tree"] == terminal["source_tree"] == CPU_TREE
             and packet["baseline"]["source_inventory"] == cpu["source_inventory"]
             and packet["baseline"]["executable"] == cpu["binaries"]["candle_cpu"]
-            and packet["baseline"]["support_disposition"] ==
-                "Local executable qualified; clean maintained CPU support build remains pending.",
+            and packet["baseline"]["support_disposition"] == BASELINE_DISPOSITION,
             "CUDA packet misstates the local CPU qualification or intended support identity")
     require(packet["cpu_results"] == replay["results"]
             and packet["model"] == cpu["model"] and packet["model_metadata"] == profile["model"]
@@ -261,6 +273,7 @@ def verify_packet(root, path, packet_sha256):
     grader_sources = {name: q.identity(Path(__file__).with_name(name))
                       for name in ("q2_cuda.py", "q2_cpu.py", "prepare_packet.py", "compare_probes.py")}
     require(packet["grader_sources"] == grader_sources, "CUDA grading source changed")
+    require(packet.get("owner_sources") == owner_sources(root), "CUDA admission or monitor source changed")
     expected_children = [child(root, path.resolve().parent, case, build["binary"], cpu,
                                packet["environment"], runner) for case in CPU_CASES]
     require(packet["children"] == expected_children and packet["limits"] == dict(cpu["limits"]) | {"children": 2}
@@ -348,7 +361,10 @@ def _grade_case(packet, cpu_packet, inputs, lock, profile, packet_sha256, case_n
             and sum(timing.values()) <= job["elapsed_ms"] / 1000,
             "CUDA phase timings are missing, invalid or exceed the bounded Job")
     comparison = compare_candle_cpu_cuda(cpu_record, cuda_record, case, inputs["logit_probe_ids"])
-    reset_record = cuda_record | cuda_record["reset_replay"]
+    replay = cuda_record.get("reset_replay")
+    require(isinstance(replay, dict) and set(replay) == {"tokens", "probe_top1", "probe_logits"},
+            "CUDA result is missing actual reset replay")
+    reset_record = cuda_record | replay
     reset = compare_candle_cuda_reset(cuda_record, reset_record, case, inputs["logit_probe_ids"])
     require(reset["max_absolute_logit_difference"] <= packet["numerics"]["reset_max_absolute"]
             and reset["rms_logit_difference"] == 0 and reset["exact_top1"],

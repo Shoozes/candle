@@ -104,9 +104,13 @@ python -B tools/lfm2_moe/prepare_packet.py `
 
 For the clean support build, also pass `--candle-build-receipt` and
 `--candle-build-sha256` with the reviewed receipt path and digest. The
-preparer and prelaunch check bind the executable, Cargo, producer and
-Job records and verify the clean snapshot's file inventory. The launch
-checkout inventory binds the local protocol and is recorded separately.
+preparer and prelaunch check bind the claimed Git blobs and allow Git's
+selected-tree Windows CRLF materialization. A fresh support build needs a
+`candle.lfm2-moe.qad-q2-support-build.v2` receipt tying the observed
+PowerShell payload, Job and producer identity to the Cargo command and
+working directory, target metadata values and linked executable. The
+archived R22 receipt remains readable by its pin for completed grades.
+The launch checkout inventory binds the local protocol separately.
 
 The preparer streams the full model hash, checks the directory prefix and
 records Candle's estimate at 512 positions. Header-only tokenization verifies
@@ -233,11 +237,13 @@ prefill, cached decode and reset. The example accepts `--cuda 0` with
 `--reset-replay`, `--gguf` and `--context 512`. Its reset receipt records
 the selected backend and the retained expert count and bytes.
 
-The [inert successor `680153ad`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r22-recheck-20261202/cuda-candidate/packet.json)
-binds the retained `d9816038` Candle CPU receipts and the candidate CUDA
-executable. Use `tools/lfm2_moe/q2_cuda.py --prepare` with the exact CPU
-packet, terminal receipt and reviewed CUDA build hashes. The packet also
-binds the current Job runner and grading sources.
+The [R23 inert successor `fa4f3f94`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r23-verified-worker-20261202/cuda-final/packet.json)
+retains the `d9816038` CPU comparison, CUDA executable and component proof.
+It binds the current grader, owner, preflight and monitor bytes. The
+[stock-only predecessor `87a9877a`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r23-work-20261202/cuda-final/packet.json)
+and [original `680153ad` packet](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r22-recheck-20261202/cuda-candidate/packet.json)
+are archived preparations. Use `tools/lfm2_moe/q2_cuda.py --prepare` with
+the exact CPU packet, terminal and reviewed CUDA build hashes.
 
 Use [the Windows owner](../../scripts/lfm2-vl/q2_cuda_windows.py) with
 `--packet`, `--packet-sha256`, `--approval` and `--approval-sha256`.
@@ -246,11 +252,23 @@ packet, one attempt, zero retries, the exclusive slot and expiry, RTX
 4090 UUID and driver, probe and tool digests, approved desktop client
 identities, minimum free VRAM, absolute device ceiling and release
 tolerance. The machine-wide UUID mutex covers both Jobs and grading.
-The owner checks host and GPU admission before each dispatch and uses
-the existing Job stop event when a sample crosses the ceiling. The
-arithmetic Job, residency and grade must pass before Unicode. Windows
-sampling measures total device memory. The model log binds the packed
-expert bytes separately. Run the model-free regression with
+The owner checks host and GPU admission before each dispatch. Stock host
+admission allows its exact Python PID, executable path and creation time
+and refuses competing Python, builds and model processes. For explicit
+worker approval, include `host_worker_policy` with `mode` set to
+`verified-genace`, the retained classifier identity (`path`, `bytes`,
+`sha256`), and the exact reviewed `workers` list. Each worker record binds
+`pid`, `parent_pid`, `executable` and `started_at_utc`. The retained
+classifier must match the owner's pinned hash. The fresh classifier
+readback must match the native Python census and contain only reviewed
+workers plus the independently checked controller. Any new or changed
+worker stops admission. The existing process and memory limits still apply.
+
+The existing Job stop event handles a sample over the ceiling. Arithmetic
+requires its Job, sampled residency and
+explicit replay tokens, top IDs and logits before Unicode can begin.
+Windows samples total device memory. The model log binds packed expert
+bytes separately. Run the model-free regression with
 `python -B scripts/lfm2-vl/test-q2-cuda-sequence.py`.
 
 The grader requires exact top IDs and reset, maximum and RMS logit
@@ -270,3 +288,5 @@ AI-edited: 2026-12-02 | agent=Codex/root | task=r22-qad-q2-contracts | change=do
 AI-edited: 2026-12-02 | agent=Codex/root | task=r22-qualification-recheck | change=document the support-build intake and the native ordering proof
 AI-edited: 2026-12-02 | agent=Codex/root | task=r22-cpu-cuda-work | change=record bounded qualification progress
 AI-edited: 2026-12-02 | agent=Codex/root | task=r22-cpu-successor-cuda-owner | change=close clean CPU parity and bind the CUDA admission path
+AI-edited: 2026-12-02 | agent=Codex/root | task=r23-qad-q2-guards | change=record exact CUDA and build provenance evidence
+AI-edited: 2026-12-02 | agent=Codex/root | task=r23-cuda-worker-admission | change=document the packet-bound optional worker roster

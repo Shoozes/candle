@@ -1,5 +1,6 @@
 import copy
 from datetime import datetime, timedelta, timezone
+from contextlib import ExitStack
 import hashlib
 import json
 from pathlib import Path
@@ -19,6 +20,10 @@ class Q2CudaPacketTest(unittest.TestCase):
         self.root = Path(scratch.name).resolve()
         (self.root / q.JOB_RUNNER).parent.mkdir(parents=True)
         (self.root / q.JOB_RUNNER).write_bytes(b"successor owner runner")
+        for name in cuda.OWNER_TOOL_PATHS:
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name, encoding="utf-8")
         self.output = self.root / "cuda-packet"
         self.cpu_packet_path = self.root / "cpu-packet.json"
         self.cpu_packet_path.write_text("{}\n", encoding="utf-8")
@@ -358,6 +363,45 @@ class Q2CudaPacketTest(unittest.TestCase):
             write_unicode_job()
             with self.assertRaisesRegex(ValueError, "after the Unicode Job started"):
                 cuda.grade(self.root, packet_path, packet_sha, "unicode")
+
+    def test_incomplete_or_divergent_reset_leaves_no_grade_and_holds_unicode(self):
+        path, packet, cases, checked, _ = self._grade_fixture(unicode_start="future")
+        packet_sha = q.digest(path)
+        record, _ = checked(packet["children"][0])
+        complete = copy.deepcopy(record["reset_replay"])
+        invalid = [("missing", None), ("empty", {}), ("list", []), ("string", "replay"),
+                   ("tokens_only", {"tokens": complete["tokens"]}),
+                   *((f"missing_{field}", {key: value for key, value in complete.items() if key != field})
+                     for field in complete),
+                   ("different_top_id", complete | {"probe_top1": [999, 8]}),
+                   ("different_logit", complete | {"probe_logits": [[0.5, 1.0], [2.0, 3.0]]})]
+        with ExitStack() as stack:
+            for context in self.cpu_stubs():
+                stack.enter_context(context)
+            stack.enter_context(patch.object(cuda.q, "check_job", side_effect=checked))
+            stack.enter_context(patch.object(cuda.q, "select_case", side_effect=lambda _inputs, name, _rev: cases[name]))
+            for name, replay in invalid:
+                with self.subTest(name=name):
+                    if name == "missing":
+                        record.pop("reset_replay")
+                    else:
+                        record["reset_replay"] = replay
+                    with self.assertRaises(ValueError):
+                        cuda.grade(self.root, path, packet_sha, "arithmetic")
+                    self.assertFalse((path.parent / "arithmetic-grade.json").exists())
+                    with self.assertRaisesRegex(ValueError, "held until"):
+                        cuda.grade(self.root, path, packet_sha, "unicode")
+                    self.assertFalse(Path(packet["children"][1]["evidence"]).exists())
+
+    def test_packet_refuses_changed_admission_tool(self):
+        self.prepare()
+        path = self.output / "packet.json"
+        (self.root / cuda.OWNER_TOOL_PATHS[0]).write_text("different owner", encoding="utf-8")
+        with ExitStack() as stack:
+            for context in self.cpu_stubs():
+                stack.enter_context(context)
+            with self.assertRaisesRegex(ValueError,"CUDA admission or monitor source changed"):
+                cuda.verify_packet(self.root,path,q.digest(path))
 
 
 if __name__ == "__main__":

@@ -95,7 +95,7 @@ class Q2PacketTest(unittest.TestCase):
                                     output=self.output)
         self.candle_source = self.root / "candle-examples/examples/lfm2-moe/main.rs"
         self.candle_source.parent.mkdir(parents=True)
-        self.candle_source.write_bytes(b"Candle source surrogate")
+        self.candle_source.write_bytes(b"Candle source surrogate\n")
         self.status = self.root / "docs/lfm2-moe/STATUS.md"
         self.status.write_bytes(b"Current run status")
         (self.root / "Cargo.lock").write_bytes(b"Cargo lock surrogate")
@@ -195,18 +195,42 @@ class Q2PacketTest(unittest.TestCase):
             base=base, tree=tree, files=files, source=str(snapshot), alias=alias,
             cargo_lock=lock, example=example))
         binary = q2_cpu.identity(self.candle)
+        build_script = self.root / "build-support.ps1"
+        build_script.write_bytes(b"Candle build payload surrogate")
+        script_identity = q2_cpu.identity(build_script)
+        cargo_exe = self.root / "cargo.exe"
+        cargo_exe.write_bytes(b"Candle Cargo compiler surrogate")
+        artifact = self.root / "target/release/examples" / f"{alias}.exe"
+        artifact.parent.mkdir(parents=True)
+        shutil.copyfile(self.candle, artifact)
+        path = self.root / "candle-build.log"
+        path.write_bytes(b"Candle Cargo build log surrogate")
+        log = q2_cpu.identity(path)
+        payload = [str(self.root / "pwsh.exe"), "-NoProfile", "-NonInteractive", "-File", str(build_script)]
+        producer = q2_cpu.save(self.root / "candle-producer.json", dict(
+            schema="edgesymbio.windows-build-owner.v1", status="completed", child_exit_code=0,
+            owner_pid=42, exact_job_name="candle-cpu-build", payload_argv=payload))
+        job = q2_cpu.save(self.root / "candle-job.json", dict(
+            schema="edgesymbio.windows-job-run.v1", status="completed", bounded=True,
+            child_exit_code=0, runner_exit_code=0, timed_out=False, cleanup_verified=True,
+            assigned_child_pid=41, producer_pid=42, exact_job_name="candle-cpu-build", payload_argv=payload))
+        target = {"kind": ["example"], "crate_types": ["bin"], "edition": "2024", "required-features": [],
+                  "test": False, "doctest": False, "doc": False}
+        targets = {"original": target | {"name": "lfm2-moe", "src_path": example["path"]},
+                   "alias": target | {"name": alias, "src_path": str(snapshot / "candle-examples/examples" / alias / "main.rs")}}
         build = q2_cpu.save(self.root / "clean-cargo.json", dict(
             candidate=base, tree=tree, retained=binary["path"], sha256=binary["sha256"],
             example_sha256=example["sha256"], lock_sha256=lock["sha256"],
-            argv=["cargo.exe","build","--release","--locked","--offline","-j","2",
+            argv=[str(cargo_exe),"build","--release","--locked","--offline","-j","2",
                   "-p","candle-examples","--example",alias],
-            equivalent_metadata=["kind","crate_types","edition","required-features","test","doctest","doc"]))
-        receipt = q2_cpu.load(self.build_receipt)
+            working_directory=str(snapshot), build=script_identity, log=log, producer_pid=42,
+            exit_code=0, cargo_executable=q2_cpu.identity(cargo_exe), artifact=q2_cpu.identity(artifact),
+            alias_source_sha256=example["sha256"], target_metadata=targets))
         destination = self.root / "candle-build.json"
         bound = q2_cpu.save(destination, dict(
-            status="clean-published-source-release-built", model_runs=0, binary=binary,
+            schema=q2_cpu.CANDLE_BUILD_SCHEMA, status="clean-published-source-release-built", model_runs=0, binary=binary,
             base=base, tree=tree, lock=lock, source=source, cargo=build,
-            **{key:receipt[key] for key in ("producer","job","log")}))
+            producer=producer, job=job, log=log, build=script_identity))
         self.args.candle_build_receipt = destination
         self.args.candle_build_sha256 = bound["sha256"]
         return bound, snapshot
@@ -225,6 +249,53 @@ class Q2PacketTest(unittest.TestCase):
             q2_cpu.check_inputs_for_launch(self.root, path, q2_cpu.digest(path))
         self.evidence(packet)
         self.assertEqual(q2_cpu.qualify(self.root, path, q2_cpu.digest(path))["status"], "passed")
+
+    def test_candle_build_rejects_unrelated_successful_reference_execution(self):
+        bound, _ = self.clean_build()
+        path = Path(bound["path"])
+        receipt = q2_cpu.load(path)
+        reference = q2_cpu.load(self.build_receipt)
+        with self.assertRaisesRegex(ValueError, "do not bind the observed build payload"):
+            substituted = q2_cpu.save(path, receipt | {key: reference[key] for key in ("producer", "job", "log")})
+            q2_cpu.verify_candle_build(self.root, substituted, q2_cpu.identity(self.candle), check_snapshot=True)
+
+    def test_candle_build_accepts_git_crlf_and_refuses_consistently_rehashed_content(self):
+        bound, snapshot = self.clean_build()
+        path = Path(bound["path"])
+        receipt = q2_cpu.load(path)
+        source_path = Path(receipt["source"]["path"])
+        cargo_path = Path(receipt["cargo"]["path"])
+        source = q2_cpu.load(source_path)
+        cargo = q2_cpu.load(cargo_path)
+        example = snapshot / q2_cpu.CANDLE_EXAMPLE
+        for suffix in (b"\r\n", b" with invented code\n"):
+            example.write_bytes(b"Candle source surrogate" + suffix)
+            source["example"] = q2_cpu.identity(example)
+            source["files"][q2_cpu.CANDLE_EXAMPLE] = cargo["example_sha256"] = cargo["alias_source_sha256"] = q2_cpu.digest(example)
+            receipt["source"] = q2_cpu.save(source_path, source)
+            receipt["cargo"] = q2_cpu.save(cargo_path, cargo)
+            rebound = q2_cpu.save(path, receipt)
+            if suffix == b"\r\n":
+                q2_cpu.verify_candle_build(self.root, rebound, q2_cpu.identity(self.candle), check_snapshot=True)
+            else:
+                with self.assertRaisesRegex(ValueError, "bytes differ from the Git blob"):
+                    q2_cpu.verify_candle_build(self.root, rebound, q2_cpu.identity(self.candle), check_snapshot=True)
+
+    def test_candle_build_refuses_metadata_mismatch_and_changed_link_output(self):
+        bound, _ = self.clean_build()
+        path = Path(bound["path"])
+        receipt = q2_cpu.load(path)
+        cargo_path = Path(receipt["cargo"]["path"])
+        cargo = q2_cpu.load(cargo_path)
+        bad_cargo = copy.deepcopy(cargo)
+        bad_cargo["target_metadata"]["alias"]["test"] = True
+        rebound = q2_cpu.save(path, receipt | {"cargo": q2_cpu.save(cargo_path, bad_cargo)})
+        with self.assertRaisesRegex(ValueError, "differs in example source or target metadata"):
+            q2_cpu.verify_candle_build(self.root, rebound, q2_cpu.identity(self.candle), check_snapshot=True)
+        rebound = q2_cpu.save(path, receipt | {"cargo": q2_cpu.save(cargo_path, cargo)})
+        Path(cargo["artifact"]["path"]).write_bytes(b"Different Cargo output")
+        with self.assertRaisesRegex(ValueError, "original build output changed"):
+            q2_cpu.verify_candle_build(self.root, rebound, q2_cpu.identity(self.candle), check_snapshot=True)
 
     def test_clean_build_refuses_a_different_binary_before_preparation(self):
         self.clean_build()
