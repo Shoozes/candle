@@ -215,6 +215,7 @@ must pass both affected focused gates plus the repository-wide overlay gate.
 - `candle-core/src/quantized/mod.rs`
 - `candle-core/src/quantized/gguf_file.rs`
 - `candle-core/src/quantized/cuda.rs`
+- `candle-core/src/quantized/fast_mmvq.rs`
 - `.gitattributes`
 - `candle-core/tests/custom_op_tests.rs`
 - `.github/workflows/rust-ci.yml`
@@ -224,6 +225,7 @@ must pass both affected focused gates plus the repository-wide overlay gate.
 - `CHANGELOG.md`
 - `candle-kernels/build.rs`
 - `candle-kernels/src/ffi.rs`
+- `candle-kernels/src/mmvq_gguf.cu`
 - `candle-kernels/src/quantized.cu`
 - `candle-examples/Cargo.toml`
 - `candle-transformers/Cargo.toml`
