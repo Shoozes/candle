@@ -273,11 +273,32 @@ The Windows CPU successor passed input readback and ran arithmetic once.
 Both Jobs exited 0 with exact self-reset and all eight top IDs matched.
 The selected-logit comparison still failed, starting at prefill
 (0.26338959 maximum against 0.25). The attempt is consumed. Unicode remains
-unrun. The next gate is a bounded trace of the repaired Candle prefill
-against the retained reference checkpoints.
+unrun. The R16 follow-up below records the diagnostic.
 [CPU arithmetic terminal](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cpu-attempt-r15-20261201/summary.json).
 [ShortConv replay and Windows proof](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-shortconv-r15-20261201/summary.json) ·
 [QAD-Q2 CPU qualification queue](TODO.md#separate-follow-up--lfm25-24b-a2b-qad-qualification).
+
+The approved R16 Candle-only diagnostic consumed one trace on the same
+37 tokens. It reproduced the successor's selected prefill logits and
+top ID exactly. Eight GenAce workers passed the fresh admission census.
+The CPU Job exited 0 after 7.945 seconds with 9.11 GiB peak Job memory
+and clean process release. The first of 49 aligned checkpoints to
+differ was `residual-1` at `2.14763e-6` maximum absolute error and
+`7.69105e-8` RMS. The preceding `ffn_norm-1` and the reconstructed
+post-mixer residual input match exactly. [R16 CPU trace terminal](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-r16-20261201/terminal.json) and the
+[layer 1 replay inputs](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-r16-20261201/layer1-replay-inputs.json) bind the result.
+
+The pinned layer 1 replays reproduced both retained residuals exactly.
+Gate, up, SiLU, gate/up product and shared-operand residual addition
+matched bit for bit. The first divergent operation was the Q8_0
+dense down projection, with 2,030 differing values and `2.14763e-6`
+maximum absolute error. The local x86-64 CPU F32 dense down repair
+keeps generic tiled matrix multiplication and uses the existing
+GGML Q8_0 activation policy. The repaired operator matched all
+75,776 down and residual values. The Windows gate passed 34 focused
+tests, the locked `lfm2-moe` example check and strict Clippy. The
+next gate is a fresh source-bound CPU arithmetic packet.
+[Layer 1 dense down replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-layer1-dense-replay-20261201/summary.json).
 
 The preceding upstream-sync publication is `5f094821fa7612bdeea156f729ba6de35cda3e5d`,
 including local merge `311d267b` of Candle 0.11.1 at
@@ -685,3 +706,4 @@ AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-scale-exchange | change=lin
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-scale-exchange-intake | change=record fixture intake readiness at the producer boundary
 AI-edited: 2026-12-01 | agent=Codex/root | task=context-delivery-replay | change=record the deterministic replay and both measured controls
 AI-edited: 2026-12-01 | agent=Codex/root | task=qad-q2-cpu-dispatch | change=record the scoped model-free CPU result
+AI-edited: 2026-12-01 | agent=Codex/root | task=qad-q2-dense-down-replay | change=record the exact shared-input dense down repair and scoped proof

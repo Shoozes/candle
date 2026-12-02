@@ -141,6 +141,20 @@ and CUDA now match its eight FMA accumulators and final reduction order.
 The single-row option belongs to dense FFN down. Attention and indexed
 experts keep their separate dispatch.
 
+## CPU QAD-Q2 dense Q8_0 down projection
+
+The layer 1 shared-input replay isolated the first difference to dense
+down. Both original paths reproduced their retained residuals, and
+supplying the same SwiGLU result to the two down projections preserved
+the difference. Using the existing pinned GGML Q8_0 activation policy
+reproduced every retained reference down and residual bit.
+
+Select this policy for packed Q8_0 dense down on x86-64 CPU F32.
+Keep the existing generic tiled mode. Q6_K and the indexed routes
+retain their existing schedules. The maintained Q4 release header
+declares two Q6_K dense down tensors.
+[Layer 1 dense down replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-layer1-dense-replay-20261201/summary.json).
+
 ## CUDA block RMSNorm
 
 Layer 1 in the selected GGUF is ShortConv. Crossing the repaired layer-0
@@ -160,3 +174,4 @@ AI-edited: 2026-11-13 | agent=Codex/root | task=lfm2-moe-layer2-inert | change=r
 AI-edited: 2026-11-14 | agent=Codex/root | task=lfm2-moe-maintained-reduction | change=record scoped CPU reduction and pending exact replay
 AI-edited: 2026-11-17 | agent=Codex/root | task=moe-cuda-shortconv | change=bind the crossed replay and Q4_K activation sum correction
 AI-edited: 2026-11-18 | agent=Codex/root | task=moe-unicode-position2 | change=identify the pinned plain dot for one dense FFN row
+AI-edited: 2026-12-01 | agent=Codex/root | task=qad-q2-dense-down-replay | change=document the scoped dense Q8_0 down activation policy

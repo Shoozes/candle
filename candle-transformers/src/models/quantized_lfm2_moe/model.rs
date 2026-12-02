@@ -51,6 +51,17 @@ fn forward_dense_down(weight: &QMatMul, x: &Tensor) -> Result<Tensor> {
             return weight.forward_cuda_q6k_q8k_dense(&x.contiguous()?);
         }
     }
+    if cfg!(target_arch = "x86_64")
+        && x.device().is_cpu()
+        && x.dtype() == DType::F32
+        && matches!(weight, QMatMul::QTensor(q) if q.dtype() == GgmlDType::Q8_0)
+    {
+        // Match the pinned reference's Q8_0 activation rounding for dense FFN down.
+        return candle::quantized::with_cpu_quantized_matmul_mode(
+            candle::quantized::CpuQuantizedMatmulMode::GenericTiled,
+            || weight.forward_ggml_q8_0(x),
+        );
+    }
     forward_matrix(weight, x)
 }
 
@@ -592,6 +603,36 @@ fn forward_norm(norm: &RmsNorm, x: &Tensor) -> Result<Tensor> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn dense_q8_0_down_rounds_activation_ties_to_even() -> Result<()> {
+        use candle::quantized::QStorage;
+        use std::borrow::Cow;
+
+        let block_bytes = GgmlDType::Q8_0.type_size();
+        let mut packed = vec![0; 2 * block_bytes];
+        for (row, column) in [1, 2].into_iter().enumerate() {
+            let offset = row * block_bytes;
+            packed[offset..offset + 2].copy_from_slice(&0x3c00u16.to_le_bytes());
+            packed[offset + 2 + column] = 1;
+        }
+        let device = Device::Cpu;
+        let storage = QStorage::from_data(Cow::Owned(packed), &device, GgmlDType::Q8_0)?;
+        let down = matrix(QTensor::new(storage, (2, 32))?)?;
+        let mut row = [0f32; 32];
+        row[..3].copy_from_slice(&[127., 2.5, -2.5]);
+        for rows in [1, 37] {
+            let activations = Tensor::from_vec(row.repeat(rows), (1, rows, 32), &device)?;
+            let actual = forward_dense_down(&down, &activations)?;
+            assert_eq!(actual.dims(), [1, rows, 2]);
+            assert_eq!(
+                actual.flatten_all()?.to_vec1::<f32>()?,
+                [2., -2.].repeat(rows)
+            );
+        }
+        Ok(())
+    }
 
     #[cfg(feature = "cuda")]
     #[test]

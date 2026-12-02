@@ -14,6 +14,20 @@ were verified. Completed release proof is in
 
 ## Current maintenance
 
+### Separate follow-up — LFM2.5-24B-A2B QAD qualification
+
+1. **Qualify a fresh CPU successor for the dense down repair.** Bind the
+   executable to the repaired source, pinned QAD-Q2 model and frozen
+   packet inputs, and verify a fresh bounded host admission. The
+   isolated replay matched all 75,776 down and residual values.
+   Run arithmetic first and admit Unicode only after it passes.
+   Done when both cases have all eight probe rows, matching top IDs,
+   exact self-resets, the original maximum and RMS limits, packed
+   storage and clean Jobs. Keep the old attempts consumed.
+   [Layer 1 dense down replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-layer1-dense-replay-20261201/summary.json).
+2. Review RTX 4090 dispatch after CPU parity. Custom ternary and downstream
+   adoption have separate gates.
+
 ### LFM2.5-230M task preservation and ternary follow-up
 
 1. Qualify the [opt-in layer-0 `w3` token path](LFM2_230M.md#opt-in-cpu-token-experiment)
@@ -35,15 +49,13 @@ were verified. Completed release proof is in
    Jobs release and the same targets yield paired content, EOS, loss and
    resource measurements. The conversion proof covers all 148 payloads
    and the reconstructed whole-file digest with release metadata.
-4. Locate the earliest remaining difference in the
-   [24B QAD-Q2 arithmetic prefill](#separate-follow-up--lfm25-24b-a2b-qad-qualification).
-5. Decide the optional BF16 and QAD output profile on the eight frozen and
+4. Decide the optional BF16 and QAD output profile on the eight frozen and
    unrun final cases. Bind both original-prompt runs to the CPU binary and
    artifacts, then apply the same [offline rubric and normalizer](LFM2_230M.md#offline-output-normalization).
    Record content, form, EOS, abstention, memory and latency. Close with a
    bounded profile or a measured unsuccessful control. Claims spanning all
    four task types require semantic correctness on all eight cases.
-6. If resident memory becomes the next priority, evaluate distinct packed
+5. If resident memory becomes the next priority, evaluate distinct packed
    Q6_K lookup for the published QAD vocabulary table. Done when the packed
    rows agree with dense lookup, tied output storage is accounted for,
    unsupported layouts are refused, and measured peak memory and latency
@@ -57,23 +69,6 @@ input is the GenUni checkpoint reload proof and its two packed outputs.
 The warmed allocation control held all 286 synthetic allocations at 8 GiB.
 The next Candle gate is a fresh RTX 4090 numerical parity plan with actual
 model memory measurement. [LFM3 owner queue](../lfm3-audio/TODO.md#lfm3-single-w3-follow-ups).
-
-### Separate follow-up — LFM2.5-24B-A2B QAD qualification
-
-1. **Locate the earliest remaining arithmetic prefill difference.** Use the
-   repaired Candle executable and the 37-token input bound in the
-   [CPU arithmetic terminal](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cpu-attempt-r15-20261201/summary.json).
-   Reuse the retained reference checkpoints because the reference selected
-   prefill logits and top ID matched exactly. After separate selection and
-   admission, take one Candle-only bounded prefill trace with the existing
-   128 MiB output cap. Done when it reproduces the successor's selected
-   prefill logits and locates the first differing checkpoint. Use that
-   checkpoint to select a shared-input operator replay.
-2. After the diagnostic and any proven repair, qualify a fresh CPU packet.
-   Require arithmetic before Unicode, all eight probe rows per case, both
-   exact self-resets, original numerical limits, packed storage and clean Jobs.
-3. Review RTX 4090 dispatch after CPU parity. Custom ternary and downstream
-   adoption have separate gates.
 
 ### Bonsai packed text follow-ups
 
@@ -610,3 +605,4 @@ AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-cap-admission | change=
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-review-cleanup | change=route to the synthetic recovery exchange and the blocked CUDA gate
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-scale-exchange | change=route to the remaining GenUni producer handoff
 AI-edited: 2026-12-01 | agent=Codex/root | task=qad-q2-cpu-dispatch | change=advance the 24B queue to exact-artifact CPU qualification
+AI-edited: 2026-12-01 | agent=Codex/root | task=qad-q2-dense-down-replay | change=advance the selected gate to a fresh source-bound CPU successor

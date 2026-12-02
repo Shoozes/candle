@@ -23,10 +23,10 @@
 
 ## Remaining gates in order
 
-For the separate 24B QAD-Q2 line, the successor matched all eight arithmetic
-top IDs and still failed its selected-logit limits. Use the
-[QAD-Q2 qualification queue](../lfm2-vl/TODO.md#separate-follow-up--lfm25-24b-a2b-qad-qualification)
-for the repaired Candle prefill diagnostic and the next CPU gate.
+For the separate 24B QAD-Q2 line, the layer 1 dense down repair matches
+the pinned reference in the shared-input replay. The full CPU
+selected-logit gate remains open. The [QAD-Q2 qualification queue](../lfm2-vl/TODO.md#separate-follow-up--lfm25-24b-a2b-qad-qualification)
+owns the fresh arithmetic-first CPU successor.
 
 The frozen Candle supplier gate passed on one executable. The two pinned CPU
 references and all four Candle comparisons have release evidence.
@@ -157,3 +157,4 @@ AI-edited: 2026-11-18 | agent=Codex/root | task=moe-unicode-position2 | change=q
 AI-edited: 2026-11-18 | agent=Codex/root | task=moe-ordered-attention | change=queue the remaining arithmetic position-2 isolation
 AI-edited: 2026-11-18 | agent=Codex/root | task=moe-frozen-qualification | change=close the Candle supplier gate and retain the separate Edge gates
 AI-edited: 2026-11-18 | agent=Codex/root | task=moe-edge-qualification | change=close the live Edge gate and select reviewed dependency adoption
+AI-edited: 2026-12-01 | agent=Codex/root | task=qad-q2-dense-down-replay | change=route to the fresh arithmetic-first CPU gate

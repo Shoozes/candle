@@ -449,11 +449,33 @@ Selected logits still exceeded the frozen limits. The first breach was
 prefill (0.26338959 maximum against 0.25), at probe token 440. The eight
 rows had a maximum of 0.98621178 and RMS of 0.27504923 against 0.08.
 The attempt is consumed and Unicode never launched. The pinned reference
-reproduced all of its retained selected logits and top IDs exactly. The
-next gate is to trace the repaired Candle prefill against that reference
-on the same 37 tokens and locate the first remaining differing checkpoint.
+reproduced all of its retained selected logits and top IDs exactly.
 [Sealed successor receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cpu-successor-r15-20261201/summary.json) ·
 [CPU arithmetic terminal](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cpu-attempt-r15-20261201/summary.json).
+
+The R16 Candle-only trace ran once with the exact successor executable.
+Its seven selected prefill logits and top ID reproduced bit for bit.
+The trace retained 56 tensors (16,973,824 bytes) and compared 49 aligned
+checkpoints with the saved reference. Both ShortConv outputs and the
+layer 0 residual matched exactly. The first mismatch was `residual-1`
+after exact `ffn_norm-1`. At token index 1, channel 1, F32 bits first
+differed as `0x3b7f02d0` in the reference and `0x3b7f0100` in Candle.
+Across that tensor, 2,030 of 75,776 values differed, with `2.14763e-6`
+maximum absolute error and `7.69105e-8` RMS. The retained inputs also
+reconstruct the same pre-FFN residual on both sides.
+[R16 CPU trace terminal](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-r16-20261201/terminal.json) and the [layer 1 replay inputs](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-r16-20261201/layer1-replay-inputs.json).
+
+The pinned layer 1 replays reproduced both retained residuals exactly.
+Gate, up, SiLU, gate/up product and shared-operand residual addition
+matched bit for bit. The first divergent operation was the Q8_0
+dense down projection, with 2,030 differing values and `2.14763e-6`
+maximum absolute error. The local x86-64 CPU F32 dense down repair
+keeps generic tiled matrix multiplication and uses the existing
+GGML Q8_0 activation policy. The repaired operator matched all
+75,776 down and residual values. The Windows gate passed 34 focused
+tests, the locked `lfm2-moe` example check and strict Clippy. The
+next gate is a fresh source-bound CPU arithmetic packet.
+[Layer 1 dense down replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-layer1-dense-replay-20261201/summary.json).
 
 ## Implementation and retained proof
 
@@ -1562,3 +1584,4 @@ AI-edited: 2026-11-18 | agent=Codex/root | task=moe-ordered-attention | change=r
 AI-edited: 2026-11-18 | agent=Codex/root | task=moe-frozen-qualification | change=record the four passing Candle comparisons and release receipts
 AI-edited: 2026-11-18 | agent=Codex/root | task=moe-edge-qualification | change=record the Edge CPU and RTX 4090 qualification
 AI-edited: 2026-12-01 | agent=Codex/root | task=qad-q2-cpu-dispatch | change=record scoped grouped CPU proof and exact-artifact qualification queue
+AI-edited: 2026-12-01 | agent=Codex/root | task=qad-q2-dense-down-replay | change=record the packed Q8_0 dense down parity and native regression
