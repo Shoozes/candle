@@ -248,6 +248,38 @@ fn cpu_prefill_trace_observes_the_normal_model_path() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn cpu_prefill_trace_errors_clear_the_prior_cache() -> Result<()> {
+    let bytes = fixture(5)?;
+    let device = Device::Cpu;
+    let ids = Tensor::new(&[[1u32, 4, 3, 5]], &device)?;
+    let next = Tensor::new(&[[1u32]], &device)?;
+    let wrong_batch = Tensor::new(&[[1u32], [1]], &device)?;
+    let out_of_vocab = Tensor::new(&[[u32::MAX]], &device)?;
+    let mut model = load(&bytes, &device)?;
+    let expected = model.forward(&ids, 0)?;
+    let continuation = model.forward(&next, 4)?;
+    for (probe, failing_stage) in [
+        (&wrong_batch, None),
+        (&out_of_vocab, None),
+        (&ids, Some("embeddings")),
+        (&ids, Some("mixer_output")),
+    ] {
+        model.forward(&ids, 0)?;
+        let error = model.trace_cpu_prefill(probe, |stage, _, _| {
+            if Some(stage) == failing_stage {
+                candle::bail!("authored observer failure at {stage}");
+            }
+            Ok(())
+        });
+        assert!(error.is_err(), "trace did not fail at {failing_stage:?}");
+        assert!(model.forward(&next, 4).is_err(), "prior cache survived");
+        assert_close(&model.forward(&ids, 0)?, &expected, 0.)?;
+        assert_close(&model.forward(&next, 4)?, &continuation, 0.)?;
+    }
+    Ok(())
+}
+
 fn dequantized_reference(bytes: &[u8]) -> Result<lfm2_moe::Model> {
     let device = Device::Cpu;
     let mut reader = Cursor::new(bytes);

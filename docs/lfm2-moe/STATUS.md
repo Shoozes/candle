@@ -406,7 +406,7 @@ logs. The full arithmetic trace had a selected-logit maximum error of
 [Packet receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-sealed-cpu-20261201/summary.json)
 and [terminal receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cpu-capacity-20261201/summary.json).
 The [runtime queue](../lfm2-vl/TODO.md#separate-follow-up--lfm25-24b-a2b-qad-qualification)
-owns divergence isolation and the subsequent CUDA decision.
+owns the successor CPU qualification and the subsequent CUDA decision.
 
 The follow-up trace reproduced both engines' original arithmetic prefill
 logits exactly and aligned 49 checkpoints across the same 37 tokens.
@@ -414,9 +414,46 @@ Embeddings and layer 0 operator-normalization matched bit-for-bit. The
 first differing checkpoint was the layer 0 ShortConv output, before
 the first routed block. Its max absolute error was 0.00209966 and RMS
 was 0.00025048 over 75,776 values. Both owned CPU Jobs exited 0 and
-released their processes. Replay the layer 0 ShortConv operations on
-common inputs to isolate the responsible step.
+released their processes.
 [Prefill trace and Job receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-trace-20261201/summary.json).
+
+The R15 replay rehashed the pinned GGUF and used only its three layer 0
+ShortConv weights and the shared 37 × 2048 normalized input. The unchanged
+paths reproduced their own retained outputs bit for bit. Candle's
+AVX512-VNNI repack used 256-value Q8_K activation blocks for Q8_0
+weights. Its first differing stage was the input projection (maximum
+error 0.01339805). Compact Q8_0 alone still differed in 89 quantized
+activation bytes across 2,368 blocks with identical FP16 scales.
+The pinned x86 reference uses 127 divided by the block maximum and
+ties-to-even rounding. With the reference projection supplied as input,
+both gates and the ordered causal convolution matched exactly.
+
+The MoE CPU F32 ShortConv path now uses the existing scoped GGML policy for
+both packed Q8_0 linears on x86-64. The repaired Mixer matched every
+retained output bit on those 37 rows. The pinned Q4_K_M artifact has
+60 Q4_K ShortConv projections and continues to use the existing Q4_K
+dispatch. The companion trace cleanup now clears prior state after
+validation, embedding and observer errors. Windows focused Rust tests
+and the locked example check passed. The consumed arithmetic packet
+still records a model-level parity failure.
+[ShortConv replay and Windows proof](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-shortconv-r15-20261201/summary.json).
+
+The Windows CPU successor `aa0deafc` passed model-free readback and ran
+its arithmetic pair once. Both Jobs exited 0, released their processes,
+and reproduced exact self-reset. All eight top-token selections matched.
+The binary was built from the working tree based on `7a2f9079`.
+The sealed inventory includes the pre-existing source edits, so the
+whole-model result belongs to that exact executable.
+Candle retained 7,296 packed expert matrices and 8,427,405,312 packed bytes.
+Selected logits still exceeded the frozen limits. The first breach was
+prefill (0.26338959 maximum against 0.25), at probe token 440. The eight
+rows had a maximum of 0.98621178 and RMS of 0.27504923 against 0.08.
+The attempt is consumed and Unicode never launched. The pinned reference
+reproduced all of its retained selected logits and top IDs exactly. The
+next gate is to trace the repaired Candle prefill against that reference
+on the same 37 tokens and locate the first remaining differing checkpoint.
+[Sealed successor receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cpu-successor-r15-20261201/summary.json) ·
+[CPU arithmetic terminal](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cpu-attempt-r15-20261201/summary.json).
 
 ## Implementation and retained proof
 

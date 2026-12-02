@@ -35,8 +35,8 @@ were verified. Completed release proof is in
    Jobs release and the same targets yield paired content, EOS, loss and
    resource measurements. The conversion proof covers all 148 payloads
    and the reconstructed whole-file digest with release metadata.
-4. Isolate the [24B QAD-Q2 CPU parity failure](#separate-follow-up--lfm25-24b-a2b-qad-qualification).
-   The arithmetic prefill trace first diverges at the layer 0 ShortConv output.
+4. Locate the earliest remaining difference in the
+   [24B QAD-Q2 arithmetic prefill](#separate-follow-up--lfm25-24b-a2b-qad-qualification).
 5. Decide the optional BF16 and QAD output profile on the eight frozen and
    unrun final cases. Bind both original-prompt runs to the CPU binary and
    artifacts, then apply the same [offline rubric and normalizer](LFM2_230M.md#offline-output-normalization).
@@ -60,17 +60,18 @@ model memory measurement. [LFM3 owner queue](../lfm3-audio/TODO.md#lfm3-single-w
 
 ### Separate follow-up — LFM2.5-24B-A2B QAD qualification
 
-1. **Isolate the first differing layer 0 ShortConv operation.** Start from
-   the [prefill trace](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-trace-20261201/summary.json),
-   the shared 37 × 2048 normalization output and the same packed checkpoint.
-   Replay the input projection, gate/convolution and output projection
-   in order on identical operands. Inspect the Q8_0 dot schedule only if
-   a projection is the first differing step. Done when a bounded offline
-   replay identifies the operation and reproduces its measured error on
-   the shared inputs. Preserve the consumed parity packet and limits.
-2. Qualify prefill, cached decode and reset on both cases using a separately
-   selected successor after diagnosis and repair. Retain packed storage,
-   Job peaks, cleanup and phase timings.
+1. **Locate the earliest remaining arithmetic prefill difference.** Use the
+   repaired Candle executable and the 37-token input bound in the
+   [CPU arithmetic terminal](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cpu-attempt-r15-20261201/summary.json).
+   Reuse the retained reference checkpoints because the reference selected
+   prefill logits and top ID matched exactly. After separate selection and
+   admission, take one Candle-only bounded prefill trace with the existing
+   128 MiB output cap. Done when it reproduces the successor's selected
+   prefill logits and locates the first differing checkpoint. Use that
+   checkpoint to select a shared-input operator replay.
+2. After the diagnostic and any proven repair, qualify a fresh CPU packet.
+   Require arithmetic before Unicode, all eight probe rows per case, both
+   exact self-resets, original numerical limits, packed storage and clean Jobs.
 3. Review RTX 4090 dispatch after CPU parity. Custom ternary and downstream
    adoption have separate gates.
 

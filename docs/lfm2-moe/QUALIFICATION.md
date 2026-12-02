@@ -76,11 +76,14 @@ Use the explicit [QAD-Q2 CPU profile](q2-cpu-profile.json) for the published
 9,535,455,392-byte `QAD-Q2_K_L` checkpoint. The Q4 default and retained
 qualification receipts continue to use their original contract.
 
-1. Supply the complete local GGUF from the pinned LiquidAI revision, an
-   offline CPU Candle `lfm2-moe.exe`, and a static CPU Release reference
-   probe rebuilt from the pinned llama.cpp archive and the current
-   `tools/lfm2_moe` directory. Keep the archive, CMake cache and build
-   receipts with the binaries for source review.
+1. Supply the complete local GGUF from the pinned LiquidAI revision, a
+   locked offline CPU Release Candle `lfm2-moe.exe`, and the static CPU
+   reference probe. Keep the Candle build's inputs, toolchain and both
+   compiler and Job results with the executable digest. Use a distinct
+   executable path for the successor so previous packet bindings remain
+   available. Reuse the reference Release link if preparation verifies its
+   executable, pinned archive, materialized sources, CMake cache and
+   owned build receipts.
 2. Prepare a fresh packet directory. From the repository root, run the
    following with `$model`, `$candle`, `$reference`, `$archive`,
    `$cache`, `$buildReceipt` and `$packetDir` pointing to those local
@@ -128,10 +131,12 @@ python -B tools/lfm2_moe/compare_probes.py `
 ~~~
 
 This prelaunch command starts zero probes. It streams the full GGUF once and
-checks both executables, the Job runner, the frozen cases, the tokenizer
-verification and the source inventory. Keep the checked files stable throughout
-the attempt. Final grading streams the full GGUF again and binds the probe
-executables to the actual Job receipts.
+checks both executables, the Job runner, the frozen cases and the tokenizer.
+It also checks the sealed inventory's digest and recomputes its live source
+entries, excluding Markdown under `docs/` so run status can advance
+after sealing. Keep the checked build and grading inputs stable throughout
+the attempt. Final grading uses the sealed inventory and actual Job receipts
+to support historical regrading. It rehashes the full GGUF.
 
 For a separately selected attempt, run only the four listed children in order
 through `scripts/lfm2-vl/run-bounded-oracle.ps1` with the recorded
@@ -139,7 +144,8 @@ environment, path, arguments, memory cap, timeout, log and evidence path. Each
 case uses the reference first and Candle second. Each process loads once,
 checks prefill and teacher-forced cached decode, then clears the same loaded
 model's cache and replays. The profile permits two CPU threads, a 512-position
-context, eight probe positions per child and zero retries.
+context, eight probe positions per child and zero retries. Position 0 is
+the prefill row. Positions 1–7 follow seven cached decode calls.
 
 The initial 24 GiB Job ceiling accounts for the 9.54 GB source, the
 8,427,405,312-byte routed payload, and loader/cache/scratch headroom. The
@@ -156,7 +162,14 @@ and does not veto admission when both floors pass. Check for active MoE
 processes and rehash the planned executable before launch.
 [F-0050 QAD-Q2 follow-up](../lfm2-vl/FAILURE_LOG.md#q-why-did-a-busy-host-block-the-24b-cpu-packet-with-ram-to-spare).
 
+After the two arithmetic Jobs, grade them before launching Unicode. Require
+exit 0 and `arithmetic-passed` from the first command. Use the second
+command after both pairs for a full `passed` result.
+
 ~~~powershell
+python -B tools/lfm2_moe/compare_probes.py `
+  --q2-packet (Join-Path $packetDir 'packet.json') --packet-sha256 $reviewedSha256 `
+  --arithmetic-only
 python -B tools/lfm2_moe/compare_probes.py `
   --q2-packet (Join-Path $packetDir 'packet.json') --packet-sha256 $reviewedSha256
 ~~~

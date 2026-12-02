@@ -23,10 +23,10 @@
 
 ## Remaining gates in order
 
-For the separate 24B QAD-Q2 line, isolate the first differing operation
-inside layer 0 ShortConv before selecting a successor CPU attempt. Use the
+For the separate 24B QAD-Q2 line, the successor matched all eight arithmetic
+top IDs and still failed its selected-logit limits. Use the
 [QAD-Q2 qualification queue](../lfm2-vl/TODO.md#separate-follow-up--lfm25-24b-a2b-qad-qualification)
-for the next runtime selection and CUDA sequencing.
+for the repaired Candle prefill diagnostic and the next CPU gate.
 
 The frozen Candle supplier gate passed on one executable. The two pinned CPU
 references and all four Candle comparisons have release evidence.

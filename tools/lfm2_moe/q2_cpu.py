@@ -178,6 +178,12 @@ def run_inspector(binary, model, root, environment, args):
     return json.loads(result.stdout)
 
 
+def capture_source_inventory(root, head):
+    manifest = root / "docs/lfm2-moe/MOD_MANIFEST.md"
+    paths = re.findall(r"^- \x60([^\x60]+)\x60$", manifest.read_text(encoding="utf-8"), re.M)
+    return source_inventory(root, head, paths)
+
+
 def prepare(root, args):
     profile = load_profile(root, args.profile_lock)
     output = args.output.resolve()
@@ -229,8 +235,7 @@ def prepare(root, args):
                                        for item in templates), "missing or inconsistent actual GGUF template identity")
     case_files.append(save(output / "probe-ids.json", inputs["logit_probe_ids"]))
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
-    build_paths = re.findall(r"^- \x60([^\x60]+)\x60$", (root / "docs/lfm2-moe/MOD_MANIFEST.md").read_text(encoding="utf-8"), re.M)
-    inventory = save(output / "source-inventory.json", source_inventory(root, head, build_paths))
+    inventory = save(output / "source-inventory.json", capture_source_inventory(root, head))
     pinned_native = {item["name"]: item["sha256"] for item in lock["sources"]
                      if item["name"] in ("tokenizer.json", "chat_template.jinja")}
     packet = dict(schema=PACKET_SCHEMA, status="inert-review-required", execution_allowed=False,
@@ -350,16 +355,35 @@ def check_inputs_for_launch(root, packet_path, packet_sha256):
     for role, bound in packet["binaries"].items():
         path = Path(bound["path"])
         require(path.is_file() and identity(path) == bound, f"packet {role} executable changed")
-    return dict(status="inputs-verified", packet_sha256=packet_sha256, model=packet["model"], model_runs=0)
+
+    def launch_sources(inventory):
+        # Operators can update status and run notes after sealing a packet.
+        return {row["path"]: row["sha256"] for row in inventory
+                if not (row["path"].startswith("docs/") and row["path"].endswith(".md"))}
+
+    frozen = launch_sources(load(Path(packet["source_inventory"]["path"])))
+    try:
+        current = launch_sources(capture_source_inventory(root, packet["source_commit"]))
+    except subprocess.CalledProcessError as error:
+        raise ValueError("could not read live Q2 source inventory from the packet's Git base") from error
+    for path in sorted(frozen.keys() | current.keys()):
+        require(path in frozen and path in current and frozen[path] == current[path],
+                f"packet live source differs: {path}")
+    return dict(status="inputs-verified", packet_sha256=packet_sha256, model=packet["model"],
+                source_files_verified=len(current), model_runs=0)
 
 
-def qualify(root, packet_path, packet_sha256):
+def qualify(root, packet_path, packet_sha256, *, arithmetic_only=False):
     packet, profile, inputs, lock = verify_packet_inputs(root, packet_path, packet_sha256)
     expected_model = profile["model"]
     revision = lock["llamacpp_revision"]
     results, receipts = {}, []
     cursor = 0
-    for name in profile["cases"]:
+    cases = profile["cases"]
+    if arithmetic_only:
+        require(cases == ["arithmetic", "unicode"], "arithmetic must be the first Q2 case")
+        cases = cases[:1]
+    for name in cases:
         case = select_case(inputs, name, lock["native_revision"])
         records = []
         for _ in ORDER:
@@ -405,5 +429,6 @@ def qualify(root, packet_path, packet_sha256):
             and all(left[1] <= right[0] for left, right in zip(spans, spans[1:]))
             and (spans[-1][1] - spans[0][0]).total_seconds() <= profile["limits"]["wall_seconds"],
             "Q2 Job timestamps violate serial execution or the packet wall budget")
-    return dict(status="passed", packet_sha256=packet_sha256, scope="windows-cpu-selected-logits",
+    return dict(status="arithmetic-passed" if arithmetic_only else "passed", packet_sha256=packet_sha256,
+                scope="windows-cpu-arithmetic-selected-logits" if arithmetic_only else "windows-cpu-selected-logits",
                 model=packet["model"], results=results, jobs=receipts)

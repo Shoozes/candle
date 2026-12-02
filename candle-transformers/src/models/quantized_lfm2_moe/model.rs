@@ -501,13 +501,19 @@ impl ModelWeights {
         ids: &Tensor,
         mut observe: impl FnMut(&str, Option<usize>, &Tensor) -> Result<()>,
     ) -> Result<Tensor> {
-        let (batch, length) = ids.dims2()?;
-        if !ids.device().is_cpu() || batch != 1 || length == 0 || length > PREFILL_CHUNK {
-            candle::bail!("LFM2-MoE trace requires one nonempty CPU prefill chunk");
+        let result = (|| {
+            let (batch, length) = ids.dims2()?;
+            if !ids.device().is_cpu() || batch != 1 || length == 0 || length > PREFILL_CHUNK {
+                candle::bail!("LFM2-MoE trace requires one nonempty CPU prefill chunk");
+            }
+            let embeds = self.embed_tokens(ids)?;
+            observe("embeddings", None, &embeds)?;
+            self.forward_embeds_observed(&embeds, 0, &mut observe)
+        })();
+        if result.is_err() {
+            self.clear_cache();
         }
-        let embeds = self.embed_tokens(ids)?;
-        observe("embeddings", None, &embeds)?;
-        self.forward_embeds_observed(&embeds, 0, &mut observe)
+        result
     }
 
     fn forward_embeds_observed(

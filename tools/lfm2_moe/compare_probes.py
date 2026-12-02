@@ -105,18 +105,24 @@ def main():
     parser.add_argument("--case")
     parser.add_argument("--q2-packet", type=Path)
     parser.add_argument("--packet-sha256")
-    parser.add_argument("--check-inputs-only", action="store_true",
-                        help="revalidate a reviewed Q2 packet locally without launching probes or grading Jobs")
+    q2_mode = parser.add_mutually_exclusive_group()
+    q2_mode.add_argument("--check-inputs-only", action="store_true",
+                         help="revalidate a reviewed Q2 packet locally without launching probes or grading Jobs")
+    q2_mode.add_argument("--arithmetic-only", action="store_true",
+                         help="grade the two completed Q2 arithmetic Jobs before running Unicode")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     q4_args = (args.reference, args.candidate, args.inputs, args.case)
-    if args.q2_packet or args.packet_sha256 or args.check_inputs_only:
+    if args.q2_packet or args.packet_sha256 or args.check_inputs_only or args.arithmetic_only:
         if not args.q2_packet or not args.packet_sha256 or any(q4_args):
             parser.error("Q2 requires --q2-packet and --packet-sha256 without legacy comparison arguments")
         from q2_cpu import check_inputs_for_launch, qualify
         try:
-            action = check_inputs_for_launch if args.check_inputs_only else qualify
-            print(json.dumps(action(root, args.q2_packet, args.packet_sha256), allow_nan=False))
+            if args.check_inputs_only:
+                result = check_inputs_for_launch(root, args.q2_packet, args.packet_sha256)
+            else:
+                result = qualify(root, args.q2_packet, args.packet_sha256, arithmetic_only=args.arithmetic_only)
+            print(json.dumps(result, allow_nan=False))
         except (OSError, ValueError) as error:
             parser.exit(1, f"{error}\n")
         return

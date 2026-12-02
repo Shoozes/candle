@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -92,6 +93,20 @@ class Q2PacketTest(unittest.TestCase):
                                     reference_build_cache=self.cache, reference_binary=self.reference,
                                     reference_build_receipt=self.build_receipt, candle_binary=self.candle,
                                     output=self.output)
+        self.candle_source = self.root / "candle-examples/examples/lfm2-moe/main.rs"
+        self.candle_source.parent.mkdir(parents=True)
+        self.candle_source.write_bytes(b"Candle source surrogate")
+        self.status = self.root / "docs/lfm2-moe/STATUS.md"
+        self.status.write_bytes(b"Current run status")
+
+        def git(*args):
+            subprocess.run(["git", "-c", "core.autocrlf=false", *args], cwd=self.root, check=True)
+
+        git("init", "-q")
+        git("add", "--", *required, self.candle_source.relative_to(self.root).as_posix(),
+            self.status.relative_to(self.root).as_posix())
+        git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+            "commit", "-qm", "fixture")
 
     def inspect(self, _binary, _model, _root, _environment, args):
         if args[0] == "--inspect":
@@ -109,18 +124,16 @@ class Q2PacketTest(unittest.TestCase):
         return dict(rendered=text, token_ids=ids, weight_payload_loaded=False, chat_template_sha256="b" * 64)
 
     def packet(self):
-        with (patch.object(q2_cpu, "run_inspector", side_effect=self.inspect),
-              patch.object(q2_cpu.subprocess, "check_output", return_value="a" * 40),
-              patch.object(q2_cpu, "source_inventory", return_value=[])):
+        with patch.object(q2_cpu, "run_inspector", side_effect=self.inspect):
             summary = q2_cpu.prepare(self.root, self.args)
         self.assertEqual(summary["model_runs"], 0)
         path = Path(summary["packet"])
         self.assertEqual(summary["sha256"], q2_cpu.digest(path))
         return path, q2_cpu.load(path)
 
-    def evidence(self, packet, change=None):
+    def evidence(self, packet, change=None, *, completed=None):
         start = datetime(2026, 12, 1, tzinfo=timezone.utc)
-        for index, child in enumerate(packet["children"]):
+        for index, child in enumerate(packet["children"][:completed]):
             case = self.inputs["cases"][index // 2]
             logits = [[float(position) for _ in self.inputs["logit_probe_ids"]]
                       for position in range(len(case["forced_ids"]))]
@@ -159,6 +172,23 @@ class Q2PacketTest(unittest.TestCase):
         self.assertEqual(set(report["results"]), {"arithmetic", "unicode"})
         self.assertTrue(all(r["positions"] == 8 and r["exact_reset"] for r in report["results"].values()))
 
+    def test_completed_arithmetic_uses_the_same_grader_without_admitting_unicode(self):
+        path, packet = self.packet()
+        digest = q2_cpu.digest(path)
+        self.evidence(packet, completed=2)
+        arithmetic = q2_cpu.qualify(self.root, path, digest, arithmetic_only=True)
+        self.assertEqual(arithmetic["status"], "arithmetic-passed")
+        self.assertEqual(arithmetic["scope"], "windows-cpu-arithmetic-selected-logits")
+        self.assertEqual(list(arithmetic["results"]), ["arithmetic"])
+        self.assertEqual(len(arithmetic["jobs"]), 2)
+        with self.assertRaises(FileNotFoundError):
+            q2_cpu.qualify(self.root, path, digest)
+
+        self.evidence(packet)
+        complete = q2_cpu.qualify(self.root, path, digest)
+        self.assertEqual(arithmetic["results"]["arithmetic"], complete["results"]["arithmetic"])
+        self.assertEqual(arithmetic["jobs"], complete["jobs"][:2])
+
     def test_refuses_model_changed_at_the_same_path_after_preparation(self):
         path, packet = self.packet()
         self.evidence(packet)
@@ -174,10 +204,30 @@ class Q2PacketTest(unittest.TestCase):
         report = q2_cpu.check_inputs_for_launch(self.root, path, before)
         self.assertEqual(report["status"], "inputs-verified")
         self.assertEqual(report["model_runs"], 0)
+        self.assertGreater(report["source_files_verified"], 0)
         self.assertEqual(report["model"], packet["model"])
         self.reference.write_bytes(b"replacement executable surrogate")
         with self.assertRaisesRegex(ValueError, "reference_cpu executable changed"):
             q2_cpu.check_inputs_for_launch(self.root, path, before)
+
+    def test_live_source_readback_refuses_drift_and_keeps_historical_grading(self):
+        path, packet = self.packet()
+        digest = q2_cpu.digest(path)
+        self.evidence(packet)
+        self.status.write_bytes(b"Candidate reviewed after sealing")
+        self.assertEqual(q2_cpu.check_inputs_for_launch(self.root, path, digest)["status"], "inputs-verified")
+
+        source = self.candle_source
+        original = source.read_bytes()
+        source.write_bytes(b"Changed build input after sealing")
+        with self.assertRaisesRegex(ValueError, "packet live source differs: candle-examples/examples/lfm2-moe/main.rs"):
+            q2_cpu.check_inputs_for_launch(self.root, path, digest)
+        self.assertEqual(q2_cpu.qualify(self.root, path, digest)["status"], "passed")
+        source.write_bytes(original)
+
+        source.with_name("new_module.rs").write_bytes(b"New build input after sealing")
+        with self.assertRaisesRegex(ValueError, "packet live source differs: candle-examples/examples/lfm2-moe/new_module.rs"):
+            q2_cpu.check_inputs_for_launch(self.root, path, digest)
 
     def test_refuses_reference_binary_from_outside_the_owned_link(self):
         self.reference.write_bytes(b"unrelated reference at the expected Release path")
@@ -299,11 +349,13 @@ class Q2PacketTest(unittest.TestCase):
                 trace["probe_logits"][0][0] += 0.3
                 trace["probe_top1"][2] ^= 1
 
-        self.evidence(packet, mismatch)
-        with self.assertRaises(ValueError) as error:
-            q2_cpu.qualify(self.root, path, q2_cpu.digest(path))
-        self.assertIn("first absolute-limit violation at prefill (position 0)", str(error.exception))
-        self.assertIn("next-token selections differ at zero-based position 2", str(error.exception))
+        self.evidence(packet, mismatch, completed=2)
+        for arithmetic_only in (False, True):
+            with self.subTest(arithmetic_only=arithmetic_only):
+                with self.assertRaises(ValueError) as error:
+                    q2_cpu.qualify(self.root, path, q2_cpu.digest(path), arithmetic_only=arithmetic_only)
+                self.assertIn("first absolute-limit violation at prefill (position 0)", str(error.exception))
+                self.assertIn("next-token selections differ at zero-based position 2", str(error.exception))
 
 
 if __name__ == "__main__":

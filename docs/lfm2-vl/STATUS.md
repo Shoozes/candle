@@ -262,9 +262,22 @@ capacity-admitted CPU attempt completed both arithmetic Jobs with exact
 individual resets, then stopped on selected-logit and top-token disagreement.
 Its single attempt is consumed. The follow-up trace matched embeddings and
 the layer 0 normalization exactly. The first difference was the layer 0
-ShortConv output, with 0.00209966 maximum and 0.00025048 RMS error. The next
-task is an offline replay of that block on identical inputs.
-[Exact artifact CPU gate](TODO.md#separate-follow-up--lfm25-24b-a2b-qad-qualification).
+ShortConv output, with 0.00209966 maximum and 0.00025048 RMS error.
+The R15 replay located the first differing operation at the Q8_0 input
+projection. Both CPU ShortConv projections now use the pinned reference's
+Q8_0 activation policy in the local candidate. The repaired Mixer matched
+all 75,776 output values bit for bit on the shared retained input.
+The model-free prelaunch check now refuses live source drift, and the
+arithmetic gate shares the final grader and its failure diagnostics.
+The Windows CPU successor passed input readback and ran arithmetic once.
+Both Jobs exited 0 with exact self-reset and all eight top IDs matched.
+The selected-logit comparison still failed, starting at prefill
+(0.26338959 maximum against 0.25). The attempt is consumed. Unicode remains
+unrun. The next gate is a bounded trace of the repaired Candle prefill
+against the retained reference checkpoints.
+[CPU arithmetic terminal](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cpu-attempt-r15-20261201/summary.json).
+[ShortConv replay and Windows proof](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-shortconv-r15-20261201/summary.json) ·
+[QAD-Q2 CPU qualification queue](TODO.md#separate-follow-up--lfm25-24b-a2b-qad-qualification).
 
 The preceding upstream-sync publication is `5f094821fa7612bdeea156f729ba6de35cda3e5d`,
 including local merge `311d267b` of Candle 0.11.1 at
