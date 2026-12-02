@@ -39,15 +39,25 @@ weights. Production llama.cpp differential proof remains a separate gate.
 
 ## Layer-2 routing comparison
 
-Pinned Transformers `ddb849ab` governs Candle routing. Candle divides the
-gathered unbiased weights by `sum + 1e-6`. The pinned llama.cpp `582eab71`
-LFM graph enables normalization and divides by `max(sum, 6.103515625e-5)`.
-The formulas can produce different F32 results even above the clamp threshold.
+Pinned Transformers `ddb849ab` governs native routing. Native safetensors
+and maintained GGUF routing divide the gathered unbiased weights by
+`sum + 1e-6`. The pinned llama.cpp `582eab71` graph divides by
+`max(sum, 2^-14)`. The formulas differ even above the clamp threshold.
+
+A validated GGUF with a Q2_K routed bank uses the clamp on CPU for every
+sparse layer, including all-Q4 layers of that artifact. The inventory
+determines compatibility. Both GGUF policies share the same selection,
+unbiased slot probabilities and F64-to-F32 raw sum. Q2_K banks require CPU.
+
+The same CPU compatibility path places each separately rounded weighted
+projection in its original slot, then adds from slot zero in selection
+order. Each expert keeps its complete group through projection. The
+footprint adds the slot values and the largest temporary scatter index.
+[Slot-order replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r20-slot-merge-20261202/slot-merge-replay.json).
 
 The quantized CPU router and the GGUF CUDA F32 route accumulate selected
-weights in F64 and cast the raw sum back to the weight dtype before adding
-the existing epsilon. This matched all 32 pinned raw sums in the Unicode
-replay. Native safetensors keeps its existing weight-sum schedule. The
+weights in F64 and cast the raw sum back to the weight dtype before
+normalizing. This matched all 32 pinned raw sums in the Unicode replay. Native safetensors keeps its existing weight-sum schedule. The
 quantized CUDA router dot shares the CPU
 eight-lane FMA and reduction order on aligned F32 matrices. A single
 activation row uses the pinned four-accumulator F32 dot. GGUF CUDA F32
@@ -171,6 +181,16 @@ The retained Q4_K_M header contains no Q8_0 attention weights. The
 authored 256-wide test exercises both repack-eligible prefill and decode.
 The tied Q8_0 head remains on generic tiling with default rounding.
 [Pinned dispatch inventory](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r18-attention-repair-20261201/dispatch-inventory.json).
+
+## CPU QAD-Q2 indexed Q2_K projection
+
+Select the tiled Q2_K fold for x86-64 AVX2 CPU F32 projections with at
+least eight gathered expert rows. Smaller groups use the existing plain
+Q2_K dot. Reuse the packed Q8_K activation and unpack one Q2_K weight
+block at a time. Reduce its code and minimum terms in integers before
+separate F32 multiplies, subtraction and accumulation. This follows the
+pinned Windows GGML tiled epilogue with the retained compiler profile.
+[Tiled fold replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r20-tiled-20261202/tiled-replay.json).
 
 ## CUDA block RMSNorm
 

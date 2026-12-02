@@ -552,6 +552,34 @@ values. The replay reconstructed both original residuals bit for bit.
 [Layer-2 FFN replay receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-layer2-ffn-20261202/summary.json).
 [R18 Windows repair proof](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r18-attention-repair-20261201/summary.json).
 
+The local R20 CPU clamp matched 148 selected IDs and weights on 37 retained
+rows. The legacy control reproduced every saved Candle tensor. The clamp-only
+residual differs at 46,690 entries (max `2.98023e-8`, RMS `6.07615e-10`).
+The Q2_K gate still differs at 80,296 entries. Reference projections and
+weights with Candle's expert-ID merge still differ at 17,059 residual entries.
+Whole-model CPU qualification remains open.
+[Router replay receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r20-router-20261202/router-replay.json).
+
+The recheck reconstructed 296 identical Q8_K activation blocks under both
+rounding rules. All 80,296 gate differences belonged to groups with 10,
+17 or 37 rows. With GGML tiling disabled and Q4_K repack retained, the same
+reference binary matched all 227,328 Candle gate values. A separate-operation
+block fold reproduced 192 sampled tiled outputs.
+[Tiled dispatch recheck](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r20-recheck-20261202/recheck.json).
+
+The local production fold matched every gate, up, SwiGLU, down and weighted
+value on the saved layer-2 input. Expert-ID addition differed at 29,183 FFN
+entries and 17,059 residual entries (max `1.49012e-8`). An offline fold of
+the saved weighted values in selected-slot order matched both arrays.
+[Tiled fold replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r20-tiled-20261202/tiled-replay.json).
+
+The local production slot-order fold matched all 75,776 FFN values and all
+75,776 residual values. The retained selections, groups, and weighted expert
+values match the tiled proof. A cancellation-sensitive fixture covers
+the merge and the legacy expert-ID control. Whole-model CPU qualification
+remains open.
+[Slot-order replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r20-slot-merge-20261202/slot-merge-replay.json).
+
 ## Implementation and retained proof
 
 The November 10 capability was published as Candle

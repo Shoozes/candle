@@ -2124,6 +2124,18 @@ grouping.
 **Next prevention step:** Rerun the grouped-expert regression at 1, 7, 8
 and 16 rows whenever the indexed projection strategy changes.
 
+The QAD-Q2 CPU replay showed the same dispatch hazard for another dtype.
+All gate mismatches occurred in groups at or above eight rows. Changing
+ties-to-even could not fix the saved trace because its scaled Q8_K
+activations contained no half ties. Verify the actual fold with a
+tiling-off control and keep a boundary test whose two schedules differ.
+[Q2_K tiled fold replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r20-tiled-20261202/tiled-replay.json).
+
+Keep the complete expert groups when changing the sum. The QAD-Q2 CPU
+slot-order repair scatters rounded products after projection. A
+cancellation test distinguishes slot order from expert-ID order.
+[Q2_K slot-order replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r20-slot-merge-20261202/slot-merge-replay.json).
+
 The later layer-5 arithmetic replay reproduced its full stock output.
 Its Q4_K down bank sent the entire expert through stock arithmetic even
 though gate and up were eligible for indexed Q8_K. The indexed Q4_K down

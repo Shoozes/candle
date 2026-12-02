@@ -23,11 +23,9 @@
 
 ## Remaining gates in order
 
-For the separate 24B QAD-Q2 line, the identical-input replay reproduced
-both R19 layer-2 residuals and located the first FFN difference in
-router normalization. The
-[QAD-Q2 qualification queue](../lfm2-vl/TODO.md#separate-follow-up--lfm25-24b-a2b-qad-qualification)
-owns the scoped CPU correction and the remaining arithmetic controls.
+The local 24B QAD-Q2 CPU FFN and residual replays passed.
+The [QAD-Q2 qualification queue](../lfm2-vl/TODO.md#separate-follow-up--lfm25-24b-a2b-qad-qualification)
+owns the fresh Release CPU qualification.
 
 The frozen Candle supplier gate passed on one executable. The two pinned CPU
 references and all four Candle comparisons have release evidence.

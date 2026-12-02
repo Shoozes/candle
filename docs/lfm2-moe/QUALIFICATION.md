@@ -153,8 +153,10 @@ the prefill row. Positions 1–7 follow seven cached decode calls.
 
 The initial 24 GiB Job ceiling accounts for the 9.54 GB source, the
 8,427,405,312-byte routed payload, and loader/cache/scratch headroom. The
-retained header gives a 9,694,626,816-byte estimate using Candle's 512-position
-formula. Packet preparation checks the estimate from the actual GGUF.
+previous 512-position estimate was 9,694,626,816 bytes. For the 128-row
+prefill chunk, the selected-slot merge adds 4,194,304 bytes of F32 slot
+values and at most 1,048,576 bytes of U32 scatter indices. Packet
+preparation checks the successor estimate from the actual GGUF.
 Require fresh host admission with at least 26 GiB available physical memory and 26 GiB commit
 headroom before each child. Keep the two GiB between the ceiling and admission
 floor, the 240-second child limit and the 1,020-second overall wall limit.

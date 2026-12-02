@@ -11,13 +11,20 @@ const NATIVE: &[u8] =
     include_bytes!("../../../../tests/fixtures/lfm2_moe_tiny/quantized.safetensors");
 const CONFIG: &str = include_str!("../../../../tests/fixtures/lfm2_moe_tiny/quantized.json");
 
-fn fixture(mode: u8) -> Result<Vec<u8>> {
+pub(super) fn fixture(mode: u8) -> Result<Vec<u8>> {
     fixture_with_context(mode, None)
 }
 
 fn fixture_with_context(mode: u8, context: Option<usize>) -> Result<Vec<u8>> {
     let device = Device::Cpu;
-    let cfg: lfm2_moe::Config = serde_json::from_str(CONFIG).map_err(candle::Error::wrap)?;
+    let mut cfg: lfm2_moe::Config = serde_json::from_str(CONFIG).map_err(candle::Error::wrap)?;
+    let original_layers = cfg.num_hidden_layers;
+    if mode == 6 {
+        // Reuse the final sparse layer's weights for an all-Q4 layer after the mixed layer.
+        cfg.layer_types.push(cfg.layer_types[original_layers - 1]);
+        cfg.num_hidden_layers += 1;
+    }
+    let first_sparse = format!("blk.{}.", cfg.num_dense_layers);
     let vb = VarBuilder::from_slice_safetensors(NATIVE, DType::F32, &device)?;
     let mut tensors = BTreeMap::new();
     let mut put = |name: String, value: Tensor, auxiliary: bool, down: bool| -> Result<()> {
@@ -29,11 +36,11 @@ fn fixture_with_context(mode: u8, context: Option<usize>) -> Result<Vec<u8>> {
             GgmlDType::F32
         } else if mode == 2 {
             GgmlDType::Q8_0
-        } else if mode == 5
+        } else if (mode == 5 || (mode == 6 && name.starts_with(&first_sparse)))
             && (name.ends_with(".ffn_gate_exps.weight") || name.ends_with(".ffn_down_exps.weight"))
         {
             GgmlDType::Q2K
-        } else if down {
+        } else if down && !(mode == 6 && name.ends_with(".ffn_down_exps.weight")) {
             GgmlDType::Q6K
         } else {
             GgmlDType::Q4K
@@ -57,7 +64,7 @@ fn fixture_with_context(mode: u8, context: Option<usize>) -> Result<Vec<u8>> {
         false,
     )?;
     for i in 0..cfg.num_hidden_layers {
-        let root = vb.pp("model.layers").pp(i);
+        let root = vb.pp("model.layers").pp(i.min(original_layers - 1));
         let p = format!("blk.{i}");
         put(
             format!("{p}.attn_norm.weight"),
@@ -221,7 +228,7 @@ fn fixture_with_context(mode: u8, context: Option<usize>) -> Result<Vec<u8>> {
     Ok(output.into_inner())
 }
 
-fn load(bytes: &[u8], device: &Device) -> Result<ModelWeights> {
+pub(super) fn load(bytes: &[u8], device: &Device) -> Result<ModelWeights> {
     let mut reader = Cursor::new(bytes);
     let ct = gguf_file::Content::read(&mut reader)?;
     ModelWeights::from_gguf(ct, &mut reader, device)
@@ -446,7 +453,10 @@ fn mixed_q2_banks_load_packed_and_refuse_q2_outside_routed_roles() -> Result<()>
     let old = gguf_file::Content::read(&mut Cursor::new(fixture(1)?))?;
     let old = inspect_gguf_metadata(&old)?.memory_estimate(64, 16)?;
     assert!(memory.resident_bytes < old.resident_bytes);
-    assert_eq!(memory.scratch_bytes, old.scratch_bytes);
+    assert_eq!(
+        memory.scratch_bytes - old.scratch_bytes,
+        16 * metadata.embedding_length * (metadata.expert_used_count + 1) * 4
+    );
 
     let device = Device::Cpu;
     let ids = Tensor::new(&[[1u32, 4, 3, 5]], &device)?;

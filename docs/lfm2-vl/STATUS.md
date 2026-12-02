@@ -350,9 +350,13 @@ normalization were exact. The first difference was `residual-2`
 at `[0, 0]` with maximum error `2.38419e-7` across that tensor.
 The Job exited cleanly. The isolated layer-2 replay reproduced
 both saved residuals exactly. All 148 selected expert IDs matched.
-Router normalization first differed at the denominator. Q2_K gate
-arithmetic and expert addition order also contributed. The next
-step is a scoped CPU QAD-Q2 normalization control.
+R20's local CPU clamp matched all 148 selected weights. The layer-2
+residual maximum fell to `2.98023e-8`. The scoped CPU Q2_K tiled fold
+then matched all 227,328 gate values and every weighted expert value.
+The CPU slot-order merge matched all 75,776 values in each of the saved
+FFN and residual tensors. Next is a fresh Release CPU qualification.
+[Slot-order replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r20-slot-merge-20261202/slot-merge-replay.json).
+[Router replay receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r20-router-20261202/router-replay.json).
 [Layer-2 FFN replay receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-layer2-ffn-20261202/summary.json).
 [R19 connected prefill receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r19-connected-20261202/trace-receipt.json).
 [R18 Windows repair proof](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r18-attention-repair-20261201/summary.json).

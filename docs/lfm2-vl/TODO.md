@@ -16,19 +16,15 @@ were verified. Completed release proof is in
 
 ### Separate follow-up — LFM2.5-24B-A2B QAD qualification
 
-1. **Prove a QAD-Q2 CPU router normalization correction.**
-   Keep the pinned layer-2 inputs and compare all 148 selected
-   weights against GGML's clamped denominator. Keep the maintained
-   Q4_K_M and CUDA routes in their existing scope. Done when the
-   focused production-path control matches all selected weights,
-   records the remaining residual error, and retains the separate
-   Q2_K gate and expert addition-order comparisons. Use those
-   witnesses before another whole-model CPU qualification.
+1. **Bind a fresh QAD-Q2 Release CPU qualification.** Build one successor
+   and bind its source, executable, pinned model, frozen inputs, and updated
+   scratch estimate through the [CPU profile](../lfm2-moe/QUALIFICATION.md#qad-q2-windows-cpu-qualification).
+   [Layer-2 FFN and residual proof](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r20-slot-merge-20261202/slot-merge-replay.json).
+   With fresh authorization and admission, run arithmetic first. Require
+   exact choice and reset, maximum error `0.25` and RMS `0.08` before Unicode.
    R18 packet `8c7fce4b` and R19 trace `a46aa454` are consumed.
-   Unicode and CUDA remain held.
-   [Layer-2 FFN replay receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-layer2-ffn-20261202/summary.json).
-2. Review RTX 4090 dispatch after CPU parity. Custom ternary and downstream
-   adoption have separate gates.
+   CUDA follows CPU parity. Custom ternary and downstream adoption have
+   separate gates.
 
 ### LFM2.5-230M task preservation and ternary follow-up
 

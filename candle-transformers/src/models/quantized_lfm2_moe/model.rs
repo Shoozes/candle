@@ -94,6 +94,16 @@ impl Expert {
         )
     }
 
+    fn project_indexed(weight: &QMatMul, input: &Tensor) -> Result<Tensor> {
+        if matches!(weight, QMatMul::QTensor(q)
+            if matches!(q.dtype(), GgmlDType::Q2K | GgmlDType::Q4K | GgmlDType::Q6K))
+        {
+            cpu::project(weight, input, cpu::Projection::Indexed)
+        } else {
+            forward_matrix(weight, input)
+        }
+    }
+
     fn forward_indexed(&self, x: &Tensor) -> Result<Tensor> {
         let scheduled = [&self.gate, &self.up]
             .into_iter()
@@ -104,15 +114,7 @@ impl Expert {
             .into_iter()
             .any(|w| matches!(w, QMatMul::QTensor(q) if q.dtype() == GgmlDType::Q2K));
         if x.device().is_cpu() && (scheduled || has_q2) {
-            let project = |weight: &QMatMul, input: &Tensor| {
-                if matches!(weight, QMatMul::QTensor(q) if matches!(q.dtype(), GgmlDType::Q4K | GgmlDType::Q6K))
-                {
-                    cpu::project(weight, input, cpu::Projection::Indexed)
-                } else {
-                    forward_matrix(weight, input)
-                }
-            };
-            return self.forward_with(x, project, cpu::silu, project);
+            return self.forward_with(x, Self::project_indexed, cpu::silu, Self::project_indexed);
         }
         if !scheduled {
             return self.forward(x);
@@ -135,8 +137,19 @@ enum FeedForward {
         bias: Tensor,
         experts: Vec<Expert>,
         topk: usize,
+        normalization: routing::GgufNormalization,
     },
 }
+
+fn fold_expert_slots(weighted: &Tensor, topk: usize, hidden: usize) -> Result<Tensor> {
+    let weighted = weighted.reshape(((), topk, hidden))?;
+    let mut total = weighted.narrow(1, 0, 1)?.squeeze(1)?;
+    for slot in 1..topk {
+        total = (&total + weighted.narrow(1, slot, 1)?.squeeze(1)?)?;
+    }
+    Ok(total)
+}
+
 impl FeedForward {
     fn forward(&self, x: &Tensor) -> Result<Tensor> {
         match self {
@@ -151,13 +164,29 @@ impl FeedForward {
                 bias,
                 experts,
                 topk,
+                normalization,
             } => {
                 let (batch, length, hidden) = x.dims3()?;
                 let flat = x.reshape(((), hidden))?;
                 let logits = cpu::router(&flat, router)?;
-                let (ids, weights) = routing::route_gguf(&logits, bias, *topk)?;
+                let (ids, weights) = routing::route_gguf(&logits, bias, *topk, *normalization)?;
                 let weights = weights.flatten_all()?;
-                let mut output = flat.zeros_like()?;
+                // The admitted CPU Q2_K policy uses both GGML's clamp and selected-slot fold.
+                let merge_slots = *normalization == routing::GgufNormalization::Clamp;
+                let mut output = if merge_slots {
+                    let slots = weights.elem_count();
+                    if slots > u32::MAX as usize
+                        || slots
+                            .checked_mul(hidden)
+                            .and_then(|n| n.checked_mul(4))
+                            .is_none_or(|n| n > isize::MAX as usize)
+                    {
+                        candle::bail!("LFM2-MoE expert slot scratch exceeds supported dimensions")
+                    }
+                    Tensor::zeros((slots, hidden), flat.dtype(), flat.device())?
+                } else {
+                    flat.zeros_like()?
+                };
                 for (expert, (tokens, slots)) in
                     experts.iter().zip(routing::groups(&ids, experts.len())?)
                 {
@@ -169,7 +198,18 @@ impl FeedForward {
                     let values = expert.forward_indexed(&flat.index_select(&tokens, 0)?)?;
                     let weighted =
                         values.broadcast_mul(&weights.index_select(&slots, 0)?.unsqueeze(1)?)?;
-                    output = output.index_add(&tokens, &weighted, 0)?;
+                    if merge_slots {
+                        let indices = slots
+                            .unsqueeze(1)?
+                            .broadcast_as(weighted.shape())?
+                            .contiguous()?;
+                        output.scatter_set(&indices, &weighted, 0)?;
+                    } else {
+                        output = output.index_add(&tokens, &weighted, 0)?;
+                    }
+                }
+                if merge_slots {
+                    output = fold_expert_slots(&output, *topk, hidden)?;
                 }
                 output.reshape((batch, length, hidden))
             }
@@ -266,14 +306,15 @@ impl ModelWeights {
             candle::bail!("LFM2-MoE supports CPU and CUDA devices only")
         }
         let metadata = inspect_gguf_metadata(&ct)?;
-        if device.is_cuda()
-            && ct
-                .tensor_infos
-                .values()
-                .any(|info| info.ggml_dtype == GgmlDType::Q2K)
-        {
+        let has_q2_experts = metadata.has_q2_experts;
+        if device.is_cuda() && has_q2_experts {
             candle::bail!("LFM2-MoE Q2_K expert banks currently require a CPU device");
         }
+        let normalization = if device.is_cpu() && has_q2_experts {
+            routing::GgufNormalization::Clamp
+        } else {
+            routing::GgufNormalization::AddEpsilon
+        };
         let file_len = reader.seek(SeekFrom::End(0))?;
         for role in &metadata.roles {
             let info = ct
@@ -396,6 +437,7 @@ impl ModelWeights {
                     bias,
                     experts,
                     topk: metadata.expert_used_count,
+                    normalization,
                 }
             };
             layers.push(Layer {
@@ -603,6 +645,91 @@ fn forward_norm(norm: &RmsNorm, x: &Tensor) -> Result<Tensor> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use routing::GgufNormalization;
+
+    #[test]
+    fn cpu_q2_compatibility_merge_uses_original_slot_order() -> Result<()> {
+        let device = &Device::Cpu;
+        let one = Tensor::ones((1, 1), DType::F32, device)?;
+        let input = Tensor::new(&[[[1f32]], [[2.]]], device)?;
+        let run = |normalization| {
+            let experts = [1e20f32, -1e20, 1.]
+                .into_iter()
+                .map(|value| {
+                    Ok(Expert {
+                        gate: QMatMul::Tensor(one.clone()),
+                        up: QMatMul::Tensor(one.clone()),
+                        down: QMatMul::Tensor(Tensor::new(&[[value]], device)?),
+                    })
+                })
+                .collect::<Result<_>>()?;
+            FeedForward::Sparse {
+                router: Tensor::zeros((3, 1), DType::F32, device)?,
+                bias: Tensor::new(&[2f32, 0., 1.], device)?,
+                experts,
+                topk: 3,
+                normalization,
+            }
+            .forward(&input)?
+            .flatten_all()?
+            .to_vec1::<f32>()
+        };
+        // Equal weights and biased ranking give slots [0, 2, 1]. Adding the small term
+        // between the large opposite terms rounds it away. Expert-ID order preserves it.
+        assert_eq!(run(GgufNormalization::Clamp)?, [0., 0.]);
+        assert!(run(GgufNormalization::AddEpsilon)?
+            .iter()
+            .all(|&value| value.is_finite() && value > 0.));
+
+        let slots = Tensor::new(&[[-0.0f32], [0.0]], device)?;
+        let single_slot = fold_expert_slots(&slots, 1, 1)?
+            .flatten_all()?
+            .to_vec1::<f32>()?;
+        assert_eq!(single_slot[0].to_bits(), (-0.0f32).to_bits());
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_gguf_uses_cpu_clamp_in_every_sparse_layer() -> Result<()> {
+        use crate::models::quantized_lfm2_moe::tests::{fixture, load};
+
+        let model = load(&fixture(6)?, &Device::Cpu)?;
+        let mut sparse = model.layers.iter().filter_map(|layer| match &layer.ff {
+            FeedForward::Sparse {
+                normalization,
+                experts,
+                ..
+            } => Some((*normalization, experts)),
+            FeedForward::Dense(_) => None,
+        });
+        let dtypes = |experts: &[Expert]| {
+            experts
+                .iter()
+                .flat_map(|expert| [&expert.gate, &expert.up, &expert.down])
+                .map(|weight| match weight {
+                    QMatMul::QTensor(q) => q.dtype(),
+                    _ => unreachable!("fixture expert must remain packed"),
+                })
+                .collect::<Vec<_>>()
+        };
+        let (mode, first) = sparse.next().expect("mixed sparse layer");
+        assert_eq!(mode, GgufNormalization::Clamp);
+        assert!(dtypes(first).contains(&GgmlDType::Q2K));
+        let (mode, second) = sparse.next().expect("all-Q4 sparse layer");
+        assert_eq!(mode, GgufNormalization::Clamp);
+        assert_eq!(dtypes(second), [GgmlDType::Q4K; 6]);
+        assert!(sparse.next().is_none());
+
+        let legacy = load(&fixture(1)?, &Device::Cpu)?;
+        assert!(matches!(
+            legacy.layers.last().expect("legacy sparse layer").ff,
+            FeedForward::Sparse {
+                normalization: GgufNormalization::AddEpsilon,
+                ..
+            }
+        ));
+        Ok(())
+    }
 
     #[cfg(target_arch = "x86_64")]
     #[test]
@@ -745,6 +872,59 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn indexed_q2_projection_switches_at_eight_gathered_rows() -> Result<()> {
+        use candle::quantized::QStorage;
+        use std::borrow::Cow;
+
+        let device = &Device::Cpu;
+        let width = 512;
+        let mut raw = Vec::new();
+        for block in 0..2u16 {
+            raw.extend((0..80).map(|i| (29 * i + 47 * block + 5) as u8));
+            raw.extend((0x2cd1 + block * 19).to_le_bytes());
+            raw.extend((0x2bd3 + block * 13).to_le_bytes());
+        }
+        let storage = QStorage::from_data(Cow::Owned(raw), device, GgmlDType::Q2K)?;
+        let weight = matrix(QTensor::new(storage, (1, width))?)?;
+        let values = (0..9 * width)
+            .map(|i| (((i % width * 13 + i / width * 17) % 97) as f32 - 48.) / 19.)
+            .collect::<Vec<_>>();
+        let input = Tensor::from_vec(values, (9, width), device)?;
+        let bits = |t: Tensor| -> Result<Vec<u32>> {
+            Ok(t.flatten_all()?
+                .to_vec1::<f32>()?
+                .into_iter()
+                .map(f32::to_bits)
+                .collect())
+        };
+        for rows in [1, 7] {
+            let gathered = input.narrow(0, 1, rows)?;
+            assert_eq!(
+                bits(Expert::project_indexed(&weight, &gathered)?)?,
+                bits(forward_matrix(&weight, &gathered)?)?
+            );
+        }
+        let gathered = input.narrow(0, 1, 8)?;
+        let observed = bits(Expert::project_indexed(&weight, &gathered)?)?;
+        let plain = bits(forward_matrix(&weight, &gathered)?)?;
+        if std::is_x86_feature_detected!("avx2") {
+            // Independent packed-block fold with a separately rounded F32 epilogue.
+            assert_eq!(
+                observed,
+                [
+                    0x4216208f, 0x40d1e5b5, 0xc2129c12, 0xc232d55c, 0xc20df055, 0x412e2b14,
+                    0x424d1808, 0xc1fc1aa4,
+                ]
+            );
+            assert_ne!(observed, plain);
+        } else {
+            assert_eq!(observed, plain);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn packed_q2_and_q4_grouping_matches_independent_dense_dot() -> Result<()> {
         let device = &Device::Cpu;
         let width = 256;
@@ -788,7 +968,12 @@ mod tests {
             .broadcast_as((3, width))?
             .contiguous()?;
         let routes = [[0, 2], [1, 2], [0, 2]];
-        let (ids, _) = routing::route_gguf(&input.matmul(&router.t()?)?, &bias, 2)?;
+        let (ids, _) = routing::route_gguf(
+            &input.matmul(&router.t()?)?,
+            &bias,
+            2,
+            GgufNormalization::Clamp,
+        )?;
         assert_eq!(
             ids.to_vec2::<u32>()?,
             routes.map(|row| row.map(|i| i as u32))
@@ -816,11 +1001,7 @@ mod tests {
         };
         let check_dot = |weight: &QMatMul, x: &Tensor, stage: &str| -> Result<Tensor> {
             let expected = project(weight, x)?;
-            let packed = if matches!(weight, QMatMul::QTensor(q) if q.dtype() == GgmlDType::Q2K) {
-                forward_matrix(weight, x)?
-            } else {
-                cpu::project(weight, x, cpu::Projection::Indexed)?
-            };
+            let packed = Expert::project_indexed(weight, x)?;
             close(&packed, &expected, stage)?;
             Ok(expected)
         };
@@ -828,7 +1009,8 @@ mod tests {
         for (row, route) in routes.into_iter().enumerate() {
             let x = input.narrow(0, row, 1)?;
             let scores = route.map(|i| (1. + (-signs[row] * slopes[i]).exp()).recip());
-            let denominator = scores.iter().sum::<f32>() + 1e-6;
+            let denominator =
+                (scores.iter().map(|&v| f64::from(v)).sum::<f64>() as f32).max(1. / 16384.);
             let mut expected = x.zeros_like()?;
             for (id, score) in route.into_iter().zip(scores) {
                 let expert = &experts[id];
@@ -848,6 +1030,7 @@ mod tests {
             bias,
             experts,
             topk: 2,
+            normalization: GgufNormalization::Clamp,
         };
         let input = input.reshape((1, 3, width))?;
         close(&grouped.forward(&input)?, &expected, "grouped prefill")?;
@@ -891,7 +1074,12 @@ mod tests {
             .broadcast_as((3, width))?
             .contiguous()?;
         let expected_routes = [[3usize, 0, 1, 2], [3, 4, 2, 1], [3, 0, 1, 2]];
-        let (ids, _) = routing::route_gguf(&input.matmul(&router.t()?)?, &bias, 4)?;
+        let (ids, _) = routing::route_gguf(
+            &input.matmul(&router.t()?)?,
+            &bias,
+            4,
+            GgufNormalization::AddEpsilon,
+        )?;
         assert_eq!(
             ids.to_vec2::<u32>()?,
             expected_routes.map(|row| row.map(|i| i as u32))
@@ -914,6 +1102,7 @@ mod tests {
             bias,
             experts,
             topk: 4,
+            normalization: GgufNormalization::AddEpsilon,
         }
         .forward(&input.reshape((1, 3, width))?)?;
         let error = (&grouped - &expected)?

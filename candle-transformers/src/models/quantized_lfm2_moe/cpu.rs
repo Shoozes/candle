@@ -122,6 +122,50 @@ fn dot_q4(weight: &[u8], activation: &[Q8Block], fold_block: bool) -> f32 {
     scale_acc - min_acc
 }
 
+fn project_q2_tiled(column: &mut [f32], weights: &[u8], q8: &[Q8Block], blocks: usize) {
+    for (block, raw) in weights.chunks_exact(GgmlDType::Q2K.type_size()).enumerate() {
+        let weight_scale = f16::from_bits(u16::from_le_bytes([raw[80], raw[81]])).to_f32();
+        let weight_min = f16::from_bits(u16::from_le_bytes([raw[82], raw[83]])).to_f32();
+        let scaled_codes: [i16; BLOCK] = std::array::from_fn(|lane| {
+            let half = lane / 128;
+            let shift = 2 * ((lane % 128) / 32);
+            let code = (raw[16 + half * 32 + lane % 32] >> shift) & 3;
+            i16::from(code) * i16::from(raw[lane / 16] & 15)
+        });
+        for (out, row) in column.iter_mut().zip(q8.chunks_exact(blocks)) {
+            let activation = &row[block];
+            let scaled_dot: i32 = scaled_codes
+                .iter()
+                .zip(&activation.values)
+                .map(|(&w, &x)| i32::from(w) * i32::from(x))
+                .sum();
+            let minimum: i32 = raw[..16]
+                .iter()
+                .zip(&activation.sums)
+                .map(|(&w, &sum)| i32::from(w >> 4) * i32::from(sum))
+                .sum();
+            // The pinned Windows tiled kernel reduces in integers, then rounds each F32 operation.
+            let contribution = weight_scale * scaled_dot as f32 - weight_min * minimum as f32;
+            *out += contribution * activation.scale;
+        }
+    }
+}
+
+fn use_tiled_q2(input: &Tensor) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::is_x86_feature_detected!("avx2")
+            && input.device().is_cpu()
+            && input.dtype() == DType::F32
+            && matches!(input.dims(), [rows, _] if *rows >= 8)
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let _ = input;
+        false
+    }
+}
+
 struct WeightBlock {
     scale: f32,
     unsigned_scaled: [i16; BLOCK],
@@ -235,7 +279,15 @@ pub(crate) fn project(weight: &QMatMul, input: &Tensor, mode: Projection) -> Res
         return weight.forward(input);
     };
     let dtype = weight_tensor.dtype();
-    if !input.device().is_cpu() || !matches!(dtype, GgmlDType::Q4K | GgmlDType::Q6K) {
+    let indexed_q2 = dtype == GgmlDType::Q2K && matches!(mode, Projection::Indexed);
+    if indexed_q2 && !use_tiled_q2(input) {
+        return candle::quantized::with_cpu_quantized_matmul_mode(
+            candle::quantized::CpuQuantizedMatmulMode::GenericTiled,
+            || weight.forward(input),
+        );
+    }
+    if !input.device().is_cpu() || !(indexed_q2 || matches!(dtype, GgmlDType::Q4K | GgmlDType::Q6K))
+    {
         return weight.forward(input);
     }
     let (outputs, width) = weight_tensor.shape().dims2()?;
@@ -274,6 +326,7 @@ pub(crate) fn project(weight: &QMatMul, input: &Tensor, mode: Projection) -> Res
         .par_chunks_mut(rows)
         .zip(raw.par_chunks_exact(width_bytes))
         .for_each(|(column, raw)| match dtype {
+            GgmlDType::Q2K => project_q2_tiled(column, raw, &q8, blocks),
             GgmlDType::Q4K => {
                 for (row, (out, activation)) in
                     column.iter_mut().zip(q8.chunks_exact(blocks)).enumerate()

@@ -27,6 +27,7 @@ pub struct Lfm2MoeGgufMetadata {
     pub feed_forward_length: usize,
     pub leading_dense_block_count: usize,
     pub tensor_bytes: usize,
+    pub(crate) has_q2_experts: bool,
     pub(crate) shared: Lfm2GgufMetadata,
     pub(crate) roles: Vec<Role>,
 }
@@ -105,6 +106,15 @@ impl Lfm2MoeGgufMetadata {
         let logits = product(&[self.vocab_size, 4])?;
         let input_embeds = product(&[context, h, 4])?;
         let hidden_scratch = product(&[4, prefill_chunk, h, 4])?;
+        let slot_scratch = if self.has_q2_experts {
+            // One F32 value per slot and one U32 index per value in the largest expert group.
+            sum(&[
+                product(&[prefill_chunk, self.expert_used_count, h, 4])?,
+                product(&[prefill_chunk, h, 4])?,
+            ])?
+        } else {
+            0
+        };
         let scratch = sum(&[
             scores,
             repeated_kv,
@@ -113,6 +123,7 @@ impl Lfm2MoeGgufMetadata {
             logits,
             input_embeds,
             hidden_scratch,
+            slot_scratch,
         ])?;
         let cache = sum(&[kv, conv])?;
         let peak = sum(&[resident, cache, scratch])?;
@@ -408,6 +419,11 @@ pub fn inspect_gguf_metadata(ct: &gguf_file::Content) -> Result<Lfm2MoeGgufMetad
         candle::bail!("overlapping LFM2-MoE GGUF tensor payloads")
     }
     let tensor_bytes = sum(&roles.iter().map(|r| r.bytes).collect::<Vec<_>>())?;
+    // Only the validated routed banks can contain Q2_K.
+    let has_q2_experts = ct
+        .tensor_infos
+        .values()
+        .any(|info| info.ggml_dtype == GgmlDType::Q2K);
     Ok(Lfm2MoeGgufMetadata {
         architecture,
         vocab_size: vocab,
@@ -420,6 +436,7 @@ pub fn inspect_gguf_metadata(ct: &gguf_file::Content) -> Result<Lfm2MoeGgufMetad
         feed_forward_length: ff,
         leading_dense_block_count: dense,
         tensor_bytes,
+        has_q2_experts,
         shared,
         roles,
     })

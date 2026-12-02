@@ -18,9 +18,29 @@ pub(crate) fn route(
     Ok((ids, (selected * scale)?))
 }
 
-pub(crate) fn route_gguf(logits: &Tensor, bias: &Tensor, topk: usize) -> Result<(Tensor, Tensor)> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GgufNormalization {
+    AddEpsilon,
+    Clamp,
+}
+
+impl GgufNormalization {
+    fn denominator(self, sum: Tensor) -> Result<Tensor> {
+        match self {
+            Self::AddEpsilon => denominator(sum),
+            Self::Clamp => sum.maximum(1. / 16384.),
+        }
+    }
+}
+
+pub(crate) fn route_gguf(
+    logits: &Tensor,
+    bias: &Tensor,
+    topk: usize,
+    normalization: GgufNormalization,
+) -> Result<(Tensor, Tensor)> {
     let (ids, selected) = select(logits, Some(bias), topk, gguf_sigmoid)?;
-    let weights = selected.broadcast_div(&denominator(gguf_raw_sum(&selected)?)?)?;
+    let weights = selected.broadcast_div(&normalization.denominator(gguf_raw_sum(&selected)?)?)?;
     Ok((ids, weights))
 }
 
@@ -116,14 +136,48 @@ fn gguf_routing_rounds_the_raw_sum_before_adding_epsilon() -> Result<()> {
     let selected = Tensor::from_slice(&weights, (1, 4), &candle::Device::Cpu)?;
     let sum = gguf_raw_sum(&selected)?;
     assert_eq!(sum.to_vec2::<f32>()?[0][0].to_bits(), 0x3fb72527);
-    let denominator = denominator(sum)?;
-    assert_eq!(denominator.to_vec2::<f32>()?[0][0].to_bits(), 0x3fb7252f);
+    for (normalization, bits) in [
+        (GgufNormalization::AddEpsilon, 0x3fb7252f),
+        (GgufNormalization::Clamp, 0x3fb72527),
+    ] {
+        assert_eq!(
+            normalization.denominator(sum.clone())?.to_vec2::<f32>()?[0][0].to_bits(),
+            bits
+        );
+    }
     #[cfg(feature = "cuda")]
     {
         let cuda = candle::Device::new_cuda(0)?;
         let sum = gguf_raw_sum(&selected.to_device(&cuda)?)?;
         assert_eq!(sum.to_vec2::<f32>()?[0][0].to_bits(), 0x3fb72527);
     }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn gguf_clamp_keeps_the_floor_and_unbiased_slot_weights() -> Result<()> {
+    use candle::Device::Cpu;
+
+    let floor = 1f32 / 16384.;
+    let below = f32::from_bits(floor.to_bits() - 1);
+    let above = f32::from_bits(floor.to_bits() + 1);
+    let sums = Tensor::new(&[0., below, floor, above, 1.5], &Cpu)?;
+    assert_eq!(
+        GgufNormalization::Clamp
+            .denominator(sums)?
+            .to_vec1::<f32>()?,
+        [floor, floor, floor, above, 1.5]
+    );
+
+    let logits = Tensor::new(&[[0f32, f32::NEG_INFINITY, 0.]], &Cpu)?;
+    let bias = Tensor::new(&[0f32, 2., 1.], &Cpu)?;
+    let (ids, weights) = route_gguf(&logits, &bias, 2, GgufNormalization::Clamp)?;
+    assert_eq!(ids.to_vec2::<u32>()?, [[1, 2]]);
+    assert_eq!(weights.to_vec2::<f32>()?, [[0., 1.]]);
+    let (ids, weights) = route_gguf(&logits, &bias, 2, GgufNormalization::AddEpsilon)?;
+    assert_eq!(ids.to_vec2::<u32>()?, [[1, 2]]);
+    assert_eq!(weights.to_vec2::<f32>()?, [[0., 0.5 / (0.5 + 1e-6)]]);
     Ok(())
 }
 
