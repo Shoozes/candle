@@ -14,12 +14,16 @@ from prepare_packet import digest, source_inventory
 
 PROFILE = "docs/lfm2-moe/q2-cpu-profile.json"
 INPUTS = "tests/fixtures/lfm2_moe_tiny/qualification_inputs.json"
-PACKET_SCHEMA = "candle.lfm2-moe.qad-q2-cpu-packet.v1"
+LEGACY_PACKET_SCHEMA = "candle.lfm2-moe.qad-q2-cpu-packet.v1"
+PACKET_SCHEMA = "candle.lfm2-moe.qad-q2-cpu-packet.v2"
+JOB_RUNNER = "scripts/lfm2-vl/run-bounded-oracle.ps1"
+CANDLE_EXAMPLE = "candle-examples/examples/lfm2-moe/main.rs"
 REFERENCE_BUILD_SCHEMA = "candle.lfm2-moe.qad-q2-cpu-reference-build.v1"
 REFERENCE_TARGET = "candle-lfm2-moe-reference"
 ORDER = ("reference_cpu", "candle_cpu")
 ENVIRONMENT = dict(RAYON_NUM_THREADS="2", GGML_CUDA_DISABLE_GRAPHS="1",
                    CANDLE_DEQUANTIZE_ALL="0", CANDLE_DEQUANTIZE_ALL_F16="0")
+REFERENCE_ENVIRONMENT = {"GGML_CPU_TILED_MM": "1", "GGML_CPU_TILED_MM_FORCE": "0"}
 TIMINGS = ("load_seconds", "prefill_seconds", "decode_seconds",
            "replay_prefill_seconds", "replay_decode_seconds")
 
@@ -149,6 +153,64 @@ def verify_reference_build(receipt_path, sources, executable):
     return identity(receipt_path)
 
 
+def verify_candle_build(root, bound, executable, *, check_snapshot=False):
+    receipt = read_bound_json(bound, "Candle CPU support build receipt")
+    require(receipt.get("status") == "clean-published-source-release-built"
+            and receipt.get("model_runs") == 0 and receipt.get("binary") == executable,
+            "Candle CPU executable does not match the reviewed clean support build")
+    source = read_bound_json(receipt["source"], "Candle CPU support source receipt")
+    cargo = read_bound_json(receipt["cargo"], "Candle CPU Cargo receipt")
+    owner = read_bound_json(receipt["producer"], "Candle CPU build producer")
+    job = read_bound_json(receipt["job"], "Candle CPU build Job receipt")
+    log = Path(receipt["log"]["path"])
+    require(log.is_file() and identity(log) == receipt["log"], "Candle CPU build log changed")
+    require(owner.get("schema") == "edgesymbio.windows-build-owner.v1"
+            and owner.get("status") == "completed" and owner.get("child_exit_code") == 0
+            and job.get("schema") == "edgesymbio.windows-job-run.v1"
+            and job.get("status") == "completed" and job.get("bounded") is True
+            and job.get("child_exit_code") == job.get("runner_exit_code") == 0
+            and job.get("timed_out") is False and job.get("cleanup_verified") is True,
+            "Candle CPU support build exit or cleanup was not proved")
+    base = receipt.get("base")
+    require(isinstance(base, str) and re.fullmatch(r"[0-9a-f]{40}", base),
+            "Candle CPU clean source must bind one full Git commit")
+    tree = receipt["tree"]
+    resolved_tree = subprocess.run(["git", "rev-parse", "--verify", f"{base}^{{tree}}"],
+                                   cwd=root, capture_output=True, text=True)
+    require(resolved_tree.returncode == 0 and resolved_tree.stdout.strip() == tree
+            and source["base"] == cargo["candidate"] == base and source["tree"] == cargo["tree"] == tree,
+            "Candle CPU build source does not match its Git tree")
+    files = source["files"]
+    snapshot = Path(source["source"])
+    require(snapshot.is_absolute() and receipt["lock"] == source["cargo_lock"]
+            and Path(receipt["lock"]["path"]) == snapshot / "Cargo.lock"
+            and Path(source["example"]["path"]) == snapshot / CANDLE_EXAMPLE
+            and files.get("Cargo.lock") == receipt["lock"]["sha256"] == cargo["lock_sha256"]
+            and files.get(CANDLE_EXAMPLE) == source["example"]["sha256"] == cargo["example_sha256"]
+            and Path(cargo["retained"]) == Path(executable["path"])
+            and cargo["sha256"] == executable["sha256"],
+            "Candle CPU support Cargo identity differs")
+    require(cargo["argv"][1:] == ["build", "--release", "--locked", "--offline", "-j", "2",
+                                 "-p", "candle-examples", "--example", source["alias"]]
+            and set(cargo["equivalent_metadata"]) == {
+                "kind", "crate_types", "edition", "required-features", "test", "doctest", "doc"},
+            "Candle CPU build is not the reviewed locked offline Release example")
+    if check_snapshot:
+        require(snapshot.is_dir() and snapshot.resolve() == snapshot and not (snapshot / ".git").exists(),
+                "Candle CPU support source snapshot is missing or moved")
+        tracked = subprocess.check_output(["git", "ls-tree", "-r", "--name-only", "-z", base], cwd=root)
+        names = set(filter(None, tracked.decode("utf-8").split("\0")))
+        require(set(files) == names, "Candle CPU snapshot inventory does not cover the selected Git tree")
+        actual = {path.relative_to(snapshot).as_posix() for path in snapshot.rglob("*") if not path.is_dir()}
+        require(actual == names, "Candle CPU support source snapshot entries changed")
+        for name in sorted(names):
+            path = snapshot / name
+            require(not name.casefold().startswith((".git/", ".tools/.secrets/"))
+                    and path.resolve() == path and path.is_file() and digest(path) == files[name],
+                    f"Candle CPU support source snapshot changed: {name}")
+    return receipt
+
+
 def command(root, output, role, case, exe, model, limits, environment):
     basename = f"{role}-{case}"
     prompt = str(output / f"{case}.txt")
@@ -166,9 +228,19 @@ def command(root, output, role, case, exe, model, limits, environment):
 
 
 def commands(root, output, packet):
-    return [command(root, output, role, case, packet["binaries"][role], packet["model"]["path"],
-                    packet["limits"], packet["environment"])
-            for case in packet["cases"] for role in ORDER]
+    result = []
+    for case in packet["cases"]:
+        for role in ORDER:
+            native_reference = role == ORDER[0] and packet["schema"] == PACKET_SCHEMA
+            environment = packet["environment"]
+            if native_reference:
+                environment = environment | packet["reference_environment"]
+            child = command(root, output, role, case, packet["binaries"][role], packet["model"]["path"],
+                            packet["limits"], environment)
+            if native_reference:
+                child.update(qad_q2_reference=True, runner_sha256=packet["owner_job_runner"]["sha256"])
+            result.append(child)
+    return result
 
 
 def run_inspector(binary, model, root, environment, args):
@@ -188,6 +260,14 @@ def prepare(root, args):
     profile = load_profile(root, args.profile_lock)
     output = args.output.resolve()
     require(not output.exists(), "packet output must be fresh")
+    candle_build_path = getattr(args, "candle_build_receipt", None)
+    candle_build_sha256 = getattr(args, "candle_build_sha256", None)
+    require(bool(candle_build_path) == bool(candle_build_sha256),
+            "Candle CPU support build receipt and reviewed SHA-256 are required together")
+    candle_build = None
+    if candle_build_path is not None:
+        candle_build = identity(candle_build_path)
+        require(candle_build["sha256"] == candle_build_sha256, "reviewed Candle CPU support build receipt changed")
     model = verify_model(args.model, profile["model"])
     source_lock_path = root / "docs/lfm2-moe/source-lock.json"
     lock = load(source_lock_path)
@@ -195,6 +275,8 @@ def prepare(root, args):
     binaries = {role: identity(path) for role, path in (
         ("candle_cpu", args.candle_binary), ("reference_cpu", args.reference_binary))}
     build_receipt = verify_reference_build(args.reference_build_receipt, source_binding, binaries["reference_cpu"])
+    if candle_build is not None:
+        verify_candle_build(root, candle_build, binaries["candle_cpu"], check_snapshot=True)
     environment = ENVIRONMENT
     limits = profile["limits"]
     context = ["--context", str(limits["context_tokens"])]
@@ -243,12 +325,15 @@ def prepare(root, args):
                   profile=identity(args.profile_lock), source_commit=head, source_inventory=inventory,
                   source_lock=identity(source_lock_path), build_reference=source_binding,
                   reference_build_receipt=build_receipt,
-                  owner_job_runner=identity(root / "scripts/lfm2-vl/run-bounded-oracle.ps1"),
+                  owner_job_runner=identity(root / JOB_RUNNER),
+                  reference_environment=REFERENCE_ENVIRONMENT,
                   model=model, model_metadata=profile["model"], inspection=inspect,
                   tokenizer=dict(observed_gguf_template_sha256=templates.pop(), native_origin=pinned_native,
                                  verification=save(output / "tokenizer.json", tokenizer_records)),
                   binaries=binaries, limits=limits, cases=profile["cases"], case_files=case_files,
                   native_revision=lock["native_revision"], environment=environment, numerics=profile["numerics"])
+    if candle_build is not None:
+        packet["candle_build_receipt"] = candle_build
     packet["children"] = commands(root, output, packet)
     packet["comparisons"] = [dict(case=name, reference=f"reference_cpu-{name}", candidate=f"candle_cpu-{name}")
                              for name in profile["cases"]]
@@ -281,6 +366,12 @@ def check_job(child):
                     max_job_memory_bytes=child["max_job_memory_bytes"], arguments=child["arguments"],
                     working_directory=child["working_directory"], termination_reason="exited")
     require(all(job.get(key) == val for key, val in bindings.items()), f"{label}: Job executable, argv or bound differs")
+    if child.get("qad_q2_reference"):
+        effective = {name: child["environment"].get(name) for name in REFERENCE_ENVIRONMENT}
+        require(effective == REFERENCE_ENVIRONMENT
+                and job.get("qad_q2_reference_environment") == effective,
+                f"{label}: effective QAD-Q2 reference environment differs from the packet")
+        require(job.get("runner_sha256") == child["runner_sha256"], f"{label}: owner Job runner differs")
     require(type(job.get("child_exit_code")) is int and job["child_exit_code"] == 0
             and job.get("error") is None and job.get("arguments_redacted") is False
             and all(job.get(key) is True for key in ("job_assigned", "started_suspended", "assigned_before_resume",
@@ -298,11 +389,38 @@ def check_job(child):
                                                 peak_job_bytes=job["peak_job_memory_bytes"])
 
 
-def verify_packet_inputs(root, packet_path, packet_sha256):
+def verify_job_runner(root, packet):
+    bound = packet["owner_job_runner"]
+    path = root / JOB_RUNNER
+    require(Path(bound["path"]) == path, "packet owner Job runner path changed")
+    if path.is_file() and identity(path) == bound:
+        return
+    if packet["schema"] == LEGACY_PACKET_SCHEMA:
+        # A v1 result binds the original script, which may have since changed.
+        # Check the exact Git content or its Windows checkout materialization.
+        commit = packet["source_commit"]
+        require(isinstance(commit, str) and re.fullmatch(r"[a-f0-9]{40}", commit),
+                "legacy packet source commit is invalid")
+        spec = f"{commit}:{JOB_RUNNER}"
+        for args in (("blob", spec), ("--filters", f"--path={JOB_RUNNER}", spec)):
+            readback = subprocess.run(["git", "cat-file", *args], cwd=root, capture_output=True)
+            if (readback.returncode == 0 and len(readback.stdout) == bound["bytes"]
+                    and hashlib.sha256(readback.stdout).hexdigest() == bound["sha256"]):
+                return
+    raise ValueError("packet owner Job runner changed")
+
+
+def verify_packet_inputs(root, packet_path, packet_sha256, *, check_snapshot=False):
     require(digest(packet_path) == packet_sha256, "packet SHA-256 differs from the reviewed value")
     packet = load(packet_path)
-    require(packet.get("schema") == PACKET_SCHEMA and packet.get("execution_allowed") is False,
+    schema = packet.get("schema")
+    require(schema in (LEGACY_PACKET_SCHEMA, PACKET_SCHEMA) and packet.get("execution_allowed") is False,
             "wrong inert QAD-Q2 CPU packet")
+    if schema == PACKET_SCHEMA:
+        require(packet.get("reference_environment") == REFERENCE_ENVIRONMENT,
+                "packet QAD-Q2 reference environment differs")
+    else:
+        require("reference_environment" not in packet, "legacy packet unexpectedly declares a reference environment")
     output = packet_path.resolve().parent
     profile_path = Path(packet["profile"]["path"])
     require(packet["profile"] == identity(profile_path), "selected Q2 profile changed")
@@ -342,16 +460,21 @@ def verify_packet_inputs(root, packet_path, packet_sha256):
     for bound, path, label in (
         (packet["source_inventory"], output / "source-inventory.json", "source inventory"),
         (packet["tokenizer"]["verification"], output / "tokenizer.json", "tokenizer verification"),
-        (packet["owner_job_runner"], root / "scripts/lfm2-vl/run-bounded-oracle.ps1", "owner Job runner"),
     ):
         require(path.is_file() and identity(path) == bound, f"packet {label} changed")
+    verify_job_runner(root, packet)
+    if "candle_build_receipt" in packet:
+        require(schema == PACKET_SCHEMA, "only v2 packets can bind a clean Candle CPU support build")
+        verify_candle_build(root, packet["candle_build_receipt"], packet["binaries"]["candle_cpu"],
+                            check_snapshot=check_snapshot)
     model = verify_model(Path(packet["model"]["path"]), expected_model)
     require(model == packet["model"], "verified model path differs from the reviewed packet")
     return packet, profile, inputs, lock
 
 
 def check_inputs_for_launch(root, packet_path, packet_sha256):
-    packet, _, _, _ = verify_packet_inputs(root, packet_path, packet_sha256)
+    packet, _, _, _ = verify_packet_inputs(root, packet_path, packet_sha256, check_snapshot=True)
+    require(packet["schema"] == PACKET_SCHEMA, "legacy QAD-Q2 CPU packets are for historical grading only")
     for role, bound in packet["binaries"].items():
         path = Path(bound["path"])
         require(path.is_file() and identity(path) == bound, f"packet {role} executable changed")
@@ -374,7 +497,11 @@ def check_inputs_for_launch(root, packet_path, packet_sha256):
 
 
 def qualify(root, packet_path, packet_sha256, *, arithmetic_only=False):
-    packet, profile, inputs, lock = verify_packet_inputs(root, packet_path, packet_sha256)
+    verified = verify_packet_inputs(root, packet_path, packet_sha256)
+    return grade_packet_jobs(*verified, packet_sha256, arithmetic_only=arithmetic_only)
+
+
+def grade_packet_jobs(packet, profile, inputs, lock, packet_sha256, *, arithmetic_only=False):
     expected_model = profile["model"]
     revision = lock["llamacpp_revision"]
     results, receipts = {}, []

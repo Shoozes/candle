@@ -98,13 +98,14 @@ class Q2PacketTest(unittest.TestCase):
         self.candle_source.write_bytes(b"Candle source surrogate")
         self.status = self.root / "docs/lfm2-moe/STATUS.md"
         self.status.write_bytes(b"Current run status")
+        (self.root / "Cargo.lock").write_bytes(b"Cargo lock surrogate")
 
         def git(*args):
             subprocess.run(["git", "-c", "core.autocrlf=false", *args], cwd=self.root, check=True)
 
         git("init", "-q")
         git("add", "--", *required, self.candle_source.relative_to(self.root).as_posix(),
-            self.status.relative_to(self.root).as_posix())
+            self.status.relative_to(self.root).as_posix(), "Cargo.lock")
         git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
             "commit", "-qm", "fixture")
 
@@ -154,6 +155,9 @@ class Q2PacketTest(unittest.TestCase):
                        pid_absent_after_cleanup=True, peak_job_memory_bytes=200, elapsed_milliseconds=1000,
                        started_at_utc=(start + timedelta(seconds=index * 2)).isoformat(),
                        ended_at_utc=(start + timedelta(seconds=index * 2 + 1)).isoformat())
+            if child.get("qad_q2_reference"):
+                job["qad_q2_reference_environment"] = q2_cpu.REFERENCE_ENVIRONMENT.copy()
+                job["runner_sha256"] = child["runner_sha256"]
             if change and index == 1:
                 change(record, job)
             log = Path(child["combined_log"])
@@ -171,6 +175,117 @@ class Q2PacketTest(unittest.TestCase):
         self.assertEqual(report["status"], "passed")
         self.assertEqual(set(report["results"]), {"arithmetic", "unicode"})
         self.assertTrue(all(r["positions"] == 8 and r["exact_reset"] for r in report["results"].values()))
+
+    def clean_build(self):
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=self.root).decode().strip()
+        base = git("rev-parse", "HEAD")
+        tree = git("rev-parse", "HEAD^{tree}")
+        snapshot = self.root / "published-source"
+        files = {}
+        for name in git("ls-tree", "-r", "--name-only", "HEAD").splitlines():
+            file = snapshot / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(self.root / name, file)
+            files[name] = q2_cpu.digest(file)
+        alias = "lfm2-moe-cpu-test"
+        lock = q2_cpu.identity(snapshot / "Cargo.lock")
+        example = q2_cpu.identity(snapshot / q2_cpu.CANDLE_EXAMPLE)
+        source = q2_cpu.save(self.root / "clean-source.json", dict(
+            base=base, tree=tree, files=files, source=str(snapshot), alias=alias,
+            cargo_lock=lock, example=example))
+        binary = q2_cpu.identity(self.candle)
+        build = q2_cpu.save(self.root / "clean-cargo.json", dict(
+            candidate=base, tree=tree, retained=binary["path"], sha256=binary["sha256"],
+            example_sha256=example["sha256"], lock_sha256=lock["sha256"],
+            argv=["cargo.exe","build","--release","--locked","--offline","-j","2",
+                  "-p","candle-examples","--example",alias],
+            equivalent_metadata=["kind","crate_types","edition","required-features","test","doctest","doc"]))
+        receipt = q2_cpu.load(self.build_receipt)
+        destination = self.root / "candle-build.json"
+        bound = q2_cpu.save(destination, dict(
+            status="clean-published-source-release-built", model_runs=0, binary=binary,
+            base=base, tree=tree, lock=lock, source=source, cargo=build,
+            **{key:receipt[key] for key in ("producer","job","log")}))
+        self.args.candle_build_receipt = destination
+        self.args.candle_build_sha256 = bound["sha256"]
+        return bound, snapshot
+
+    def test_clean_build_binds_snapshot_separately_and_refuses_drift_before_launch(self):
+        bound, snapshot = self.clean_build()
+        self.candle_source.write_bytes(b"Unrelated local edit")
+        path, packet = self.packet()
+        self.assertEqual(packet["candle_build_receipt"], bound)
+        live = {row["path"]:row["sha256"] for row in q2_cpu.load(Path(packet["source_inventory"]["path"]))}
+        self.assertEqual(live[q2_cpu.CANDLE_EXAMPLE], q2_cpu.digest(self.candle_source))
+        self.assertNotEqual(live[q2_cpu.CANDLE_EXAMPLE], q2_cpu.digest(snapshot / q2_cpu.CANDLE_EXAMPLE))
+        self.assertEqual(q2_cpu.check_inputs_for_launch(self.root, path, q2_cpu.digest(path))["status"], "inputs-verified")
+        (snapshot / q2_cpu.CANDLE_EXAMPLE).write_bytes(b"Modified published snapshot")
+        with self.assertRaisesRegex(ValueError, "support source snapshot changed"):
+            q2_cpu.check_inputs_for_launch(self.root, path, q2_cpu.digest(path))
+        self.evidence(packet)
+        self.assertEqual(q2_cpu.qualify(self.root, path, q2_cpu.digest(path))["status"], "passed")
+
+    def test_clean_build_refuses_a_different_binary_before_preparation(self):
+        self.clean_build()
+        self.candle.write_bytes(b"Other CPU executable")
+        with self.assertRaisesRegex(ValueError, "executable does not match the reviewed clean support build"):
+            q2_cpu.prepare(self.root, self.args)
+        self.assertFalse(self.output.exists())
+
+    def test_reference_settings_are_required_on_new_packets(self):
+        path, packet = self.packet()
+        self.assertEqual(packet["reference_environment"], q2_cpu.REFERENCE_ENVIRONMENT)
+        reference, candle = packet["children"][:2]
+        self.assertTrue(reference["qad_q2_reference"])
+        self.assertEqual(reference["environment"], q2_cpu.ENVIRONMENT | q2_cpu.REFERENCE_ENVIRONMENT)
+        self.assertEqual(candle["environment"], q2_cpu.ENVIRONMENT)
+        invalid = ({}, {"GGML_CPU_TILED_MM": "", "GGML_CPU_TILED_MM_FORCE": "0"},
+                   {"GGML_CPU_TILED_MM": "1", "GGML_CPU_TILED_MM_FORCE": "1"})
+        for value in invalid:
+            with self.subTest(value=value):
+                packet["reference_environment"] = value
+                packet["children"] = q2_cpu.commands(self.root, self.output, packet)
+                q2_cpu.save(path, packet)
+                with self.assertRaisesRegex(ValueError, "packet QAD-Q2 reference environment"):
+                    q2_cpu.check_inputs_for_launch(self.root, path, q2_cpu.digest(path))
+
+    def test_grader_refuses_missing_or_conflicting_effective_reference_environment(self):
+        path, packet = self.packet()
+        self.evidence(packet)
+        job_path = Path(packet["children"][0]["evidence"])
+        job = q2_cpu.load(job_path)
+        for value in (None, {}, {"GGML_CPU_TILED_MM": "", "GGML_CPU_TILED_MM_FORCE": "0"},
+                      {"GGML_CPU_TILED_MM": "1", "GGML_CPU_TILED_MM_FORCE": "1"}):
+            with self.subTest(value=value):
+                wrong = job.copy()
+                wrong.pop("qad_q2_reference_environment")
+                if value is not None:
+                    wrong["qad_q2_reference_environment"] = value
+                q2_cpu.save(job_path, wrong)
+                with self.assertRaisesRegex(ValueError, "effective QAD-Q2 reference environment"):
+                    q2_cpu.qualify(self.root, path, q2_cpu.digest(path))
+        q2_cpu.save(job_path, job | {"runner_sha256": "0" * 64})
+        with self.assertRaisesRegex(ValueError, "owner Job runner differs"):
+            q2_cpu.qualify(self.root, path, q2_cpu.digest(path))
+
+    def test_legacy_result_grades_after_runner_changes_but_cannot_launch(self):
+        path, packet = self.packet()
+        packet["schema"] = q2_cpu.LEGACY_PACKET_SCHEMA
+        packet.pop("reference_environment")
+        packet["children"] = q2_cpu.commands(self.root, self.output, packet)
+        q2_cpu.save(path, packet)
+        digest = q2_cpu.digest(path)
+        self.evidence(packet)
+        runner = self.root / q2_cpu.JOB_RUNNER
+        runner.write_bytes(b"new owner Job runner")
+        self.assertEqual(q2_cpu.qualify(self.root, path, digest)["status"], "passed")
+        with self.assertRaisesRegex(ValueError, "historical grading only"):
+            q2_cpu.check_inputs_for_launch(self.root, path, digest)
+        packet["owner_job_runner"]["sha256"] = "0" * 64
+        q2_cpu.save(path, packet)
+        with self.assertRaisesRegex(ValueError, "owner Job runner changed"):
+            q2_cpu.qualify(self.root, path, q2_cpu.digest(path))
 
     def test_completed_arithmetic_uses_the_same_grader_without_admitting_unicode(self):
         path, packet = self.packet()

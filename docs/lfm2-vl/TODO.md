@@ -16,18 +16,12 @@ were verified. Completed release proof is in
 
 ### Separate follow-up — LFM2.5-24B-A2B QAD qualification
 
-1. **Rebind production CPU qualification to a clean Release build.**
-   The [`d9816038` result](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-tiled-env-successor-20261202/attempt/qualification-receipt.json)
-   applies to its local Release binary. Rebuild and seal the exact
-   support candidate before a fresh arithmetic-first run. `e3be2025`
-   and `d9816038` are consumed.
-2. **Qualify sealed QAD-Q2 CUDA packet `35896e70` on the RTX 4090.**
-   Bind a fresh launch grant, host admission and a measured VRAM ceiling
-   to the [inert packet](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-cuda-components-20261202/inert-packet/packet.json).
-   Grade arithmetic against retained `d9816038` CPU results before
-   Unicode. Both cases require exact top IDs and reset, the existing
-   error ceilings, packed expert residency and clean Job release.
-   [Qualification runbook](../lfm2-moe/QUALIFICATION.md#qad-q2-cuda-qualification).
+1. **Qualify `680153ad` on the RTX 4090 after owner admission.** Review
+   the [observed device and launch inputs](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r22-recheck-20261202/cuda-windows-admission-review.json).
+   Bind the exclusive slot, approved desktop GPU clients and VRAM limits.
+   Run arithmetic then Unicode against `d9816038`; require exact top IDs
+   and reset, the pinned logit limits, both Job cleanups and measured
+   VRAM release. [Runbook](../lfm2-moe/QUALIFICATION.md#qad-q2-cuda-qualification).
 
 ### LFM2.5-230M task preservation and ternary follow-up
 
@@ -610,3 +604,7 @@ AI-edited: 2026-12-01 | agent=Codex/root | task=qad-q2-dense-down-replay | chang
 AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-r21-cpu-qualification | change=close the CPU run and queue source review and packed CUDA proof
 AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-r21-source-scope | change=bind local proof and the separate CPU code candidate
 AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-cuda-components | change=record packed CUDA component proof and production gate
+AI-edited: 2026-12-02 | agent=Codex/root | task=r22-qad-q2-contracts | change=prioritize clean CPU qualification and the maintained CUDA packet
+AI-edited: 2026-12-02 | agent=Codex/root | task=r22-qualification-recheck | change=queue the sealed clean CPU run and the CUDA launch gate
+AI-edited: 2026-12-02 | agent=Codex/root | task=r22-cpu-cuda-work | change=record bounded qualification progress
+AI-edited: 2026-12-02 | agent=Codex/root | task=r22-cpu-successor-cuda-owner | change=close clean CPU parity and bind the CUDA admission path

@@ -350,25 +350,12 @@ normalization were exact. The first difference was `residual-2`
 at `[0, 0]` with maximum error `2.38419e-7` across that tensor.
 The Job exited cleanly. The isolated layer-2 replay reproduced
 both saved residuals exactly. All 148 selected expert IDs matched.
-R20's local CPU clamp matched all 148 selected weights. The layer-2
-residual maximum fell to `2.98023e-8`. The scoped CPU Q2_K tiled fold
-then matched all 227,328 gate values and every weighted expert value.
-The CPU slot-order merge matched all 75,776 values in each of the saved
-FFN and residual tensors. R21 closed the short-group half-tie boundary.
-On the local Release candidate, corrected packet `d9816038` passed both
-Windows CPU cases with all 16 top IDs and 112 selected logits exact.
-Prefill, cached decode and reset passed. The
-[CPU source review](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-cpu-scope-20261202/cpu-source-scope.json)
-isolated CPU code-only tree `d54f78c6`. Production acceptance stays
-bound to the exact binary that ran the two cases.
-The [packed CUDA component gate](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-cuda-components-20261202/component-receipt.json) passed all 31
-selected Windows tests on the RTX 4090. The [inert packet `35896e70`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-cuda-components-20261202/inert-packet/packet.json) awaits launch approval.
-[R21 CPU qualification](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-tiled-env-successor-20261202/attempt/qualification-receipt.json).
-[Slot-order replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r20-slot-merge-20261202/slot-merge-replay.json).
-[Router replay receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r20-router-20261202/router-replay.json).
-[Layer-2 FFN replay receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-layer2-ffn-20261202/summary.json).
-[R19 connected prefill receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r19-connected-20261202/trace-receipt.json).
-[R18 Windows repair proof](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r18-attention-repair-20261201/summary.json).
+R20 and R21 closed the QAD-Q2 CPU discrepancies. The clean Windows
+Release packet `6461ceb7` matched arithmetic, Unicode and reset exactly.
+The [MoE qualification record](../lfm2-moe/STATUS.md#r22-qualification-contracts)
+binds the CPU proof and the separate CUDA launch gate for `680153ad`.
+The [completed history](../lfm2-moe/HISTORY.md#2026-12-02---clean-24b-qad-q2-cpu-qualification)
+retains the R18–R21 diagnostic receipts.
 
 The preceding upstream-sync publication is `5f094821fa7612bdeea156f729ba6de35cda3e5d`,
 including local merge `311d267b` of Candle 0.11.1 at
@@ -780,3 +767,7 @@ AI-edited: 2026-12-01 | agent=Codex/root | task=qad-q2-dense-down-replay | chang
 AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-r21-cpu-qualification | change=record the exact two-case Windows CPU qualification
 AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-r21-source-scope | change=bind local proof and the separate CPU code candidate
 AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-cuda-components | change=record packed CUDA component proof and production gate
+AI-edited: 2026-12-02 | agent=Codex/root | task=r22-qad-q2-contracts | change=record the exact CPU and CUDA qualification boundaries
+AI-edited: 2026-12-02 | agent=Codex/root | task=r22-qualification-recheck | change=record the rechecked CPU and CUDA packet identities
+AI-edited: 2026-12-02 | agent=Codex/root | task=r22-cpu-cuda-work | change=record bounded qualification progress
+AI-edited: 2026-12-02 | agent=Codex/root | task=r22-cpu-successor-cuda-owner | change=close clean CPU parity and bind the CUDA admission path

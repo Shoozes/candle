@@ -610,8 +610,38 @@ test passed. The tiny mixed GGUF retained all six packed matrices,
 matched top IDs, and replayed prefill and cached decode exactly after
 reset. Its cross-device maximum errors were `0.004195` for prefill and
 `0.004357` for cached decode under the existing `0.02` fixture tolerance.
-The [inert packet `35896e70`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-cuda-components-20261202/inert-packet/packet.json) awaits launch approval.
+The [original preparation `35896e70`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-cuda-components-20261202/inert-packet/packet.json) is retained with its original grader.
 [Component receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-cuda-components-20261202/component-receipt.json).
+
+### R22 qualification contracts
+
+The v2 CPU packet and Windows Job runner enforce and attest the pinned
+tiling environment before process creation. The historical `d9816038`
+arithmetic and Unicode logs regraded with exact selected logits and reset.
+The [clean `99a7a6dc` CPU Release binary](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r22-contracts-20261202/support-build-receipt.json)
+has its own source and lock binding. The [sealed CPU packet
+`4f6e2d76`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r22-recheck-20261202/cpu-candidate/packet.json) verifies its build receipt and clean snapshot separately
+from the live launch checkout. Its [arithmetic grade](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r22-recheck-20261202/cpu-attempt/arithmetic.json)
+passed all eight top IDs, 56 selected logits and both resets exactly.
+Both Jobs exited 0 and released. Fresh admission refused Unicode while
+temporary unverified Python processes were visible, even with both
+memory floors green. The [terminal](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r22-recheck-20261202/cpu-attempt/terminal.json)
+consumed that attempt. The [clean CPU successor `6461ceb7`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r22-recheck-20261202/cpu-successor/packet.json)
+then passed arithmetic and Unicode on the same Release executable.
+All 16 top IDs, 112 selected logits and four resets were exact. All four
+Jobs exited 0 and released under the existing caps.
+[Full grade](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r22-recheck-20261202/cpu-successor-attempt/full-grade.json).
+
+The maintained CUDA comparator authenticates the retained Candle CPU
+packet, terminal, binary and original Job logs. The [inert successor
+`680153ad`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r22-recheck-20261202/cuda-candidate/packet.json) binds that baseline and the current grading source.
+Grading writes each case receipt once. Packets `35896e70` and
+`85223b89` remain historical preparations. The
+[Windows owner](../../scripts/lfm2-vl/q2_cuda_windows.py) binds the
+reviewed RTX 4090 slot, UUID lock, resource checks and monitored Job to
+the arithmetic-first sequence. Model-free tests covered refusal, cleanup
+and live device sampling with a harmless child. The production packet
+still needs slot and VRAM approval.
 
 ## Implementation and retained proof
 
@@ -1724,3 +1754,7 @@ AI-edited: 2026-12-01 | agent=Codex/root | task=qad-q2-dense-down-replay | chang
 AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-r21-cpu-qualification | change=record the consumed attempt and exact CPU qualification
 AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-r21-source-scope | change=bind local proof and the separate CPU code candidate
 AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-cuda-components | change=record packed CUDA component proof and production gate
+AI-edited: 2026-12-02 | agent=Codex/root | task=r22-qad-q2-contracts | change=record the historical regrade, clean build, and sealed CUDA tooling
+AI-edited: 2026-12-02 | agent=Codex/root | task=r22-qualification-recheck | change=record the verified build binding and latest CUDA qualification boundary
+AI-edited: 2026-12-02 | agent=Codex/root | task=r22-cpu-cuda-work | change=record bounded qualification progress
+AI-edited: 2026-12-02 | agent=Codex/root | task=r22-cpu-successor-cuda-owner | change=close clean CPU parity and bind the CUDA admission path

@@ -1,5 +1,31 @@
 # LFM2-MoE completed work
 
+## 2026-12-02 - Clean 24B QAD-Q2 CPU qualification
+
+On the Windows Release executable built from `99a7a6dc`, packet `6461ceb7`
+matched all 16 top IDs and 112 selected logits against the pinned llama.cpp
+reference. Prefill, cached decode and reset passed in both cases. Four Jobs
+exited 0 and released. The separately tested Windows CUDA owner binds
+arithmetic-first sequencing to a UUID lock and sampled device memory.
+Production CUDA packet `680153ad` awaits its own admitted slot.
+[CPU grade](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r22-recheck-20261202/cpu-successor-attempt/full-grade.json).
+
+Earlier CPU diagnostics and replay evidence:
+
+R20's local CPU clamp matched all 148 selected weights. The layer-2
+residual maximum fell to `2.98023e-8`. The scoped CPU Q2_K tiled fold
+then matched all 227,328 gate values and every weighted expert value.
+The CPU slot-order merge matched all 75,776 values in each of the saved
+FFN and residual tensors. R21 closed the short-group half-tie boundary.
+On the local Release candidate, corrected packet `d9816038` passed both
+Windows CPU cases with all 16 top IDs and 112 selected logits exact.
+[R21 CPU qualification](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-tiled-env-successor-20261202/attempt/qualification-receipt.json).
+[Slot-order replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r20-slot-merge-20261202/slot-merge-replay.json).
+[Router replay receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r20-router-20261202/router-replay.json).
+[Layer-2 FFN replay receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-layer2-ffn-20261202/summary.json).
+[R19 connected prefill receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r19-connected-20261202/trace-receipt.json).
+[R18 Windows repair proof](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r18-attention-repair-20261201/summary.json).
+
 ## 2026-11-18 - Candle frozen CPU and RTX 4090 qualification
 
 Shared-input replays proved the Q4_K expert down dispatch and the single-row
@@ -1568,3 +1594,4 @@ AI-edited: 2026-11-18 | agent=Codex/root | task=portfolio-dropin | change=retain
 AI-edited: 2026-11-18 | agent=Codex/root | task=moe-unicode-position2 | change=archive the shared-input Q6_K and weight-sum controls with the eight-position replay
 AI-edited: 2026-11-18 | agent=Codex/root | task=moe-ordered-attention | change=archive ordered CUDA operator proof and both production outcomes
 AI-edited: 2026-11-18 | agent=Codex/root | task=moe-frozen-qualification | change=retain both final packets and their exact frozen results
+AI-edited: 2026-12-02 | agent=Codex/root | task=r22-closeout | change=retain the exact clean CPU qualification

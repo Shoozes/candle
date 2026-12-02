@@ -1164,7 +1164,7 @@
       ]
     },
     "workflow__lfm2_moe_qualification": {
-      "description": "LFM2-MoE status, frozen cases and pinned llama.cpp/Candle parity. Covers the retained Q4 CPU/RTX 4090 proof and the inert QAD-Q2 Windows CPU profile. Read feature__lfm2_moe for implementation.",
+      "description": "LFM2-MoE status, frozen cases and pinned llama.cpp/Candle parity for the Q4 and QAD-Q2 CPU profiles. Read workflow__lfm2_moe_qad_q2_cuda for the retained-Candle-CPU comparator and feature__lfm2_moe for implementation.",
       "status": "active",
       "paths": [
         "docs/lfm2-moe/QUALIFICATION.md",
@@ -1180,6 +1180,21 @@
         "tools/lfm2_moe/test_compare_probes.py",
         "tools/lfm2_moe/test_prepare_packet.py",
         "tools/lfm2_moe/test_q2_cpu.py"
+      ]
+    },
+    "workflow__lfm2_moe_qad_q2_cuda": {
+      "description": "QAD-Q2 RTX 4090 approval, arithmetic-first Windows Job sequencing and VRAM sampling, with the pinned CPU comparator and model-free controls.",
+      "status": "active",
+      "paths": [
+        "docs/lfm2-moe/QUALIFICATION.md",
+        "tools/lfm2_moe/compare_probes.py",
+        "tools/lfm2_moe/q2_cpu.py",
+        "tools/lfm2_moe/q2_cuda.py",
+        "tools/lfm2_moe/test_q2_cuda.py",
+        "scripts/lfm2-vl/q2-cuda-job.ps1",
+        "scripts/lfm2-vl/q2_cuda_sequence.py",
+        "scripts/lfm2-vl/q2_cuda_windows.py",
+        "scripts/lfm2-vl/test-q2-cuda-sequence.py"
       ]
     }
   },

@@ -50,7 +50,9 @@ param(
     [string]$StopEventName,
 
     [Parameter()]
-    [switch]$AllowCudaGraphs
+    [switch]$AllowCudaGraphs,
+
+    [switch]$QadQ2Reference
 )
 
 Set-StrictMode -Version Latest
@@ -471,7 +473,10 @@ function Get-JobPeakMemoryBytes {
 }
 
 function New-UnicodeEnvironmentBlock {
-    param([Parameter(Mandatory)][bool]$DisableCudaGraphs)
+    param(
+        [Parameter(Mandatory)][bool]$DisableCudaGraphs,
+        [Parameter(Mandatory)][bool]$RequireQadQ2Environment
+    )
 
     $environment = [Collections.Generic.SortedDictionary[string, string]]::new(
         [StringComparer]::OrdinalIgnoreCase
@@ -484,6 +489,20 @@ function New-UnicodeEnvironmentBlock {
     }
     else {
         [void]$environment.Remove("GGML_CUDA_DISABLE_GRAPHS")
+    }
+
+    $referenceValues = $null
+    if ($RequireQadQ2Environment) {
+        if (-not $environment.ContainsKey("GGML_CPU_TILED_MM") -or
+            -not $environment.ContainsKey("GGML_CPU_TILED_MM_FORCE") -or
+            $environment["GGML_CPU_TILED_MM"] -cne "1" -or
+            $environment["GGML_CPU_TILED_MM_FORCE"] -cne "0") {
+            throw "QAD-Q2 reference requires effective GGML_CPU_TILED_MM=1 and GGML_CPU_TILED_MM_FORCE=0"
+        }
+        $referenceValues = [ordered]@{
+            GGML_CPU_TILED_MM = $environment["GGML_CPU_TILED_MM"]
+            GGML_CPU_TILED_MM_FORCE = $environment["GGML_CPU_TILED_MM_FORCE"]
+        }
     }
 
     $entries = foreach ($entry in $environment.GetEnumerator()) {
@@ -499,7 +518,10 @@ function New-UnicodeEnvironmentBlock {
         [Runtime.InteropServices.Marshal]::FreeHGlobal($pointer)
         throw
     }
-    return $pointer
+    return [pscustomobject]@{
+        Pointer = $pointer
+        QadQ2ReferenceEnvironment = $referenceValues
+    }
 }
 
 function New-SuspendedProcess {
@@ -508,6 +530,7 @@ function New-SuspendedProcess {
         [Parameter(Mandatory)][string[]]$Arguments,
         [Parameter(Mandatory)][string]$Directory,
         [Parameter(Mandatory)][bool]$DisableCudaGraphs,
+        [Parameter(Mandatory)][bool]$RequireQadQ2Environment,
         [Parameter()][string]$CombinedLogPath,
         [Parameter(Mandatory)][bool]$OverwriteLog
     )
@@ -522,7 +545,8 @@ function New-SuspendedProcess {
     $startup = [CandleLfm2VlStartupInformation]::new()
     $startup.Size = [UInt32][Runtime.InteropServices.Marshal]::SizeOf($startup)
     $information = [CandleLfm2VlProcessInformation]::new()
-    $environment = New-UnicodeEnvironmentBlock -DisableCudaGraphs $DisableCudaGraphs
+    $environment = New-UnicodeEnvironmentBlock -DisableCudaGraphs $DisableCudaGraphs `
+        -RequireQadQ2Environment $RequireQadQ2Environment
     $logHandle = [IntPtr]::Zero
     $inputHandle = [IntPtr]::Zero
     try {
@@ -584,7 +608,7 @@ function New-SuspendedProcess {
                 [IntPtr]::Zero,
                 $inheritHandles,
                 $creationFlags,
-                $environment,
+                $environment.Pointer,
                 $Directory,
                 [ref]$startup,
                 [ref]$information
@@ -596,7 +620,7 @@ function New-SuspendedProcess {
         }
     }
     finally {
-        [Runtime.InteropServices.Marshal]::FreeHGlobal($environment)
+        [Runtime.InteropServices.Marshal]::FreeHGlobal($environment.Pointer)
         if ($inputHandle -ne [IntPtr]::Zero -and $inputHandle -ne [IntPtr]::new(-1)) {
             [void][CandleLfm2VlOracleJobNative]::CloseHandle($inputHandle)
         }
@@ -608,6 +632,7 @@ function New-SuspendedProcess {
         ProcessId = [int]$information.ProcessId
         ProcessHandle = $information.Process
         ThreadHandle = $information.Thread
+        QadQ2ReferenceEnvironment = $environment.QadQ2ReferenceEnvironment
     }
 }
 
@@ -685,6 +710,13 @@ function Write-OracleEvidence {
 }
 
 $resolvedExecutable = Get-ResolvedLeafPath -Path $FilePath -Label "oracle executable"
+# A reset replay by the maintained reference must enforce the profile even if
+# the caller omits the explicit switch.
+$requireQadQ2Environment = [bool]$QadQ2Reference -or (
+    [IO.Path]::GetFileNameWithoutExtension($resolvedExecutable) -eq "candle-lfm2-moe-reference" -and
+    $ArgumentList -ccontains "--reset-replay"
+)
+$runnerHash = (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash.ToLowerInvariant()
 $resolvedWorkingDirectory = Get-ResolvedDirectoryPath -Path $WorkingDirectory -Label "working directory"
 $resolvedEvidencePath = Get-EvidenceFullPath -Path $EvidencePath
 $resolvedLogPath = if ([string]::IsNullOrWhiteSpace($LogPath)) {
@@ -785,6 +817,7 @@ try {
     $nativeThreadHandle = [IntPtr]::Zero
     $jobAssigned = $false
     $startedSuspended = $false
+    $qadQ2ReferenceEnvironment = $null
     $assignedBeforeResume = $false
     $resumed = $false
     $childExitCode = $null
@@ -815,9 +848,11 @@ try {
             -Arguments $ArgumentList `
             -Directory $resolvedWorkingDirectory `
             -DisableCudaGraphs (-not [bool]$AllowCudaGraphs) `
+            -RequireQadQ2Environment $requireQadQ2Environment `
             -CombinedLogPath $resolvedLogPath `
             -OverwriteLog ([bool]$ForceLog)
         $nativeProcessHandle = $nativeProcess.ProcessHandle
+        $qadQ2ReferenceEnvironment = $nativeProcess.QadQ2ReferenceEnvironment
         $nativeThreadHandle = $nativeProcess.ThreadHandle
         $processId = $nativeProcess.ProcessId
         $startedSuspended = $true
@@ -986,6 +1021,7 @@ try {
         }
         $evidence = [ordered]@{
             contract = $contract
+            runner_sha256 = $runnerHash
             executable_path = $resolvedExecutable
             executable_bytes = [UInt64]$executableInfo.Length
             executable_sha256 = $executableHash
@@ -1028,6 +1064,9 @@ try {
             else {
                 $null
             }
+        }
+        if ($requireQadQ2Environment) {
+            $evidence["qad_q2_reference_environment"] = $qadQ2ReferenceEnvironment
         }
         try {
             Write-OracleEvidence -Evidence $evidence -Path $resolvedEvidencePath -Overwrite ([bool]$ForceEvidence)

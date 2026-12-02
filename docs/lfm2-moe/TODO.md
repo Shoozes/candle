@@ -23,10 +23,9 @@
 
 ## Remaining gates in order
 
-The local 24B QAD-Q2 R21 CPU candidate passed both cases and reset.
-The [QAD-Q2 queue](../lfm2-vl/TODO.md#separate-follow-up--lfm25-24b-a2b-qad-qualification)
-owns the exact CPU production binding and the separate CUDA checkpoint
-qualification. The RTX 4090 component gate passed.
+The 24B QAD-Q2 R21 CPU candidate and R22 clean CPU successor both
+passed arithmetic, Unicode and reset. The [QAD-Q2 queue](../lfm2-vl/TODO.md#separate-follow-up--lfm25-24b-a2b-qad-qualification)
+owns the separate RTX 4090 qualification and its admission.
 
 The frozen Candle supplier gate passed on one executable. The two pinned CPU
 references and all four Candle comparisons have release evidence.
@@ -161,3 +160,6 @@ AI-edited: 2026-12-01 | agent=Codex/root | task=qad-q2-dense-down-replay | chang
 AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-r21-cpu-qualification | change=advance the queue to CPU closeout and packed CUDA proof
 AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-r21-source-scope | change=bind local proof and the separate CPU code candidate
 AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-cuda-components | change=record packed CUDA component proof and production gate
+AI-edited: 2026-12-02 | agent=Codex/root | task=r22-qad-q2-contracts | change=point to the two source-bound production gates
+AI-edited: 2026-12-02 | agent=Codex/root | task=r22-qualification-recheck | change=point to the clean CPU proof and CUDA ordering gate
+AI-edited: 2026-12-02 | agent=Codex/root | task=r22-cpu-successor-cuda-owner | change=close clean CPU parity and bind the CUDA admission path

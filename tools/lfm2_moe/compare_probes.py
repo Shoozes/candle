@@ -46,7 +46,7 @@ def select_case(inputs, name, native_revision):
     return matches[0]
 
 
-def compare(reference, candidate, case, probe_ids, reference_revision, *, diagnostics=False):
+def _compare_records(reference, candidate, case, probe_ids, *, reference_revision=None, diagnostics=False):
     prompt = token_ids(case["prompt_ids"], "frozen prompt")
     forced = token_ids(case["forced_ids"], "frozen continuation")
     ids = token_ids(probe_ids, "frozen logit probes")
@@ -55,8 +55,6 @@ def compare(reference, candidate, case, probe_ids, reference_revision, *, diagno
             or any(type(position) is not int for position in positions)
             or positions != list(range(len(forced)))):
         raise ValueError("frozen probe positions or bounds are invalid")
-    if reference.get("reference_revision") != reference_revision:
-        raise ValueError("reference revision differs from the source lock")
     for label, record in (("reference", reference), ("candidate", candidate)):
         if record.get("teacher_forced") is not True:
             raise ValueError(f"{label} did not report a teacher-forced continuation")
@@ -89,11 +87,42 @@ def compare(reference, candidate, case, probe_ids, reference_revision, *, diagno
     if not all(math.isfinite(value) for value in differences):
         raise ValueError("nonfinite probe logit difference")
     result = dict(status="failed" if top1_error else "passed", case=case["name"], positions=len(forced),
-                  logits=len(differences), reference_revision=reference_revision, exact_top1=top1_error is None,
+                  logits=len(differences), exact_top1=top1_error is None,
                   max_absolute_logit_difference=max(differences),
                   rms_logit_difference=math.hypot(*differences) / math.sqrt(len(differences)))
+    if reference_revision is not None:
+        result["reference_revision"] = reference_revision
     if diagnostics:
         result.update(top1_error=top1_error, row_max_absolute=[max(row) for row in rows])
+    return result
+
+
+def compare(reference, candidate, case, probe_ids, reference_revision, *, diagnostics=False):
+    if reference.get("reference_revision") != reference_revision:
+        raise ValueError("reference revision differs from the source lock")
+    return _compare_records(reference, candidate, case, probe_ids, reference_revision=reference_revision,
+                            diagnostics=diagnostics)
+
+
+def compare_candle_cpu_cuda(cpu, cuda, case, probe_ids, *, diagnostics=False):
+    """Compare a retained Candle GGUF CPU trace with its CUDA candidate."""
+    if cpu.get("device") != "cpu" or cpu.get("backend") != "gguf":
+        raise ValueError("QAD-Q2 baseline is not a Candle GGUF CPU result")
+    if cuda.get("device") != "cuda" or cuda.get("backend") != "gguf":
+        raise ValueError("QAD-Q2 candidate is not a Candle GGUF CUDA result")
+    result = _compare_records(cpu, cuda, case, probe_ids, diagnostics=diagnostics)
+    result["comparison"] = "retained-candle-gguf-cpu-to-candle-gguf-cuda"
+    return result
+
+
+def compare_candle_cuda_reset(cuda, replay, case, probe_ids):
+    """Compare one CUDA trace with its in-process reset replay."""
+    if cuda.get("device") != "cuda" or cuda.get("backend") != "gguf":
+        raise ValueError("QAD-Q2 reset source is not a Candle GGUF CUDA result")
+    if replay.get("device") != "cuda" or replay.get("backend") != "gguf":
+        raise ValueError("QAD-Q2 reset replay is not a Candle GGUF CUDA result")
+    result = _compare_records(cuda, replay, case, probe_ids)
+    result["comparison"] = "candle-gguf-cuda-reset-replay"
     return result
 
 

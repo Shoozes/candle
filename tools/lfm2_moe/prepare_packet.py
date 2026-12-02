@@ -71,20 +71,25 @@ def main():
     p.add_argument('--reference-archive', type=Path)
     p.add_argument('--reference-build-cache', type=Path)
     p.add_argument('--reference-build-receipt', type=Path)
+    p.add_argument('--candle-build-receipt', type=Path)
+    p.add_argument('--candle-build-sha256')
     a = p.parse_args()
     root = Path(__file__).resolve().parents[2]
     q2_options = (a.profile_lock, a.model, a.reference_archive, a.reference_build_cache, a.reference_build_receipt)
+    candle_build = (a.candle_build_receipt, a.candle_build_sha256)
     if a.profile == 'qad-q2-cpu':
+        if bool(a.candle_build_receipt) != bool(a.candle_build_sha256):
+            p.error('supply both --candle-build-receipt and --candle-build-sha256')
         if not all(q2_options):
             p.error('qad-q2-cpu requires --profile-lock, --model, --reference-archive, '
                     '--reference-build-cache and --reference-build-receipt')
         from q2_cpu import prepare
         try:
             print(json.dumps(prepare(root, a), allow_nan=False))
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, KeyError) as error:
             p.exit(1, f"{error}\n")
         return
-    if any(q2_options):
+    if any(q2_options) or any(candle_build):
         p.error('Q2 inputs require the explicit qad-q2-cpu profile')
     inputs = root / 'tests/fixtures/lfm2_moe_tiny/qualification_inputs.json'
     data = json.loads(inputs.read_text(encoding='utf-8'))

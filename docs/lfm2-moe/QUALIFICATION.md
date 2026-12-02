@@ -102,6 +102,12 @@ python -B tools/lfm2_moe/prepare_packet.py `
   --reference-build-receipt $buildReceipt --output $packetDir
 ~~~
 
+For the clean support build, also pass `--candle-build-receipt` and
+`--candle-build-sha256` with the reviewed receipt path and digest. The
+preparer and prelaunch check bind the executable, Cargo, producer and
+Job records and verify the clean snapshot's file inventory. The launch
+checkout inventory binds the local protocol and is recorded separately.
+
 The preparer streams the full model hash, checks the directory prefix and
 records Candle's estimate at 512 positions. Header-only tokenization verifies
 both authored prompt ID sequences and continuation prefixes against the
@@ -152,10 +158,13 @@ model's cache and replays. The profile permits two CPU threads, a 512-position
 context, eight probe positions per child and zero retries. Position 0 is
 the prefill row. Positions 1–7 follow seven cached decode calls.
 
-For the pinned R21 reference build, bind `GGML_CPU_TILED_MM=1` and
-`GGML_CPU_TILED_MM_FORCE=0` to the approved controller and record their
-values before the first reference Job. In PowerShell, setting these
-process variables to `$null` can pass empty strings that GGML reads as zero.
+For each v2 reference child, apply the packet's exact `environment`
+and pass `-QadQ2Reference` to the owned runner. The runner checks
+`GGML_CPU_TILED_MM=1` and `GGML_CPU_TILED_MM_FORCE=0` in the environment
+block before creating the process. Its Job receipt binds both values
+and the runner hash. Grading requires an exact match. V1 packets like
+`d9816038` remain readable for historical grading using their bound
+runner bytes. Use a v2 packet for each fresh CPU launch.
 
 The initial 24 GiB Job ceiling accounts for the 9.54 GB source, the
 8,427,405,312-byte routed payload, and loader/cache/scratch headroom. The
@@ -224,14 +233,31 @@ prefill, cached decode and reset. The example accepts `--cuda 0` with
 `--reset-replay`, `--gguf` and `--context 512`. Its reset receipt records
 the selected backend and the retained expert count and bytes.
 
-The [inert packet `35896e70`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-cuda-components-20261202/inert-packet/packet.json) awaits launch approval.
-Use the qualified `d9816038` CPU logs as the exact comparator. Obtain
-fresh authorization and bind the owned launch, exclusive GPU slot and
-measured VRAM limit before execution. Grade arithmetic first with exact
-top IDs, exact reset, and maximum and RMS logit ceilings `0.25` and
-`0.08`. Only then run Unicode. Require `7,296` packed expert matrices
-with `8,427,405,312` packed bytes and keep GPU residency and Job cleanup
-evidence for both cases.
+The [inert successor `680153ad`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r22-recheck-20261202/cuda-candidate/packet.json)
+binds the retained `d9816038` Candle CPU receipts and the candidate CUDA
+executable. Use `tools/lfm2_moe/q2_cuda.py --prepare` with the exact CPU
+packet, terminal receipt and reviewed CUDA build hashes. The packet also
+binds the current Job runner and grading sources.
+
+Use [the Windows owner](../../scripts/lfm2-vl/q2_cuda_windows.py) with
+`--packet`, `--packet-sha256`, `--approval` and `--approval-sha256`.
+The reviewed `candle.qad-q2.cuda-slot-approval.v1` record binds one
+packet, one attempt, zero retries, the exclusive slot and expiry, RTX
+4090 UUID and driver, probe and tool digests, approved desktop client
+identities, minimum free VRAM, absolute device ceiling and release
+tolerance. The machine-wide UUID mutex covers both Jobs and grading.
+The owner checks host and GPU admission before each dispatch and uses
+the existing Job stop event when a sample crosses the ceiling. The
+arithmetic Job, residency and grade must pass before Unicode. Windows
+sampling measures total device memory. The model log binds the packed
+expert bytes separately. Run the model-free regression with
+`python -B scripts/lfm2-vl/test-q2-cuda-sequence.py`.
+
+The grader requires exact top IDs and reset, maximum and RMS logit
+ceilings `0.25` and `0.08`, and `7,296` packed expert matrices with
+`8,427,405,312` packed bytes. Retain measured GPU residency and Job
+cleanup for both cases. `q2_cuda.py --grade` remains the direct readback
+for a single case's Job evidence.
 
 ---
 AI-edited: 2026-11-13 | agent=Codex/root | task=lfm2-moe-prefill-review | change=document example package build inputs in the packet inventory
@@ -239,3 +265,8 @@ AI-edited: 2026-12-01 | agent=Codex/root | task=qad-q2-cpu-profile | change=reco
 AI-edited: 2026-12-01 | agent=Codex/root | task=qad-q2-packet-recheck | change=document prelaunch and grading readback with linked reference proof
 AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-r21-cpu-qualification | change=bind the reference tiling environment before launch
 AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-cuda-components | change=record packed CUDA component proof and production gate
+AI-edited: 2026-12-02 | agent=Codex/root | task=r22-qad-q2-contracts | change=document the versioned reference launch and evidence contract
+AI-edited: 2026-12-02 | agent=Codex/root | task=r22-qad-q2-contracts | change=document the exact retained-Candle-CPU CUDA workflow
+AI-edited: 2026-12-02 | agent=Codex/root | task=r22-qualification-recheck | change=document the support-build intake and the native ordering proof
+AI-edited: 2026-12-02 | agent=Codex/root | task=r22-cpu-cuda-work | change=record bounded qualification progress
+AI-edited: 2026-12-02 | agent=Codex/root | task=r22-cpu-successor-cuda-owner | change=close clean CPU parity and bind the CUDA admission path

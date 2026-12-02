@@ -1905,6 +1905,14 @@ reference and 9.62 GiB for Candle. The packet stopped on numerical
 disagreement. The evidence supports capacity-based admission for this
 bounded CPU case. [Capacity and parity receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cpu-capacity-20261201/summary.json).
 
+On R22 packet `4f6e2d76`, 16 freshly verified GenAce workers coexisted
+with both passing arithmetic Jobs. Two short-lived Python processes
+appeared during Unicode admission at 41.29 GiB physical and 47.67 GiB
+commit headroom. The consumed attempt stopped before Unicode, then
+postflight cleared. Schedule optional local Python checks outside the
+one-shot dispatch window and retain fresh worker identity checks before
+every child. [R22 terminal](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r22-recheck-20261202/cpu-attempt/terminal.json).
+
 ## F-0051: Managed Sandbox Denial Can Mimic a Broken Python Venv
 
 Status: Diagnosed and resolved as an execution-boundary false positive.
@@ -2144,7 +2152,9 @@ eight-row controls, including the ordinary result after the scoped call.
 R21 packet `e3be2025` repeated the empty-environment tiling failure.
 PowerShell passed an empty `GGML_CPU_TILED_MM` through the Job runner,
 and GGML treated it as zero. The saved layer-2 operands reproduced both
-schedules. Bind explicit `1` and force `0` in the launch receipt.
+schedules. The v2 packet binds explicit `1` and force `0`. The native
+runner checks its process environment before launch and records the
+effective pair. The grader checks the pair and runner hash.
 [Consumed attempt and model-free control](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r21-short-group-20261202/attempt/qualification-receipt.json).
 
 The later layer-5 arithmetic replay reproduced its full stock output.
@@ -2399,3 +2409,5 @@ AI-edited: 2026-11-18 | agent=Codex/root | task=moe-arithmetic-mixture | change=
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cpu-cap-admission | change=record measured Job peaks and fresh verified-worker admission
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-verified-workers | change=record when bounded CPU can admit verified workers without an empty census
 AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-r21-cpu-qualification | change=record the empty environment regression and model-free control
+AI-edited: 2026-12-02 | agent=Codex/root | task=r22-qad-q2-contracts | change=link the effective environment guard to the recorded tiling failure
+AI-edited: 2026-12-02 | agent=Codex/root | task=r22-cpu-cuda-work | change=record bounded qualification progress

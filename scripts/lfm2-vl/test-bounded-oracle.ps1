@@ -124,6 +124,68 @@ try {
     Assert-Condition ($normalLog -like "*bounded-stderr*") "normal log omitted stderr"
     Assert-Condition (-not $normal.stop_event_enabled -and -not $normal.stop_requested -and -not $normal.stop_applied) "default run changed stop behavior"
 
+    $previousTiled = $env:GGML_CPU_TILED_MM
+    $previousForce = $env:GGML_CPU_TILED_MM_FORCE
+    try {
+        $env:GGML_CPU_TILED_MM = "1"
+        $env:GGML_CPU_TILED_MM_FORCE = "0"
+        $referenceEvidence = Join-Path $testRoot "reference-environment.json"
+        $referenceLog = Join-Path $testRoot "reference-environment.log"
+        & $wrapper @common -QadQ2Reference `
+            -ArgumentList @("/d", "/c", 'echo %GGML_CPU_TILED_MM%:%GGML_CPU_TILED_MM_FORCE%') `
+            -EvidencePath $referenceEvidence -LogPath $referenceLog | Out-Null
+        $reference = Get-Content -LiteralPath $referenceEvidence -Raw | ConvertFrom-Json
+        Assert-Condition ((Get-Content -LiteralPath $referenceLog -Raw).Trim() -ceq "1:0") "child saw different QAD-Q2 settings"
+        Assert-Condition ($reference.qad_q2_reference_environment.GGML_CPU_TILED_MM -ceq "1") "missing effective tiling proof"
+        Assert-Condition ($reference.qad_q2_reference_environment.GGML_CPU_TILED_MM_FORCE -ceq "0") "missing effective force proof"
+        Assert-Condition ($reference.runner_sha256 -eq (Get-FileHash -LiteralPath $wrapper).Hash) "missing exact runner identity"
+        Assert-Condition ($reference.pid_absent_after_cleanup -eq $true) "reference control left a child present"
+
+        foreach ($case in @(
+            @{ Name = "missing"; Tiled = $null; Force = "0" },
+            @{ Name = "empty"; Tiled = ""; Force = "0" },
+            @{ Name = "contradictory"; Tiled = "1"; Force = "1" },
+            @{ Name = "disabled"; Tiled = "0"; Force = "0" }
+        )) {
+            $env:GGML_CPU_TILED_MM = $case.Tiled
+            $env:GGML_CPU_TILED_MM_FORCE = $case.Force
+            $refusal = Join-Path $testRoot ("reference-refusal-" + $case.Name + ".json")
+            $log = Join-Path $testRoot ("reference-refusal-" + $case.Name + ".log")
+            $rejected = $false
+            try {
+                & $wrapper @common -QadQ2Reference -ArgumentList @("/d", "/c", "exit /b 0") `
+                    -EvidencePath $refusal -LogPath $log | Out-Null
+            }
+            catch {
+                $rejected = $_.Exception.Message -like "*requires effective GGML_CPU_TILED_MM=1*"
+            }
+            Assert-Condition $rejected ("reference accepted " + $case.Name)
+            $proof = Get-Content -LiteralPath $refusal -Raw | ConvertFrom-Json
+            Assert-Condition ($null -eq $proof.pid -and -not $proof.started_suspended -and -not (Test-Path -LiteralPath $log)) `
+                ("reference created a process or opened its log for " + $case.Name)
+        }
+
+        $namedReference = Join-Path $testRoot "candle-lfm2-moe-reference.exe"
+        Copy-Item -LiteralPath $childPath -Destination $namedReference
+        $automatic = Join-Path $testRoot "reference-required-without-switch.json"
+        $rejected = $false
+        try {
+            & $wrapper -FilePath $namedReference -WorkingDirectory $testRoot -TimeoutSeconds 5 `
+                -MaxJobMemoryBytes 268435456 -ArgumentList @("/d", "/c", "exit /b 0", "--reset-replay") `
+                -EvidencePath $automatic | Out-Null
+        }
+        catch {
+            $rejected = $_.Exception.Message -like "*requires effective GGML_CPU_TILED_MM=1*"
+        }
+        $proof = Get-Content -LiteralPath $automatic -Raw | ConvertFrom-Json
+        Assert-Condition ($rejected -and $null -eq $proof.pid -and -not $proof.started_suspended) `
+            "native reset replay bypassed reference enforcement without the switch"
+    }
+    finally {
+        $env:GGML_CPU_TILED_MM = $previousTiled
+        $env:GGML_CPU_TILED_MM_FORCE = $previousForce
+    }
+
     $stopName = 'Local\CandleLfm2VlOracleStop-'+[guid]::NewGuid().ToString('N')
     $stopEvent = [Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,$stopName)
     $eventEvidence = Join-Path $testRoot 'event-stop.json'

@@ -48,9 +48,11 @@ release inventories, D1 proof and consumer pins remain unchanged.
 - `tools/lfm2_moe/prepare_packet.py`
 - `tools/lfm2_moe/prepare_qualification.py`
 - `tools/lfm2_moe/q2_cpu.py`
+- `tools/lfm2_moe/q2_cuda.py`
 - `tools/lfm2_moe/test_compare_probes.py`
 - `tools/lfm2_moe/test_prepare_packet.py`
 - `tools/lfm2_moe/test_q2_cpu.py`
+- `tools/lfm2_moe/test_q2_cuda.py`
 - `tools/lfm2_moe/verify_tokenizer.py`
 
 ## Shared hunk ownership
