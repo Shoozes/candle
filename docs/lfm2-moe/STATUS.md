@@ -674,6 +674,16 @@ Generic Q8_0 and neighboring Q4_K controls passed. The
 [repaired Windows build and inert packet `4d8de791`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cuda-arithmetic-successor-20261202/packet-readback.json)
 use published `e5ee67bb` plus the six proven ShortConv files. The same
 snapshot passed 31 MoE component tests and one ShortConv CUDA test.
+The [R24 retained execution audit](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r24-intake-20261202/build-execution-audit-final.json)
+linked both observed Cargo processes, the nested Job chain, the staged
+source and the selected CUDA binary. The standalone audit leaves the
+sealed grader in place. The new fresh-build verifier requires direct
+payload and named Job agreement, actual Cargo working directories, and
+linked executable identities. The
+[Windows MSVC capture fixture](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-provenance-publish-20261202/native-fixture/fixture-terminal.json)
+passed both Cargo phases, producer and Job cleanup. The repeat refused
+the cached executable. The first full fresh CUDA build will use that
+capture path.
 Production arithmetic awaits fresh approval and RTX 4090 admission.
 Unicode waits for a passing arithmetic grade and fresh admission.
 

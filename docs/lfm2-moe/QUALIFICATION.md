@@ -244,8 +244,8 @@ consumed this packet. Reset and VRAM release passed. Arithmetic parity
 failed, so Unicode remains gated on a fresh, repaired packet. The
 [stock-only predecessor `87a9877a`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r23-work-20261202/cuda-final/packet.json)
 and [original `680153ad` packet](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r22-recheck-20261202/cuda-candidate/packet.json)
-are archived preparations. Use `tools/lfm2_moe/q2_cuda.py --prepare` with
-the exact CPU packet, terminal and reviewed CUDA build hashes.
+are archived preparations. Use the fresh build verification and packet
+preparation command below for the next build.
 
 The [isolated layer-0 projection replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cuda-prefill-position0-20261202/localization.json)
 is the repair baseline. The [focused CUDA repair](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cuda-shortconv-repair-20261202/fixtures-terminal.json)
@@ -258,6 +258,57 @@ binds a locked offline Windows CUDA example and component tests from
 one Git-base snapshot plus the six proven ShortConv files. The grader
 rechecks those source bytes and retains the independent `d9816038` CPU
 baseline. The full arithmetic and Unicode criteria below still apply.
+
+Before requesting launch approval for a retained repaired build, run
+`python -B tools/lfm2_moe/verify_q2_cuda_build.py` with `--packet`,
+`--packet-sha256`, `--producer-job` and `--producer-job-sha256`.
+Use the nested `build-producer.job.json` from the same run. The audit
+joins the observed Cargo command and parent process chain to both Job
+receipts and checks the selected target and binary against the Cargo
+log. The log and Cargo source paths corroborate the working directory.
+The retained Job records omit a directly shared Job name and payload
+argv. The [R24 audit](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r24-intake-20261202/build-execution-audit-final.json)
+cross-checked this evidence for `4d8de791`.
+
+For a fresh ShortConv candidate build, copy the pinned Windows build
+producer and Job runner from the retained
+`qwen38-27b-text-preflight-20261127/artifacts` run into the new run
+directory. The original producer SHA-256 is
+`32e3365a39132cdae8f031445976047f24153dcf4d77c55343cc4a53e98b87b1`.
+The original Job runner SHA-256 is
+`6d057befc842e3949fc06fa4045b2d80b20d9ffcfb02185979307b382159b9a9`. Apply
+[the capture patch](../../tools/lfm2_moe/q2_cuda_build_owner.patch) to the
+copies with `git -c core.autocrlf=false -C <run> apply --no-index <absolute-patch>`.
+The verifier requires the exact patched tool hashes. The patch records
+the named Job, the command it assigned, and the producer's observed
+parent and payload without changing launch, resource or cleanup policy.
+
+Reuse the pinned MSVC, SDK, Rust and CUDA environment from the
+[repaired build bootstrap](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cuda-arithmetic-successor-20261202/build-bootstrap.ps1).
+Point the producer at the direct Python payload in the
+[Windows fixture command](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-provenance-publish-20261202/native-fixture/run-fixture.ps1).
+Use a separate, verified Git-free source snapshot and fresh absolute paths
+for `--capture`, `--source`, `--cargo` and `--log`. The payload runs the
+two fixed locked, offline, two-job Cargo commands and records each actual
+invocation, working directory, exit, linked artifact and running payload
+hash. Reuse dependency outputs when appropriate, but use a target with
+no cached selected example or component executable. Bind the Windows
+producer and its named Job report as `producer` and `job`, the payload
+script as `build`, and the capture JSON as `execution` in the usual
+repaired build receipt. Keep the linked outputs, retained executable,
+component proof and complete Cargo log available.
+
+Run `python -B tools/lfm2_moe/verify_q2_cuda_build.py --build-receipt
+<path> --build-sha256 <sha256> --cuda-binary <path>`. The verifier requires
+both Cargo artifacts, the exact source and lock, and independent Job,
+producer and payload agreement. To prepare the inert packet in the same
+call, include `--output`, `--cpu-packet`, `--cpu-packet-sha256`,
+`--cpu-receipt` and `--cpu-receipt-sha256`. Review that exact new packet
+before requesting launch approval. The
+[native fixture](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-provenance-publish-20261202/native-fixture/fixture-terminal.json)
+exercises capture and readback through the real MSVC and Job path with
+two tiny fixture targets. A repeat in the same target
+[refused the cached result](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-provenance-publish-20261202/native-fixture/cached-terminal.json).
 
 Use [the Windows owner](../../scripts/lfm2-vl/q2_cuda_windows.py) with
 `--packet`, `--packet-sha256`, `--approval` and `--approval-sha256`.

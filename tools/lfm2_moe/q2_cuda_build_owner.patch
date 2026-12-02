@@ -1,0 +1,29 @@
+--- a/windows_job_runner.py
++++ b/windows_job_runner.py
+@@ -552,6 +552,8 @@
+     )
+     payload = report_base(config)
+     payload.update({"started_at_utc": started, "owner_pid": os.getpid()})
++    if query_job_handoff:
++        payload.update(exact_job_name=query_job_name, command_argv=config.command)
+     kernel32: ctypes.WinDLL | None = None
+     handle: int | None = None
+     process: subprocess.Popen[bytes] | None = None
+--- a/windows_build_owner.py
++++ b/windows_build_owner.py
+@@ -248,12 +248,14 @@
+             raise ValueError("explicit compiler differs from attested MSVC")
+         environment[key] = expected
+     result = {"schema": "edgesymbio.windows-build-owner.v1", "started_at": job.utc_now(),
+-              "owner_pid": os.getpid(), "toolchain": toolchain, "exact_job_name": query_job_name,
++              "owner_pid": os.getpid(), "assigned_child_pid": os.getppid(),
++              "payload_argv": args.command, "toolchain": toolchain, "exact_job_name": query_job_name,
+               "producer_sha256": digest(Path(__file__)), "job_runner_sha256": digest(Path(job.__file__)), "producer_termination": [],
+               "child_exit_code": None, "status": "failed", "natural_release_claimed": False}
+     code = job.JOB_SETUP_EXIT_CODE
+     try:
+         child = subprocess.Popen(args.command, env=environment)
++        result["payload_pid"] = child.pid
+         code = child.wait(timeout=max(0, deadline - time.monotonic()))
+         result["child_exit_code"] = code
+         with producer_job(kernel, query_job_name) as handle:

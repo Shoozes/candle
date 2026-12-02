@@ -1180,7 +1180,7 @@
       ]
     },
     "workflow__lfm2_moe_qad_q2_cuda": {
-      "description": "QAD-Q2 ShortConv repair receipt and packet provenance, retained CPU comparator, exact worker admission, arithmetic-first Windows Jobs, VRAM sampling and model-free tests. Load feature__lfm2_text for the shared mixer.",
+      "description": "QAD-Q2 ShortConv build capture and packet provenance, retained CPU comparator, exact worker admission, arithmetic-first Windows Jobs, VRAM sampling and model-free tests. Load feature__lfm2_text for the shared mixer.",
       "status": "active",
       "paths": [
         "docs/lfm2-moe/QUALIFICATION.md",
@@ -1188,6 +1188,9 @@
         "tools/lfm2_moe/q2_cpu.py",
         "tools/lfm2_moe/q2_cuda.py",
         "tools/lfm2_moe/test_q2_cuda.py",
+        "tools/lfm2_moe/q2_cuda_build_owner.patch",
+        "tools/lfm2_moe/test_verify_q2_cuda_build.py",
+        "tools/lfm2_moe/verify_q2_cuda_build.py",
         "scripts/lfm2-vl/q2-cuda-job.ps1",
         "scripts/lfm2-vl/q2_cuda_sequence.py",
         "scripts/lfm2-vl/q2_cuda_windows.py",

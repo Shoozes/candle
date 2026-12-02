@@ -364,6 +364,12 @@ projection values bit for bit. The [inert CUDA packet `4d8de791`](D:/Compact_Evi
 binds the exact repaired snapshot and verified CPU baseline. The next
 gate is approval and fresh admission for full arithmetic. Unicode
 requires a passing arithmetic grade and fresh admission.
+[R24 build execution audit](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r24-intake-20261202/build-execution-audit-final.json).
+The fresh-build provenance path now checks the exact Job, producer,
+payload, Cargo working directory and selected executables. It passed a
+[native fixture](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-provenance-publish-20261202/native-fixture/fixture-terminal.json)
+with two tiny Cargo targets, and a repeat refused the cached output.
+The first fresh CUDA build still needs its own receipt.
 [CUDA terminal](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r23-cuda-qualification-20261202/qualification-terminal.json).
 [Projection replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cuda-prefill-position0-20261202/localization.json).
 
