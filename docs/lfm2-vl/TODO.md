@@ -16,16 +16,22 @@ were verified. Completed release proof is in
 
 ### Separate follow-up — LFM2.5-24B-A2B QAD qualification
 
-1. **Qualify a fresh CPU successor for the dense down repair.** Bind the
-   executable to the repaired source, pinned QAD-Q2 model and frozen
-   packet inputs, and verify a fresh bounded host admission. The
-   isolated replay matched all 75,776 down and residual values.
-   Run arithmetic first and admit Unicode only after it passes.
-   Done when both cases have all eight probe rows, matching top IDs,
-   exact self-resets, the original maximum and RMS limits, packed
-   storage and clean Jobs. Keep the old attempts consumed.
-   [Layer 1 dense down replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-layer1-dense-replay-20261201/summary.json).
-2. Review RTX 4090 dispatch after CPU parity. Custom ternary and downstream
+1. **Route QAD-Q2 CPU Q8_0 attention to compact projections.**
+   Apply the scoped x86-64 F32 MoE route to Q/K/V and output. The
+   shared-input replay matched all nine checkpoints with either generic
+   tiling alone or explicit GGML Q8_0 activation. Reuse the existing
+   compact implementation and preserve the Q4_K/Q6_K and CUDA routes.
+   Done when the production CPU dispatch reproduces the exact retained
+   layer 2 attention output, focused tests cover both prompt prefill
+   and cached decode, and the locked Windows build and strict Clippy
+   pass. Reuse the existing Q4 control for unaffected dispatch.
+   [Layer 2 CPU replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r17-layer2-attention-20261201/summary.json).
+2. After the attention repair passes, qualify one new CPU packet.
+   Require eight probe rows per case, matching top IDs, exact
+   self-resets, the original maximum and RMS limits, packed storage and
+   clean Jobs. Admit Unicode only after arithmetic passes. Preserve all
+   consumed attempts.
+3. Review RTX 4090 dispatch after CPU parity. Custom ternary and downstream
    adoption have separate gates.
 
 ### LFM2.5-230M task preservation and ternary follow-up

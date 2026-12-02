@@ -296,9 +296,38 @@ maximum absolute error. The local x86-64 CPU F32 dense down repair
 keeps generic tiled matrix multiplication and uses the existing
 GGML Q8_0 activation policy. The repaired operator matched all
 75,776 down and residual values. The Windows gate passed 34 focused
-tests, the locked `lfm2-moe` example check and strict Clippy. The
-next gate is a fresh source-bound CPU arithmetic packet.
+tests, the locked `lfm2-moe` example check and strict Clippy.
 [Layer 1 dense down replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-layer1-dense-replay-20261201/summary.json).
+
+The R17 Windows CPU arithmetic qualification on `9c4ca309` consumed
+packet `4e87a536` once. Both Jobs exited 0 and reset exactly. The
+reference reproduced all retained logits and top IDs. Candle reported
+7,296 packed expert matrices totaling 8,427,405,312 bytes. Across the
+56 selected logits, maximum absolute error was `0.792271` against
+`0.25` and RMS was `0.302012` against `0.08`. The absolute limit first
+failed at prefill (`0.525183`). The first top-ID mismatch was at
+zero-based position 2 (reference `5141`, Candle `6986`). The grader
+exited 1 and the controller stopped before Unicode. CUDA remains held.
+[R17 CPU attempt receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cpu-attempt-r17-20261201/summary.json).
+
+The R17 Candle-only diagnostic reproduced all seven prefill logits and
+top ID `207` bit for bit. Its single Job exited 0 in 6.898 seconds at
+9.11 GiB peak Job memory. The controller exited 0 and both owned
+processes were released. Eight GenAce workers passed fresh admission.
+The 50 aligned checkpoints include the restored `residual-14`.
+The layer 0 and 1 residuals and `mixer_norm-2` matched exactly. The first
+difference was the layer 2 attention output, `mixer_output-2`, at
+`0.001160603` maximum absolute error and `7.30819e-5` RMS.
+[R17 CPU trace and retained operands](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r17-prefill-trace-20261201/summary.json).
+
+The layer 2 CPU replay reproduced both retained attention outputs
+bit for bit. With identical `mixer_norm-2` rows, stock Candle first
+differed in the Q/K/V Q8_0 projections. The x86 repack uses Q8_K
+activations. Generic tiling alone and the explicit GGML Q8_0 path each
+matched all nine reference checkpoints, including all 75,776 output
+values. Both builds and all three Jobs exited cleanly. The next gate is
+the scoped compact attention dispatch and a cached-decode regression.
+[Layer 2 CPU replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r17-layer2-attention-20261201/summary.json).
 
 The preceding upstream-sync publication is `5f094821fa7612bdeea156f729ba6de35cda3e5d`,
 including local merge `311d267b` of Candle 0.11.1 at

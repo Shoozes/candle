@@ -473,9 +473,37 @@ maximum absolute error. The local x86-64 CPU F32 dense down repair
 keeps generic tiled matrix multiplication and uses the existing
 GGML Q8_0 activation policy. The repaired operator matched all
 75,776 down and residual values. The Windows gate passed 34 focused
-tests, the locked `lfm2-moe` example check and strict Clippy. The
-next gate is a fresh source-bound CPU arithmetic packet.
+tests, the locked `lfm2-moe` example check and strict Clippy.
 [Layer 1 dense down replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-layer1-dense-replay-20261201/summary.json).
+
+The R17 Windows CPU arithmetic qualification on `9c4ca309` consumed
+packet `4e87a536` once. Both Jobs exited 0 and reset exactly. The
+reference reproduced all retained logits and top IDs. Candle reported
+7,296 packed expert matrices totaling 8,427,405,312 bytes. Across the
+56 selected logits, maximum absolute error was `0.792271` against
+`0.25` and RMS was `0.302012` against `0.08`. The absolute limit first
+failed at prefill (`0.525183`). The first top-ID mismatch was at
+zero-based position 2 (reference `5141`, Candle `6986`). The grader
+exited 1 and the controller stopped before Unicode. CUDA remains held.
+[R17 CPU attempt receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cpu-attempt-r17-20261201/summary.json).
+
+One Candle-only CPU trace on `9aacbfc5` reproduced the seven R17
+prefill logits and top ID on the same 37 tokens. Both owned processes
+released. Across 50 aligned checkpoints, `residual-1` and
+`mixer_norm-2` were exact. The first difference was the layer 2
+attention output at `0.001160603` maximum error and `7.30819e-5` RMS.
+The pinned header shows Q8_0 for all four layer 2 projections. The
+retained trace bounds the difference to attention.
+[R17 CPU trace and retained operands](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r17-prefill-trace-20261201/summary.json).
+
+The isolated Windows CPU replay reproduced the stock and pinned
+attention outputs bit for bit from the same 37 input rows and six
+packed/F32 tensor ranges. Stock Q, K and V differed first. The Auto
+x86 repack converts activations to Q8_K. The compact Q8_0 activation
+control matched all 2,368 saved blocks. Generic tiling alone and the
+explicit GGML-compatible path each matched all nine tensor checkpoints.
+The next gate is a scoped QAD-Q2 CPU Q8_0 attention dispatch.
+[Layer 2 CPU replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r17-layer2-attention-20261201/summary.json).
 
 ## Implementation and retained proof
 

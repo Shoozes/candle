@@ -23,10 +23,11 @@
 
 ## Remaining gates in order
 
-For the separate 24B QAD-Q2 line, the layer 1 dense down repair matches
-the pinned reference in the shared-input replay. The full CPU
-selected-logit gate remains open. The [QAD-Q2 qualification queue](../lfm2-vl/TODO.md#separate-follow-up--lfm25-24b-a2b-qad-qualification)
-owns the fresh arithmetic-first CPU successor.
+For the separate 24B QAD-Q2 line, the R17 shared-input replay reproduced
+the attention discrepancy and isolated the first difference to stock
+Q/K/V projection dispatch. The
+[QAD-Q2 qualification queue](../lfm2-vl/TODO.md#separate-follow-up--lfm25-24b-a2b-qad-qualification)
+owns the compact CPU Q8_0 repair and subsequent CPU gate.
 
 The frozen Candle supplier gate passed on one executable. The two pinned CPU
 references and all four Candle comparisons have release evidence.
