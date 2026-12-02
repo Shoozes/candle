@@ -237,13 +237,27 @@ prefill, cached decode and reset. The example accepts `--cuda 0` with
 `--reset-replay`, `--gguf` and `--context 512`. Its reset receipt records
 the selected backend and the retained expert count and bytes.
 
-The [R23 inert successor `fa4f3f94`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r23-verified-worker-20261202/cuda-final/packet.json)
-retains the `d9816038` CPU comparison, CUDA executable and component proof.
-It binds the current grader, owner, preflight and monitor bytes. The
+The [R23 packet `fa4f3f94`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r23-verified-worker-20261202/cuda-final/packet.json)
+binds the `d9816038` CPU comparison, CUDA executable, owner and grader.
+The [arithmetic attempt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r23-cuda-qualification-20261202/qualification-terminal.json)
+consumed this packet. Reset and VRAM release passed. Arithmetic parity
+failed, so Unicode remains gated on a fresh, repaired packet. The
 [stock-only predecessor `87a9877a`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r23-work-20261202/cuda-final/packet.json)
 and [original `680153ad` packet](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r22-recheck-20261202/cuda-candidate/packet.json)
 are archived preparations. Use `tools/lfm2_moe/q2_cuda.py --prepare` with
 the exact CPU packet, terminal and reviewed CUDA build hashes.
+
+The [isolated layer-0 projection replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cuda-prefill-position0-20261202/localization.json)
+is the repair baseline. The [focused CUDA repair](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cuda-shortconv-repair-20261202/fixtures-terminal.json)
+uses the packed Q8_0 encoder and CPU-ordered reduction across activation
+rows for F32 ShortConv input. On the retained 37 rows, all 2,368 scales,
+75,776 codes and 227,328 projected values matched the CPU reference.
+The one-row and three-row tail checks and neighboring Q4_K control
+also passed. The [repaired packet `4d8de791`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cuda-arithmetic-successor-20261202/packet-readback.json)
+binds a locked offline Windows CUDA example and component tests from
+one Git-base snapshot plus the six proven ShortConv files. The grader
+rechecks those source bytes and retains the independent `d9816038` CPU
+baseline. The full arithmetic and Unicode criteria below still apply.
 
 Use [the Windows owner](../../scripts/lfm2-vl/q2_cuda_windows.py) with
 `--packet`, `--packet-sha256`, `--approval` and `--approval-sha256`.
@@ -290,3 +304,8 @@ AI-edited: 2026-12-02 | agent=Codex/root | task=r22-cpu-cuda-work | change=recor
 AI-edited: 2026-12-02 | agent=Codex/root | task=r22-cpu-successor-cuda-owner | change=close clean CPU parity and bind the CUDA admission path
 AI-edited: 2026-12-02 | agent=Codex/root | task=r23-qad-q2-guards | change=record exact CUDA and build provenance evidence
 AI-edited: 2026-12-02 | agent=Codex/root | task=r23-cuda-worker-admission | change=document the packet-bound optional worker roster
+AI-edited: 2026-12-02 | agent=Codex/root | task=r23-24b-cuda-arithmetic | change=mark the one-shot packet consumed and link its terminal
+AI-edited: 2026-12-02 | agent=Codex/root | task=24b-qad-cuda-review | change=record the one-row CUDA contract and projection repair baseline
+AI-edited: 2026-12-02 | agent=Codex/root | task=24b-qad-cuda-shortconv-repair | change=record scoped CUDA projection proof and the next full arithmetic gate
+AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-cuda-arithmetic-successor | change=bind repaired CUDA candidate and approval gate
+AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-shortconv-publish | change=publish the scoped CUDA repair and exact packet preparation

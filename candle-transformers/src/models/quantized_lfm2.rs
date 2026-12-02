@@ -237,19 +237,25 @@ impl AttentionLayer {
 
 impl ShortConvLayer {
     fn forward(&mut self, xs: &Tensor, index_pos: usize) -> Result<Tensor> {
-        self.forward_with(xs, index_pos, QMatMul::forward, false)
+        self.forward_with(xs, index_pos, (QMatMul::forward, QMatMul::forward), false)
     }
 
     fn forward_with(
         &mut self,
         xs: &Tensor,
         index_pos: usize,
-        project: impl Fn(&QMatMul, &Tensor) -> Result<Tensor> + Copy,
+        (project_input, project_output): (
+            impl FnOnce(&QMatMul, &Tensor) -> Result<Tensor>,
+            impl FnOnce(&QMatMul, &Tensor) -> Result<Tensor>,
+        ),
         ordered_cpu_taps: bool,
     ) -> Result<Tensor> {
         let (b_sz, seq_len, hidden) = xs.dims3()?;
         let ordered_cpu_taps = ordered_cpu_taps && xs.device().is_cpu() && xs.dtype() == DType::F32;
-        let bcx = self.in_proj.forward_with(xs, project)?.transpose(1, 2)?;
+        let bcx = self
+            .in_proj
+            .forward_with(xs, project_input)?
+            .transpose(1, 2)?;
         let b = bcx.narrow(1, 0, hidden)?;
         let c = bcx.narrow(1, hidden, hidden)?;
         let x = bcx.narrow(1, 2 * hidden, hidden)?;
@@ -333,7 +339,7 @@ impl ShortConvLayer {
 
         conv_out = (c * &conv_out)?;
         let conv_out = conv_out.transpose(1, 2)?.contiguous()?;
-        self.out_proj.forward_with(&conv_out, project)
+        self.out_proj.forward_with(&conv_out, project_output)
     }
 }
 

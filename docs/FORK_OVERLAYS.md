@@ -274,6 +274,10 @@ Q4_K DS4 launcher and dispatch in `mmq_quantize.cu`, `ffi.rs`, and
 LFM2-MoE also owns the explicit CUDA Q8_K projection entry points for
 Q4_K and dense Q6_K in `quantized/mod.rs` and their shared dispatch in
 `quantized/cuda.rs`.
+LFM2-MoE also owns the batched CUDA Q8_0 ShortConv input projection,
+its ordered reduction and scoped F32 dispatch in `fast_mmvq.rs`,
+`mmvq_gguf.cu` and the corresponding `ffi.rs` launcher. The generic
+MMVQ and MMQ dispatch retain their existing ownership.
 
 The Qwen overlay owns the opt-in single-row GGML-order Q4_K CUDA fold in
 `candle-kernels/src/quantized.cu` and its scoped dispatch in
@@ -314,3 +318,4 @@ publishing a newer Candle source snapshot does not require a consumer repin.
 AI-edited: 2026-11-10 | agent=Codex/root | task=lfm2-moe | change=register independent capability ownership and proof routes
 AI-edited: 2026-11-17 | agent=Codex/root | task=moe-cuda-shortconv | change=bind the crossed replay and Q4_K activation sum correction
 AI-edited: 2026-11-18 | agent=Codex/root | task=moe-candle-qualification | change=align the overlay registry with the frozen CPU and CUDA result
+AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-shortconv-publish | change=publish the scoped CUDA repair and exact packet preparation

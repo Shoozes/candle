@@ -60,7 +60,9 @@ release inventories, D1 proof and consumer pins remain unchanged.
 - `candle-core/src/quantized/cuda.rs`
 - `candle-core/src/quantized/mod.rs`
 - `candle-core/src/quantized/fast_mmq.rs`
+- `candle-core/src/quantized/fast_mmvq.rs`
 - `candle-kernels/src/ffi.rs`
+- `candle-kernels/src/mmvq_gguf.cu`
 - `candle-kernels/src/mmq_gguf/mmq_quantize.cu`
 - `Cargo.lock`
 - `candle-transformers/Cargo.toml`
@@ -89,7 +91,10 @@ MoE owns the Q4_K CUDA matrix-matrix activation sum correction, including
 the fallback Q8_1 regression and the fast MMQ DS4 launcher and dispatch.
 It also owns the explicit Q8_K projection used by its Q4_K ShortConv
 and dense gate/up paths and by dense Q6_K down.
+MoE also owns the packed CUDA Q8_0 ShortConv input projection and
+its batched CPU-order reduction and activation-byte regression.
 
 ---
 AI-edited: 2026-11-12 | agent=Codex/root | task=lfm2-moe-review | change=register the qualification packet inventory regression test
 AI-edited: 2026-11-17 | agent=Codex/root | task=moe-cuda-shortconv | change=bind the crossed replay and Q4_K activation sum correction
+AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-shortconv-publish | change=publish the scoped CUDA repair and exact packet preparation

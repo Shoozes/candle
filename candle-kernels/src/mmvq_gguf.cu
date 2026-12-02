@@ -885,24 +885,24 @@ mmvq_gguf_quantize_q8_1_f32(const float *__restrict__ x,
     return;
   }
   const int iy = blockDim.y * blockIdx.y + threadIdx.y;
-  const int i_padded = iy * kx_padded + ix;
+  const size_t i_padded = size_t(iy) * kx_padded + ix;
 
   block_q8_1 *y = (block_q8_1 *)vy;
-  const int ib = i_padded / QK8_1;
+  const size_t ib = i_padded / QK8_1;
   const int iqs = i_padded % QK8_1;
 
-  const float xi = (ix < kx) ? x[iy * kx + ix] : 0.0f;
+  const float xi = (ix < kx) ? x[size_t(iy) * kx + ix] : 0.0f;
   float amax = fabsf(xi);
   float sum = xi;
 
   amax = warp_reduce_max_f32(amax);
   sum = warp_reduce_sum_f32(sum);
 
-  const float d = amax / 127.0f;
+  const float d = ggml_q8_0_activation ? __fdiv_rn(amax, 127.0f) : amax / 127.0f;
   const int8_t q = (amax == 0.0f)
                        ? 0
                        : (ggml_q8_0_activation
-                              ? (int8_t)__float2int_rn(xi * (127.0f / amax))
+                              ? (int8_t)__float2int_rn(__fmul_rn(xi, __fdiv_rn(127.0f, amax)))
                               : (int8_t)roundf(xi / d));
 
   y[ib].qs[iqs] = q;
@@ -1053,20 +1053,21 @@ extern "C" void launch_mmvq_gguf_quantize_q8_1_f32(const void *x, void *vy,
       (const float *)x, vy, kx, kx_padded, ggml_q8_0_activation);
 }
 
-// Q8_0 single-row path with the AVX2/FMA reduction order used by the scoped
+// Packed Q8_0 projection with the AVX2/FMA reduction order used by the scoped
 // GGML-compatible CPU projection. The activation is already Q8_1-packed with
 // Q8_0-compatible scale and bytes; its extra block sum is unused.
 extern "C" __global__ void mmvq_gguf_q8_0_cpu_order_f32(
     const block_q8_0 *__restrict__ weights,
     const block_q8_1 *__restrict__ activation, float *__restrict__ output,
-    int nblocks, int nrows) {
+    int nblocks, int nrows, int stride_col_y) {
   const int lane = threadIdx.x & 7;
-  const int row = blockIdx.x * (blockDim.x / 8) + threadIdx.x / 8;
+  const size_t row = size_t(blockIdx.x) * (blockDim.x / 8) + threadIdx.x / 8;
+  const block_q8_1 *input = activation + size_t(blockIdx.y) * stride_col_y;
   float acc = 0.0f;
   if (row < nrows) {
     for (int block = 0; block < nblocks; ++block) {
       const block_q8_0 &w = weights[row * nblocks + block];
-      const block_q8_1 &a = activation[block];
+      const block_q8_1 &a = input[block];
       const float d = __half2float(w.d) * __half2float(__low2half(a.ds));
       int sum = 0;
       for (int index = 0; index < 4; ++index) {
@@ -1082,17 +1083,17 @@ extern "C" __global__ void mmvq_gguf_q8_0_cpu_order_f32(
   const float s2 = __shfl_sync(0xffffffff, acc, base + 6) + __shfl_sync(0xffffffff, acc, base + 2);
   const float s3 = __shfl_sync(0xffffffff, acc, base + 7) + __shfl_sync(0xffffffff, acc, base + 3);
   if (lane == 0 && row < nrows) {
-    output[row] = (s0 + s2) + (s1 + s3);
+    output[size_t(blockIdx.y) * nrows + row] = (s0 + s2) + (s1 + s3);
   }
 }
 
 extern "C" void launch_mmvq_gguf_q8_0_cpu_order_f32(
     const void *weights, const void *activation, void *output, int kx,
-    int nrows, void *stream) {
-  dim3 grid((nrows + 31) / 32, 1, 1);
+    int nrows, int stride_col_y, int input_rows, void *stream) {
+  dim3 grid((unsigned(nrows) + 31) / 32, input_rows, 1);
   dim3 block(256, 1, 1);
   cudaStream_t s = static_cast<cudaStream_t>(stream);
   mmvq_gguf_q8_0_cpu_order_f32<<<grid, block, 0, s>>>(
       (const block_q8_0 *)weights, (const block_q8_1 *)activation,
-      (float *)output, kx / QK8_0, nrows);
+      (float *)output, kx / QK8_0, nrows, stride_col_y);
 }

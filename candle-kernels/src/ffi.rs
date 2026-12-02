@@ -460,6 +460,8 @@ extern "C" {
         output: *mut c_void,
         kx: i32,
         nrows: i32,
+        stride_col_y: i32,
+        input_rows: i32,
         stream: *mut c_void,
     );
 

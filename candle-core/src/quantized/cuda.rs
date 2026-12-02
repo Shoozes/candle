@@ -896,7 +896,7 @@ impl QCudaStorage {
                 return Ok(result);
             }
             if self.dtype == GgmlDType::Q8_0 && super::k_quants::ggml_q8_0_activation() {
-                crate::bail!("scoped GGML Q8_0 CUDA activation requires the F32 MMVQ path")
+                crate::bail!("scoped GGML Q8_0 CUDA activation requires contiguous F32 input in the ordered projection range")
             }
             if let Some(result) = super::fast_mmq::try_fwd(self, self_shape, storage, layout)? {
                 super::native_q8::record(2)?;

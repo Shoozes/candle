@@ -1,15 +1,18 @@
 """Prepare and grade a serial, inert QAD-Q2 Candle CPU-to-CUDA packet."""
 import argparse
 from datetime import datetime, timezone
+from hashlib import sha1
 import json
 import math
 from pathlib import Path
 import re
+import subprocess
 
 from compare_probes import compare_candle_cpu_cuda, compare_candle_cuda_reset
 import q2_cpu as q
 
 PACKET_SCHEMA = "candle.lfm2-moe.qad-q2-cuda-packet.v2"
+REPAIRED_BUILD_SCHEMA = "candle.lfm2-moe.qad-q2-cuda-shortconv-build.v1"
 CPU_PACKET_SHA256 = "d98160381ac74872fa7ef5dbb5665664f95714e5c2963c2992ac246113a26a39"
 CPU_RECEIPT_SHA256 = "0b70efadb177fa966c55fc4522f1ad504943ba4435db23e352b6f4e56708ccd6"
 CPU_BASE = "228dda4b308f680e4a8126451646921df0c1b67b"
@@ -33,6 +36,14 @@ CUDA_COMPONENT_TESTS = {
 }
 CUDA_ENVIRONMENT = {"CUDA_MODULE_LOADING": "LAZY", "HF_HUB_OFFLINE": "1",
                     "CANDLE_DEQUANTIZE_ALL": "0", "CANDLE_DEQUANTIZE_ALL_F16": "0"}
+SHORTCONV_REPAIR_PATHS = {
+    "candle-core/src/quantized/cuda.rs",
+    "candle-core/src/quantized/fast_mmvq.rs",
+    "candle-kernels/src/ffi.rs",
+    "candle-kernels/src/mmvq_gguf.cu",
+    "candle-transformers/src/models/quantized_lfm2.rs",
+    "candle-transformers/src/models/quantized_lfm2/mixer.rs",
+}
 
 
 def require(condition, message):
@@ -92,13 +103,76 @@ def verify_cpu(root, packet_path, packet_sha256, receipt_path, receipt_sha256):
     return packet, profile, inputs, lock, terminal, replay
 
 
+def verify_shortconv_source(root, build, inventory):
+    source = q.read_bound_json(build["source"], "CUDA repaired build source")
+    base = build["base"]
+    require(isinstance(base, str) and re.fullmatch(r"[0-9a-f]{40}", base),
+            "CUDA repaired build requires a full Git base")
+    resolved = subprocess.run(["git", "--no-optional-locks", "rev-parse", "--verify", f"{base}^{{tree}}"],
+                              cwd=root, capture_output=True, text=True)
+    require(resolved.returncode == 0 and source["base"] == base and source["tree"] == resolved.stdout.strip(),
+            "CUDA repaired build source does not match its Git base tree")
+
+    repair = q.read_bound_json(source["repair"], "isolated ShortConv repair")
+    require(repair.get("status") == "isolated-operator-verified" and repair.get("base") == base
+            and repair.get("tree") == source["tree"] and repair.get("full_model_inference") == 0
+            and repair.get("native_source_inventory") == source["repair_inventory"],
+            "CUDA source is not bound to the isolated ShortConv proof")
+    tested_path = Path(source["repair_inventory"]["path"])
+    tested_identity = q.identity(tested_path)
+    # The isolated proof recorded a path and SHA-256. Receipts may also carry the byte count.
+    require(source["repair_inventory"] in (tested_identity, {
+        "path": tested_identity["path"], "sha256": tested_identity["sha256"],
+    }), "isolated ShortConv source inventory changed")
+    tested = q.load(tested_path)["files"]
+    changes = source["changes"]
+    require(set(changes) == SHORTCONV_REPAIR_PATHS, "CUDA source must contain exactly the six ShortConv repair paths")
+
+    snapshot = Path(source["source"])
+    require(snapshot.is_absolute() and snapshot.is_dir() and snapshot.resolve() == snapshot
+            and not (snapshot / ".git").exists(), "CUDA repaired source snapshot is missing or moved")
+    snapshot_lock = bind(source["lock"], "CUDA repaired snapshot lock")
+    require(snapshot_lock == snapshot / "Cargo.lock"
+            and source["lock"]["sha256"] == repair["lock"]["sha256"] == build["lock"]["sha256"],
+            "CUDA repaired snapshot Cargo.lock differs")
+    entries = subprocess.check_output(["git", "--no-optional-locks", "ls-tree", "-r", "-z", base], cwd=root)
+    files = source["files"]
+    blobs = {}
+    for row in filter(None, entries.decode().split("\0")):
+        header, name = row.split("\t", 1)
+        mode, kind, oid = header.split()
+        require(kind == "blob" and mode in ("100644", "100755")
+                and not name.casefold().startswith((".git/", ".tools/.secrets/")),
+                f"unsupported CUDA repaired source entry: {name}")
+        blobs[name] = oid
+    actual = {path.relative_to(snapshot).as_posix() for path in snapshot.rglob("*") if not path.is_dir()}
+    require(set(changes) <= set(blobs) and actual == set(files) == set(blobs) == set(inventory)
+            and files == inventory,
+            "CUDA repaired build inventory does not cover the exact snapshot")
+    for name, oid in blobs.items():
+        path = snapshot / name
+        require(path.resolve() == path and path.is_file() and q.digest(path) == files[name],
+                f"CUDA repaired source snapshot changed: {name}")
+        if name in changes:
+            require(changes[name] == {"base_blob": oid, "sha256": tested[name]} and files[name] == tested[name],
+                    f"CUDA repaired source differs from the isolated proof: {name}")
+        else:
+            data = path.read_bytes()
+            if name == "Cargo.lock":
+                data = data.replace(b"\r\n", b"\n")
+            require(sha1(f"blob {len(data)}\0".encode() + data).hexdigest() == oid,
+                    f"CUDA repaired source includes another change: {name}")
+
+
 def verify_build(root, build_path, build_sha256, cuda_binary):
     build_path = Path(build_path)
     require(q.digest(build_path) == build_sha256, "reviewed CUDA example build receipt changed")
     build = q.load(build_path)
     require(build.get("status") == "passed" and build.get("model_runs") == 0,
             "CUDA example build is not a model-free successful build")
-    require(build.get("base") == CPU_BASE, "CUDA example build base differs from the retained CPU base")
+    repaired = build.get("schema") == REPAIRED_BUILD_SCHEMA
+    require(repaired or (build.get("schema") is None and build.get("base") == CPU_BASE),
+            "CUDA example build has neither the historical base nor a repaired-source receipt")
     for key in ("inventory", "lock", "components", "job", "producer", "log", "build"):
         bind(build[key], f"CUDA example {key}")
     require(Path(build["lock"]["path"]).resolve() == root / "Cargo.lock",
@@ -159,6 +233,15 @@ def verify_build(root, build_path, build_sha256, cuda_binary):
             and all(isinstance(name, str) and isinstance(digest, str)
                     and re.fullmatch(r"[a-f0-9]{64}", digest) for name, digest in inventory_by_path.items()),
             "CUDA source inventory has duplicate or malformed rows")
+    if repaired:
+        selected = q.read_bound_json(build["selection"], "CUDA artifact selection")
+        require(all(selected.get(key) == build[key]
+                    for key in ("base", "source", "binary", "inventory", "lock"))
+                and selected.get("build_job") == build["job"]
+                and selected.get("build_producer") == build["producer"]
+                and selected.get("build_log") == build["log"],
+                "CUDA selected artifact does not bind the repaired build")
+        verify_shortconv_source(root, build, inventory_by_path)
     return build, components, inventory_by_path
 
 

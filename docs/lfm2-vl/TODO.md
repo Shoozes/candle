@@ -16,16 +16,13 @@ were verified. Completed release proof is in
 
 ### Separate follow-up — LFM2.5-24B-A2B QAD qualification
 
-1. **Qualify `fa4f3f94` on the RTX 4090 after owner admission.** Revalidate
-   the [inert successor](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r23-verified-worker-20261202/cuda-final/packet.json).
-   Bind the exclusive slot, desktop GPU clients and VRAM limits. Use
-   stock controller-only admission or explicitly approve the exact
-   freshly verified GenAce worker identities for this attempt.
-   The [host-only readback](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r23-verified-worker-20261202/native-classifier-readback.json)
-   validated the worker option at the existing memory floors.
-   Run arithmetic before Unicode. Both cases must match top IDs and
-   complete exact reset against `d9816038`, meet the pinned logit limits,
-   and prove Job cleanup and VRAM release.
+1. **Requalify connected arithmetic before Unicode.** The
+   [inert CUDA packet `4d8de791`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cuda-arithmetic-successor-20261202/inert-packet/packet.json) binds the repaired Windows
+   build to CPU baseline `d9816038`. Obtain exact packet approval and a
+   fresh RTX 4090 slot and admission. Require exact top IDs and reset, logit errors
+   within `0.25` max and `0.08` RMS, packed residency, clean Job exit and
+   measured VRAM release. Unicode requires a passing arithmetic grade
+   and fresh admission. Packet `fa4f3f94` remains consumed.
    [Runbook](../lfm2-moe/QUALIFICATION.md#qad-q2-cuda-qualification).
 
 ### LFM2.5-230M task preservation and ternary follow-up
@@ -622,3 +619,9 @@ AI-edited: 2026-12-02 | agent=Codex/root | task=r23-qad-q2-guards | change=recor
 AI-edited: 2026-12-02 | agent=Codex/root | task=r23-readiness-review | change=order CUDA admission and the rebound 230M packet
 AI-edited: 2026-12-02 | agent=Codex/root | task=r23-cuda-worker-admission | change=queue the exact successor and its separate slot approval
 AI-edited: 2026-12-02 | agent=Codex/root | task=r13-w3-worker-admission | change=queue the verified-worker successor without consuming either packet
+AI-edited: 2026-12-02 | agent=Codex/root | task=r23-24b-cuda-arithmetic | change=queue arithmetic divergence localization after the consumed CUDA attempt
+AI-edited: 2026-12-02 | agent=Codex/root | task=24b-qad-cuda-prefill-boundary | change=advance the CUDA queue to a scoped ShortConv projection repair
+AI-edited: 2026-12-02 | agent=Codex/root | task=24b-qad-cuda-review | change=order encoding and reduction proof before connected qualification
+AI-edited: 2026-12-02 | agent=Codex/root | task=24b-qad-cuda-shortconv-repair | change=record scoped CUDA projection proof and the next full arithmetic gate
+AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-cuda-arithmetic-successor | change=bind repaired CUDA candidate and approval gate
+AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-shortconv-publish | change=publish the scoped CUDA repair and exact packet preparation

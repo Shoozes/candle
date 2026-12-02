@@ -645,14 +645,37 @@ from R22 is superseded for launch and remains intact.
 
 ### R23 CUDA launch and CPU support evidence
 
-The [inert successor `fa4f3f94`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r23-verified-worker-20261202/cuda-final/packet.json)
-binds the current Windows owner and retains the `d9816038` CPU comparison
-and CUDA binary. The [model-free native readback](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r23-verified-worker-20261202/native-classifier-readback.json)
-verified 14 GenAce workers and the exact controller at the existing host
-memory floors. The stock check refused the additional Python processes.
-The optional path requires packet-specific approval and a fresh exact
-worker roster. The packet still needs the exclusive slot, desktop GPU
-client review and VRAM limits before production dispatch.
+The [authorized RTX 4090 attempt `fa4f3f94`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r23-cuda-qualification-20261202/qualification-terminal.json)
+admitted 21 freshly verified GenAce workers and ran arithmetic against
+`d9816038`. The Job and monitor exited 0. The parity controller exited 1
+after the first top-ID mismatch at zero-based position 2 (CPU `5141`,
+CUDA `6986`). The 56 selected logits differed by up to `0.46935`
+with RMS `0.20756`, above the `0.25` and `0.08` limits. The
+position-0 maximum was already `0.38994`. Unicode did not dispatch.
+
+CUDA reset matched all eight selections and 56 logits exactly. The run
+retained 7,296 packed expert matrices (8,427,405,312 bytes). Device usage
+peaked at 10.08 GiB and returned within 56 MiB of baseline with a 512 MiB
+tolerance. The child, controller and RTX 4090 lock were released.
+
+The [isolated 37-row replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cuda-prefill-position0-20261202/localization.json)
+used the same prompt IDs and QAD-Q2 operands as the retained comparison.
+The component Rust library used the failed executable's CUDA kernel
+archive. Embeddings and layer-0 mixer RMSNorm matched exactly. The CPU
+input projection reproduced the retained reference exactly. The first
+differing output was `blk.0.shortconv.in_proj` at row 0, channel 0
+(`0x3e96492c` CPU and `0x3e9640d6` CUDA). The maximum delta was
+`0.0007851124`, and the same difference persisted on shared normalized
+inputs. Offline replay showed 2,368 different activation scales and
+78 different int8 codes under the compact Q8_0 and CUDA MMQ encoders.
+The [scoped ShortConv repair](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cuda-shortconv-repair-20261202/fixtures-terminal.json)
+matched CPU activation bytes and projected F32 bits at 1, 3 and 37 rows.
+Generic Q8_0 and neighboring Q4_K controls passed. The
+[repaired Windows build and inert packet `4d8de791`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cuda-arithmetic-successor-20261202/packet-readback.json)
+use published `e5ee67bb` plus the six proven ShortConv files. The same
+snapshot passed 31 MoE component tests and one ShortConv CUDA test.
+Production arithmetic awaits fresh approval and RTX 4090 admission.
+Unicode waits for a passing arithmetic grade and fresh admission.
 
 The [native readback](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r23-work-20261202/support-build-audit.json)
 verified all 1,600 snapshot files against the claimed Git tree, matched
@@ -1780,3 +1803,8 @@ AI-edited: 2026-12-02 | agent=Codex/root | task=r22-cpu-cuda-work | change=recor
 AI-edited: 2026-12-02 | agent=Codex/root | task=r22-cpu-successor-cuda-owner | change=close clean CPU parity and bind the CUDA admission path
 AI-edited: 2026-12-02 | agent=Codex/root | task=r23-qad-q2-guards | change=record exact CUDA and build provenance evidence
 AI-edited: 2026-12-02 | agent=Codex/root | task=r23-cuda-worker-admission | change=record model-free native admission proof and next CUDA gate
+AI-edited: 2026-12-02 | agent=Codex/root | task=r23-24b-cuda-arithmetic | change=record the consumed arithmetic attempt and its exact cleanup and comparison
+AI-edited: 2026-12-02 | agent=Codex/root | task=24b-qad-cuda-prefill-boundary | change=bind the CUDA prefill divergence to the retained ShortConv input projection
+AI-edited: 2026-12-02 | agent=Codex/root | task=24b-qad-cuda-shortconv-repair | change=record scoped CUDA projection proof and the next full arithmetic gate
+AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-cuda-arithmetic-successor | change=bind repaired CUDA candidate and approval gate
+AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-shortconv-publish | change=publish the scoped CUDA repair and exact packet preparation

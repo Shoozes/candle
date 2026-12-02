@@ -1180,7 +1180,7 @@
       ]
     },
     "workflow__lfm2_moe_qad_q2_cuda": {
-      "description": "QAD-Q2 CUDA admission, exact optional GenAce worker identities, arithmetic-first Windows Jobs and VRAM sampling, retained CPU comparator and model-free tests.",
+      "description": "QAD-Q2 ShortConv repair receipt and packet provenance, retained CPU comparator, exact worker admission, arithmetic-first Windows Jobs, VRAM sampling and model-free tests. Load feature__lfm2_text for the shared mixer.",
       "status": "active",
       "paths": [
         "docs/lfm2-moe/QUALIFICATION.md",

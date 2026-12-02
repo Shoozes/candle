@@ -5,11 +5,21 @@ use crate::models::quantized_lfm2_moe::cuda;
 use crate::models::quantized_lfm2_moe::{cpu, cpu_attention, project_q4_gemm_gemv};
 use candle::quantized::GgmlDType;
 
-fn uses_compact_q8_0(weight: &QMatMul, input: &Tensor) -> bool {
-    cfg!(target_arch = "x86_64")
-        && input.device().is_cpu()
-        && input.dtype() == DType::F32
+fn is_f32_q8_0(weight: &QMatMul, input: &Tensor) -> bool {
+    input.dtype() == DType::F32
         && matches!(weight, QMatMul::QTensor(packed) if packed.dtype() == GgmlDType::Q8_0)
+}
+
+fn uses_compact_q8_0(weight: &QMatMul, input: &Tensor) -> bool {
+    cfg!(target_arch = "x86_64") && input.device().is_cpu() && is_f32_q8_0(weight, input)
+}
+
+fn project_shortconv_input(weight: &QMatMul, input: &Tensor) -> Result<Tensor> {
+    #[cfg(feature = "cuda")]
+    if input.device().is_cuda() && is_f32_q8_0(weight, input) {
+        return weight.forward_ggml_q8_0(&input.contiguous()?);
+    }
+    project_shortconv(weight, input)
 }
 
 fn project_shortconv(weight: &QMatMul, input: &Tensor) -> Result<Tensor> {
@@ -167,7 +177,12 @@ impl Mixer {
                 crate::models::quantized_lfm2_moe::cuda_attention::forward,
             ),
             LayerKind::Attention(op) => op.forward(x, mask, position),
-            LayerKind::ShortConv(op) => op.forward_with(x, position, project_shortconv, true),
+            LayerKind::ShortConv(op) => op.forward_with(
+                x,
+                position,
+                (project_shortconv_input, project_shortconv),
+                true,
+            ),
         }
     }
 
@@ -252,6 +267,45 @@ mod tests {
                 expected.repeat(rows)
             );
         }
+        Ok(())
+    }
+
+    #[cfg(feature = "cuda")]
+    #[test]
+    fn cuda_q8_shortconv_input_projection_matches_cpu() -> Result<()> {
+        let block_bytes = GgmlDType::Q8_0.type_size();
+        let mut packed = vec![0; 2 * block_bytes];
+        for (index, block) in packed.chunks_exact_mut(block_bytes).enumerate() {
+            block[..2].copy_from_slice(&0x3c00u16.to_le_bytes());
+            block[3 + index] = 1;
+        }
+        let weight = |device| -> Result<_> {
+            let storage = QStorage::from_data(Cow::Borrowed(&packed), device, GgmlDType::Q8_0)?;
+            Ok(QMatMul::QTensor(Arc::new(QTensor::new(
+                storage,
+                (2, WIDTH),
+            )?)))
+        };
+        let cpu = weight(&Device::Cpu)?;
+        let device = Device::new_cuda(0)?;
+        let gpu = weight(&device)?;
+        let mut values = vec![0f32; 37 * WIDTH];
+        for (index, row) in values.chunks_exact_mut(WIDTH).enumerate() {
+            if index % 3 != 1 {
+                row[..3].copy_from_slice(&[127., 2.5 + index as f32, -2.5]);
+            }
+        }
+        let prefill = Tensor::from_vec(values, (1, 37, WIDTH), &Device::Cpu)?;
+        for rows in [1, 3, 37] {
+            let input = prefill.narrow(1, 0, rows)?;
+            let expected = project_shortconv_input(&cpu, &input)?;
+            let actual = project_shortconv_input(&gpu, &input.to_device(&device)?)?;
+            assert_eq!(actual.dims3()?, (1, rows, 2));
+            assert_eq!(bits(&expected)?, bits(&actual.to_device(&Device::Cpu)?)?);
+        }
+        let one = prefill.narrow(1, 0, 1)?.to_device(&device)?;
+        let generic = project_shortconv(&gpu, &one)?.to_device(&Device::Cpu)?;
+        assert_eq!(generic.flatten_all()?.to_vec1::<f32>()?, [3., -3.]);
         Ok(())
     }
 

@@ -168,6 +168,65 @@ class Q2CudaPacketTest(unittest.TestCase):
     def grade_stubs(self):
         return self.cpu_stubs()
 
+    def test_shortconv_snapshot_checks_proven_patch_and_rejects_extra_changes(self):
+        base, tree = "1" * 40, "2" * 40
+        snapshot = self.root / "snapshot"
+        paths = cuda.SHORTCONV_REPAIR_PATHS
+
+        def blob(data):
+            return hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest()
+
+        original_lock = b"locked\n"
+        self.lock_path.write_bytes(b"locked\r\n")
+        base_blobs = {name: blob(b"before repair\n") for name in paths}
+        base_blobs["Cargo.lock"] = blob(original_lock)
+        base_blobs["unchanged.rs"] = blob(b"unchanged\n")
+        for name in paths:
+            path = snapshot / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"isolated repair\n")
+        (snapshot / "Cargo.lock").write_bytes(self.lock_path.read_bytes())
+        (snapshot / "unchanged.rs").write_bytes(b"unchanged\n")
+        files = {name: q.digest(snapshot / name) for name in base_blobs}
+        tested = self.root / "tested.json"
+        tested.write_text(json.dumps({"files": files}), encoding="utf-8")
+        tested_pin = {"path": str(tested), "sha256": q.digest(tested)}
+        repair = self.root / "repair.json"
+        repair.write_text(json.dumps({
+            "status": "isolated-operator-verified", "base": base, "tree": tree,
+            "full_model_inference": 0, "native_source_inventory": tested_pin,
+            "lock": q.identity(self.lock_path),
+        }), encoding="utf-8")
+        source = {
+            "base": base, "tree": tree, "source": str(snapshot), "files": files,
+            "changes": {name: {"base_blob": base_blobs[name], "sha256": files[name]} for name in paths},
+            "repair": q.identity(repair), "repair_inventory": tested_pin,
+            "lock": q.identity(snapshot / "Cargo.lock"),
+        }
+        source_path = self.root / "snapshot.json"
+        entries = "".join(f"100644 blob {oid}\t{name}\0" for name, oid in base_blobs.items()).encode()
+
+        def verify():
+            source_path.write_text(json.dumps(source), encoding="utf-8")
+            build = {"base": base, "source": q.identity(source_path), "lock": q.identity(self.lock_path)}
+            cuda.verify_shortconv_source(self.root, build, files)
+
+        with patch.object(cuda.subprocess, "run", return_value=type("Result", (), {
+            "returncode": 0, "stdout": tree + "\n"})()), \
+             patch.object(cuda.subprocess, "check_output", return_value=entries):
+            verify()
+            unproven = sorted(paths)[0]
+            (snapshot / unproven).write_bytes(b"untested kernel change\n")
+            files[unproven] = q.digest(snapshot / unproven)
+            with self.assertRaisesRegex(ValueError, "differs from the isolated proof"):
+                verify()
+            (snapshot / unproven).write_bytes(b"isolated repair\n")
+            files[unproven] = q.digest(snapshot / unproven)
+            (snapshot / "unchanged.rs").write_bytes(b"unrelated edit\n")
+            files["unchanged.rs"] = q.digest(snapshot / "unchanged.rs")
+            with self.assertRaisesRegex(ValueError, "includes another change"):
+                verify()
+
     def test_compare_cuda_to_cpu_does_not_claim_llama_reference_revision(self):
         case = dict(name="arithmetic", prompt_ids=[3], forced_ids=[7, 8], probe_positions=[0, 1])
         baseline = dict(teacher_forced=True, tokens=[7, 8], probe_top1=[7, 8],

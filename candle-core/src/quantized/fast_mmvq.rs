@@ -18,6 +18,79 @@ fn pad(p: usize, q: usize) -> usize {
     p.div_ceil(q) * q
 }
 
+#[cfg(all(test, target_arch = "x86_64"))]
+mod tests {
+    use super::*;
+    use crate::backend::BackendDevice;
+    use crate::quantized::k_quants::{with_ggml_q8_0_activation, BlockQ8_0, GgmlType};
+    use candle_kernels::ffi;
+    use cudarc::driver::DevicePtrMut;
+
+    #[test]
+    fn scoped_q8_0_cuda_encoder_matches_cpu_bytes() -> Result<()> {
+        let dev = CudaDevice::new(0)?;
+        let width = 3 * Q8_1_BLOCK_SIZE;
+        let padded_width = pad(width, MATRIX_ROW_PADDING);
+        let mut input = vec![0f32; 37 * width];
+        for (index, row) in input.chunks_exact_mut(width).enumerate() {
+            row[..3].copy_from_slice(&[127., 2.5, -2.5]);
+            row[2 * Q8_1_BLOCK_SIZE] = 0.03191 * (index + 1) as f32;
+            row[2 * Q8_1_BLOCK_SIZE + 1] = -0.01008;
+        }
+        let mut expected = vec![BlockQ8_0::zeros(); input.len() / Q8_1_BLOCK_SIZE];
+        with_ggml_q8_0_activation(|| BlockQ8_0::from_float(&input, &mut expected));
+        assert_eq!(&expected[0].qs[..3], &[127, 2, -2]);
+        assert_eq!(expected[1].d.to_bits(), 0);
+        assert_eq!(expected[1].qs, [0; Q8_1_BLOCK_SIZE]);
+
+        let input = dev.clone_htod(&input)?;
+        let stream = dev.cuda_stream();
+        let blocks_per_row = padded_width / Q8_1_BLOCK_SIZE;
+        for rows in [1, 3, 37] {
+            let bytes = rows * blocks_per_row * Q8_1_TYPE_SIZE;
+            let mut output = unsafe { dev.alloc::<u8>(bytes)? };
+            {
+                let (input_ptr, _input_guard) = input.device_ptr(&stream);
+                let (output_ptr, _output_guard) = output.device_ptr_mut(&stream);
+                unsafe {
+                    ffi::launch_mmvq_gguf_quantize_q8_1_f32(
+                        input_ptr as *const _,
+                        output_ptr as *mut _,
+                        width as i32,
+                        padded_width as i32,
+                        rows as i32,
+                        stream.cu_stream() as *mut _,
+                        1,
+                    );
+                }
+            }
+            let actual = dev.clone_dtoh(&output)?;
+            for (row, blocks) in actual
+                .chunks_exact(blocks_per_row * Q8_1_TYPE_SIZE)
+                .enumerate()
+            {
+                for (index, block) in blocks.chunks_exact(Q8_1_TYPE_SIZE).enumerate() {
+                    let cpu = if index < 3 {
+                        expected[row * 3 + index].clone()
+                    } else {
+                        BlockQ8_0::zeros()
+                    };
+                    assert_eq!(
+                        block[..2],
+                        cpu.d.to_bits().to_le_bytes(),
+                        "row {row} block {index}"
+                    );
+                    assert!(
+                        block[4..].iter().copied().map(|q| q as i8).eq(cpu.qs),
+                        "row {row} block {index} codes"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Quant types supported by the fast MMVQ kernels.
 fn supports(dtype: GgmlDType) -> bool {
     matches!(
@@ -186,12 +259,23 @@ pub fn try_fwd(
     if ncols != k {
         return Ok(None);
     }
-    if b_size == 0 || b_size > MMVQ_MAX_BATCH {
+    let ggml_q8_0 = w_dtype == GgmlDType::Q8_0 && super::k_quants::ggml_q8_0_activation();
+    let max_rows = if ggml_q8_0 {
+        u16::MAX as usize // CUDA grid.y limit.
+    } else {
+        MMVQ_MAX_BATCH
+    };
+    if b_size == 0 || b_size > max_rows || (ggml_q8_0 && input_dtype != DType::F32) {
         return Ok(None);
     }
-    let ggml_q8_0 = w_dtype == GgmlDType::Q8_0 && super::k_quants::ggml_q8_0_activation();
-    if ggml_q8_0 && (b_size != 1 || input_dtype != DType::F32) {
-        return Ok(None);
+    if ggml_q8_0
+        && (k == 0
+            || !k.is_multiple_of(Q8_1_BLOCK_SIZE)
+            || k > i32::MAX as usize - MATRIX_ROW_PADDING
+            || nrows == 0
+            || nrows > i32::MAX as usize)
+    {
+        crate::bail!("ordered Q8_0 CUDA projection dimensions are out of range")
     }
 
     let (o1, o2) = match rhs_l.contiguous_offsets() {
@@ -313,6 +397,8 @@ pub fn try_fwd(
                         out_ptr,
                         k as i32,
                         nrows as i32,
+                        stride_col_y,
+                        b_size as i32,
                         stream_ptr,
                     );
                 } else {

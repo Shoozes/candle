@@ -351,7 +351,22 @@ both saved residuals exactly. All 148 selected expert IDs matched.
 R20 and R21 closed the QAD-Q2 CPU discrepancies. The clean Windows
 Release packet `6461ceb7` matched arithmetic, Unicode and reset exactly.
 The [MoE qualification record](../lfm2-moe/STATUS.md#r22-qualification-contracts)
-binds the CPU proof and the pending CUDA launch gate for `fa4f3f94`.
+binds the clean CPU proof.
+
+CUDA packet `fa4f3f94` consumed its attempt on arithmetic. Against
+`d9816038`, selected logits exceeded tolerance from position 0 and the
+first top-ID mismatch was at position 2. CUDA reset and VRAM release
+passed. Unicode remains gated on arithmetic parity. The isolated 37-row
+replay matched embeddings and mixer RMSNorm bit for bit and located the
+first difference at layer-0 `shortconv.in_proj` on shared input.
+The [bounded CUDA repair](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cuda-shortconv-repair-20261202/fixtures-terminal.json) matched all retained
+projection values bit for bit. The [inert CUDA packet `4d8de791`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cuda-arithmetic-successor-20261202/packet-readback.json)
+binds the exact repaired snapshot and verified CPU baseline. The next
+gate is approval and fresh admission for full arithmetic. Unicode
+requires a passing arithmetic grade and fresh admission.
+[CUDA terminal](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r23-cuda-qualification-20261202/qualification-terminal.json).
+[Projection replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cuda-prefill-position0-20261202/localization.json).
+
 The [completed history](../lfm2-moe/HISTORY.md#2026-12-02---clean-24b-qad-q2-cpu-qualification)
 retains the R18–R21 diagnostic receipts.
 
@@ -772,3 +787,8 @@ AI-edited: 2026-12-02 | agent=Codex/root | task=r22-cpu-successor-cuda-owner | c
 AI-edited: 2026-12-02 | agent=Codex/root | task=r23-qad-q2-guards | change=record exact CUDA and build provenance evidence
 AI-edited: 2026-12-02 | agent=Codex/root | task=r23-cuda-worker-admission | change=point current status to exact CUDA admission proof
 AI-edited: 2026-12-02 | agent=Codex/root | task=r13-w3-worker-admission | change=record verified 230M admission tooling and the unrun parity gate
+AI-edited: 2026-12-02 | agent=Codex/root | task=r23-24b-cuda-arithmetic | change=record the 24B CUDA arithmetic result and separate reset and release proof
+AI-edited: 2026-12-02 | agent=Codex/root | task=24b-qad-cuda-prefill-boundary | change=record the measured layer-0 ShortConv boundary
+AI-edited: 2026-12-02 | agent=Codex/root | task=24b-qad-cuda-shortconv-repair | change=record scoped CUDA projection proof and the next full arithmetic gate
+AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-cuda-arithmetic-successor | change=bind repaired CUDA candidate and approval gate
+AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-shortconv-publish | change=publish the scoped CUDA repair and exact packet preparation
