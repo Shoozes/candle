@@ -78,10 +78,14 @@ qualification receipts continue to use their original contract.
 
 1. Supply the complete local GGUF from the pinned LiquidAI revision, a
    locked offline CPU Release Candle `lfm2-moe.exe`, and the static CPU
-   reference probe. Keep the Candle build's inputs, toolchain and both
-   compiler and Job results with the executable digest. Use a distinct
-   executable path for the successor so previous packet bindings remain
-   available. Reuse the reference Release link if preparation verifies its
+   reference probe. Keep the Candle source inventory, Cargo lock,
+   toolchain and both compiler and Job results with the executable
+   digest. Read back the same build inputs before sealing and at launch.
+   For a repair-only result, use the reviewed base and attention patch
+   as the source inventory. Retain any other inputs explicitly included
+   in a broader build. The R18 component check used a debug executable.
+   Use a distinct Release executable path for qualification so previous
+   packet bindings remain available. Reuse the reference Release link if preparation verifies its
    executable, pinned archive, materialized sources, CMake cache and
    owned build receipts.
 2. Prepare a fresh packet directory. From the repository root, run the
@@ -156,10 +160,13 @@ headroom before each child. Keep the two GiB between the ceiling and admission
 floor, the 240-second child limit and the 1,020-second overall wall limit.
 Retain the host admission and enforce the overall deadline in the controller.
 Record the observed peak and release alongside the effective limits.
-For the owner-approved QAD-Q2 CPU attempt, use the fresh memory readings
-and model-process census. Unrelated Python and build activity is recorded
-and does not veto admission when both floors pass. Check for active MoE
-processes and rehash the planned executable before launch.
+Use fresh stock admission or the exception explicitly approved for the
+exact packet. After a stock refusal, apply only the approved exception.
+The R17 controller admitted freshly verified GenAce workers and
+required the build and model censuses to be clear. The earlier
+capacity-based run had its own approval for concurrent work. Record
+the admission decision, check for active MoE processes and rehash the
+planned executable before each launch.
 [F-0050 QAD-Q2 follow-up](../lfm2-vl/FAILURE_LOG.md#q-why-did-a-busy-host-block-the-24b-cpu-packet-with-ram-to-spare).
 
 After the two arithmetic Jobs, grade them before launching Unicode. Require

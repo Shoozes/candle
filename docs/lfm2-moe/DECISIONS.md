@@ -155,6 +155,23 @@ retain their existing schedules. The maintained Q4 release header
 declares two Q6_K dense down tensors.
 [Layer 1 dense down replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-layer1-dense-replay-20261201/summary.json).
 
+## CPU QAD-Q2 Q8_0 attention projections
+
+On x86-64 CPU F32, packed Q8_0 Q/K/V and output projections use the
+existing GGML activation operation. This selects 32-value compact
+activation blocks with the reference reciprocal and ties-to-even
+rounding. It bypasses the Auto x86 repack, which uses 256-value Q8_K
+activations. The shared-input witness also matches under generic tiling,
+but the explicit operation supplies the established rounding policy
+without a second mode override.
+
+The attention fallback keeps `DenseQ6KSingleRow` for Q/K/V and `Dense`
+for output. ShortConv, dense-down and CUDA retain their existing policies.
+The retained Q4_K_M header contains no Q8_0 attention weights. The
+authored 256-wide test exercises both repack-eligible prefill and decode.
+The tied Q8_0 head remains on generic tiling with default rounding.
+[Pinned dispatch inventory](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r18-attention-repair-20261201/dispatch-inventory.json).
+
 ## CUDA block RMSNorm
 
 Layer 1 in the selected GGUF is ShortConv. Crossing the repaired layer-0

@@ -16,22 +16,19 @@ were verified. Completed release proof is in
 
 ### Separate follow-up — LFM2.5-24B-A2B QAD qualification
 
-1. **Route QAD-Q2 CPU Q8_0 attention to compact projections.**
-   Apply the scoped x86-64 F32 MoE route to Q/K/V and output. The
-   shared-input replay matched all nine checkpoints with either generic
-   tiling alone or explicit GGML Q8_0 activation. Reuse the existing
-   compact implementation and preserve the Q4_K/Q6_K and CUDA routes.
-   Done when the production CPU dispatch reproduces the exact retained
-   layer 2 attention output, focused tests cover both prompt prefill
-   and cached decode, and the locked Windows build and strict Clippy
-   pass. Reuse the existing Q4 control for unaffected dispatch.
-   [Layer 2 CPU replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r17-layer2-attention-20261201/summary.json).
-2. After the attention repair passes, qualify one new CPU packet.
-   Require eight probe rows per case, matching top IDs, exact
-   self-resets, the original maximum and RMS limits, packed storage and
-   clean Jobs. Admit Unicode only after arithmetic passes. Preserve all
-   consumed attempts.
-3. Review RTX 4090 dispatch after CPU parity. Custom ternary and downstream
+1. **Locate the first connected mismatch in the repaired QAD-Q2 CPU prefill.**
+   Use a separately admitted Candle-only trace of the same 37 frozen
+   arithmetic IDs, with the R18 Release executable and unchanged model.
+   First reproduce the seven retained R18 prefill logits and top ID.
+   Verify the pinned reference and compare `residual-1`, then layer 2
+   `mixer_norm`, `mixer_output`, `after_mixer`, `ffn_norm`,
+   `ffn_output`, and the subsequent residual chain. Done when the
+   trace identifies the last bit-exact checkpoint and first mismatch
+   with its coordinate, or bounds the mismatch past the recorded taps.
+   Retain the trace and clean Job terminal before a patch or successor.
+   Packet `8c7fce4b` is consumed. Keep Unicode and CUDA held.
+   [R18 CPU qualification receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r18-cpu-20261201/qualification-receipt.json).
+2. Review RTX 4090 dispatch after CPU parity. Custom ternary and downstream
    adoption have separate gates.
 
 ### LFM2.5-230M task preservation and ternary follow-up

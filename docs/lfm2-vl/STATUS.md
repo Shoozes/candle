@@ -325,9 +325,25 @@ bit for bit. With identical `mixer_norm-2` rows, stock Candle first
 differed in the Q/K/V Q8_0 projections. The x86 repack uses Q8_K
 activations. Generic tiling alone and the explicit GGML Q8_0 path each
 matched all nine reference checkpoints, including all 75,776 output
-values. Both builds and all three Jobs exited cleanly. The next gate is
-the scoped compact attention dispatch and a cached-decode regression.
+values. Both builds and all three Jobs exited cleanly.
 [Layer 2 CPU replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r17-layer2-attention-20261201/summary.json).
+
+The local R18 mixer uses explicit GGML compact Q8_0 for Q/K/V/output
+with x86-64 CPU F32 input and packed Q8_0 weights. The synthetic
+fixture exercised VNNI Auto at 37 rows and one row and proved exact
+prefill, cached decode, KV state and reset on the repaired route. The
+production mixer matched all nine retained layer 2 checkpoints and all
+75,776 output values bit for bit. The locked Windows example build and
+strict Clippy passed. The retained operator proof uses a debug build.
+The locked offline R18 Release successor (`81bcb70d`) consumed packet
+`8c7fce4b` once with nine freshly verified GenAce workers. Both CPU
+Jobs exited cleanly, both resets were exact, and all eight top IDs
+matched. Arithmetic failed the selected-logit limits. Maximum error
+was `0.835190` and RMS was `0.289932`. Prefill exceeded the absolute
+limit at `0.468111`. Unicode and CUDA remain held. The next
+gate is a connected prefill trace on the repaired source.
+[R18 CPU qualification receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r18-cpu-20261201/qualification-receipt.json).
+[R18 Windows repair proof](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r18-attention-repair-20261201/summary.json).
 
 The preceding upstream-sync publication is `5f094821fa7612bdeea156f729ba6de35cda3e5d`,
 including local merge `311d267b` of Candle 0.11.1 at

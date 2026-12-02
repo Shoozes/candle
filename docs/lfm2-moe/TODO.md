@@ -23,11 +23,12 @@
 
 ## Remaining gates in order
 
-For the separate 24B QAD-Q2 line, the R17 shared-input replay reproduced
-the attention discrepancy and isolated the first difference to stock
-Q/K/V projection dispatch. The
+For the separate 24B QAD-Q2 line, the local compact CPU Q8_0 attention
+repair passed synthetic cache coverage and all nine retained layer 2
+checkpoints. R18 packet `8c7fce4b` was consumed on arithmetic and
+failed the logit limits. The
 [QAD-Q2 qualification queue](../lfm2-vl/TODO.md#separate-follow-up--lfm25-24b-a2b-qad-qualification)
-owns the compact CPU Q8_0 repair and subsequent CPU gate.
+owns the next connected prefill trace.
 
 The frozen Candle supplier gate passed on one executable. The two pinned CPU
 references and all four Candle comparisons have release evidence.

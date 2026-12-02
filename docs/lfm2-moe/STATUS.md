@@ -487,7 +487,8 @@ zero-based position 2 (reference `5141`, Candle `6986`). The grader
 exited 1 and the controller stopped before Unicode. CUDA remains held.
 [R17 CPU attempt receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cpu-attempt-r17-20261201/summary.json).
 
-One Candle-only CPU trace on `9aacbfc5` reproduced the seven R17
+One Candle-only CPU trace using executable SHA-256 prefix `9aacbfc5`
+reproduced the seven R17
 prefill logits and top ID on the same 37 tokens. Both owned processes
 released. Across 50 aligned checkpoints, `residual-1` and
 `mixer_norm-2` were exact. The first difference was the layer 2
@@ -502,8 +503,29 @@ packed/F32 tensor ranges. Stock Q, K and V differed first. The Auto
 x86 repack converts activations to Q8_K. The compact Q8_0 activation
 control matched all 2,368 saved blocks. Generic tiling alone and the
 explicit GGML-compatible path each matched all nine tensor checkpoints.
-The next gate is a scoped QAD-Q2 CPU Q8_0 attention dispatch.
 [Layer 2 CPU replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r17-layer2-attention-20261201/summary.json).
+
+R18 selects explicit GGML Q8_0 for the four CPU attention projections
+on x86-64 with F32 input and packed Q8_0 weights. The two fallback modes
+remain `DenseQ6KSingleRow` for Q/K/V and `Dense` for output. The
+maintained Q4_K_M header has only Q4_K and Q6_K attention projections.
+The authored fixture passed prefill, cached decode and reset, including
+the old Auto repack control on this Windows VNNI host. The production
+dispatch matched all nine pinned layer 2 checkpoints exactly.
+
+The R18 Windows CPU Release executable `81bcb70d` consumed packet
+`8c7fce4b` once. The reference reproduced the R17 arithmetic probe
+exactly. Both Jobs exited cleanly and reproduced their own resets.
+Candle held 7,296 packed expert matrices totaling 8,427,405,312 bytes
+and matched all eight top IDs. Across the 56 selected logits, maximum
+error was `0.835190` against `0.25`, and RMS was `0.289932` against
+`0.08`. The first absolute violation was prefill (`0.468111` for
+probe token 5140). The worst was the first cached decode row.
+The grader exited 1 before Unicode. CUDA remains held. The next
+trace must reproduce the R18 prefill before comparing layer 2 and
+later residuals on the connected path.
+[R18 CPU qualification receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r18-cpu-20261201/qualification-receipt.json).
+[R18 Windows repair proof](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r18-attention-repair-20261201/summary.json).
 
 ## Implementation and retained proof
 
