@@ -521,10 +521,35 @@ and matched all eight top IDs. Across the 56 selected logits, maximum
 error was `0.835190` against `0.25`, and RMS was `0.289932` against
 `0.08`. The first absolute violation was prefill (`0.468111` for
 probe token 5140). The worst was the first cached decode row.
-The grader exited 1 before Unicode. CUDA remains held. The next
-trace must reproduce the R18 prefill before comparing layer 2 and
-later residuals on the connected path.
+The grader exited 1 before Unicode. CUDA remains held.
 [R18 CPU qualification receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r18-cpu-20261201/qualification-receipt.json).
+
+The one-shot R19 Release trace `a46aa454` reproduced all seven R18
+prefill logits and top ID 207. At layer 2, the attention output,
+derived post-attention sum, and FFN normalization were bit-exact.
+The first differing `residual-2` value was at `[0, 0]`. Maximum
+error was `2.38419e-7` and RMS was `3.20090e-9`. Re-adding the
+captured Candle FFN output reproduced Candle's residual exactly.
+The standalone reference FFN output is missing from the retained
+capture. Later differences grow, including the maximum change
+from `0.005894` at layer 8 to `0.131487` at layer 9. These residuals
+locate comparison points. The Candle-only Job exited 0 and released
+its process.
+[R19 connected prefill receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r19-connected-20261202/trace-receipt.json).
+
+The offline FFN replay used the saved inputs and 293,077,248 bytes
+from five pinned GGUF tensor ranges. Candle reproduced its FFN output
+and residual exactly. Pinned GGML reproduced the reference residual
+once the Q4_K up/down banks used `CPU_REPACK`. Router logits, sigmoid,
+scores, all 148 IDs, gathered weights and raw sums matched. The first
+difference was the denominator on all 37 rows. GGML clamps at
+`2^-14`, while Candle adds `1e-6`. Both rules reproduced all 148
+of their own normalized weights. The Q2_K gate output also differed,
+and Q4_K up matched. Replacing only Candle's weights left 46,690
+of 75,776 residual values different. On the reference products and
+weights, Candle's expert-ID addition order still differed at 17,059
+values. The replay reconstructed both original residuals bit for bit.
+[Layer-2 FFN replay receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-layer2-ffn-20261202/summary.json).
 [R18 Windows repair proof](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r18-attention-repair-20261201/summary.json).
 
 ## Implementation and retained proof

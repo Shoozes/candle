@@ -328,8 +328,9 @@ matched all nine reference checkpoints, including all 75,776 output
 values. Both builds and all three Jobs exited cleanly.
 [Layer 2 CPU replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r17-layer2-attention-20261201/summary.json).
 
-The local R18 mixer uses explicit GGML compact Q8_0 for Q/K/V/output
-with x86-64 CPU F32 input and packed Q8_0 weights. The synthetic
+The R18 mixer published at `f3855c0e` uses explicit GGML compact Q8_0
+for Q/K/V/output with x86-64 CPU F32 input and packed Q8_0 weights.
+The synthetic
 fixture exercised VNNI Auto at 37 rows and one row and proved exact
 prefill, cached decode, KV state and reset on the repaired route. The
 production mixer matched all nine retained layer 2 checkpoints and all
@@ -340,9 +341,20 @@ The locked offline R18 Release successor (`81bcb70d`) consumed packet
 Jobs exited cleanly, both resets were exact, and all eight top IDs
 matched. Arithmetic failed the selected-logit limits. Maximum error
 was `0.835190` and RMS was `0.289932`. Prefill exceeded the absolute
-limit at `0.468111`. Unicode and CUDA remain held. The next
-gate is a connected prefill trace on the repaired source.
+limit at `0.468111`. Unicode and CUDA remain held.
 [R18 CPU qualification receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r18-cpu-20261201/qualification-receipt.json).
+
+The R19 connected Release trace reproduced the seven R18 prefill
+logits and top ID. Layer-2 attention, its residual sum and FFN
+normalization were exact. The first difference was `residual-2`
+at `[0, 0]` with maximum error `2.38419e-7` across that tensor.
+The Job exited cleanly. The isolated layer-2 replay reproduced
+both saved residuals exactly. All 148 selected expert IDs matched.
+Router normalization first differed at the denominator. Q2_K gate
+arithmetic and expert addition order also contributed. The next
+step is a scoped CPU QAD-Q2 normalization control.
+[Layer-2 FFN replay receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-layer2-ffn-20261202/summary.json).
+[R19 connected prefill receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r19-connected-20261202/trace-receipt.json).
 [R18 Windows repair proof](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r18-attention-repair-20261201/summary.json).
 
 The preceding upstream-sync publication is `5f094821fa7612bdeea156f729ba6de35cda3e5d`,

@@ -16,18 +16,17 @@ were verified. Completed release proof is in
 
 ### Separate follow-up — LFM2.5-24B-A2B QAD qualification
 
-1. **Locate the first connected mismatch in the repaired QAD-Q2 CPU prefill.**
-   Use a separately admitted Candle-only trace of the same 37 frozen
-   arithmetic IDs, with the R18 Release executable and unchanged model.
-   First reproduce the seven retained R18 prefill logits and top ID.
-   Verify the pinned reference and compare `residual-1`, then layer 2
-   `mixer_norm`, `mixer_output`, `after_mixer`, `ffn_norm`,
-   `ffn_output`, and the subsequent residual chain. Done when the
-   trace identifies the last bit-exact checkpoint and first mismatch
-   with its coordinate, or bounds the mismatch past the recorded taps.
-   Retain the trace and clean Job terminal before a patch or successor.
-   Packet `8c7fce4b` is consumed. Keep Unicode and CUDA held.
-   [R18 CPU qualification receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r18-cpu-20261201/qualification-receipt.json).
+1. **Prove a QAD-Q2 CPU router normalization correction.**
+   Keep the pinned layer-2 inputs and compare all 148 selected
+   weights against GGML's clamped denominator. Keep the maintained
+   Q4_K_M and CUDA routes in their existing scope. Done when the
+   focused production-path control matches all selected weights,
+   records the remaining residual error, and retains the separate
+   Q2_K gate and expert addition-order comparisons. Use those
+   witnesses before another whole-model CPU qualification.
+   R18 packet `8c7fce4b` and R19 trace `a46aa454` are consumed.
+   Unicode and CUDA remain held.
+   [Layer-2 FFN replay receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-layer2-ffn-20261202/summary.json).
 2. Review RTX 4090 dispatch after CPU parity. Custom ternary and downstream
    adoption have separate gates.
 
