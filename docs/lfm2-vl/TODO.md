@@ -22,15 +22,15 @@ were verified. Completed release proof is in
    2 and exceeded both logit limits. The position-0 prefill error was
    already `0.34599` max. The retained R19 trace matched the 37 token
    IDs, probe IDs and prefill top ID, but differed from `d9816038` by
-   `0.46811` max at position 0. Review the
-   [sealed CPU intake `a060486c`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-observer-20261203/cpu-prefill-intake.json),
-   then obtain a fresh CPU trace and verify exact agreement with the
-   qualified receipt before using its tensors. The bounded CUDA observer
+   `0.46811` max at position 0. The
+   [fresh CPU trace `a060486c`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-observer-20261203/cpu-trace-terminal.json)
+   matched all 37 tokens, seven position-0 logits and top ID `207`
+   exactly. Its 56 tensors are the bound CPU reference. The bounded CUDA observer
    preserves logits and cache on the
    [tiny native fixture](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-observer-20261203/fixture-terminal.json).
-   Bind a fresh CUDA trace-only packet with `--prefill-trace-layers 2`
-   under the existing caps. Require that its position-0 probes reproduce
-   the retained CUDA result.
+   After approval and fresh admission for `08d413e7`, run the bounded
+   two-layer trace and require its position-0 probes to reproduce the
+   retained CUDA result.
    Done when the paired trace reports the first differing tensor, or
    proves the observed layers match and names the next boundary.
    For eventual requalification, require all top IDs,
@@ -38,18 +38,16 @@ were verified. Completed release proof is in
    errors within `0.25` max and `0.08` RMS. Unicode requires passing
    arithmetic and fresh admission. Packets `547e7d5c`, `7887775c`
    and `fa4f3f94` are consumed.
-   [Runbook](../lfm2-moe/QUALIFICATION.md#qad-q2-cuda-qualification).
-
-2. **Seal the CUDA trace after the CPU endpoint passes.** The
-   [diagnostic release build](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-observer-20261203/cuda-observer-release-build.json)
-   binds the observer to the prior arithmetic source plus three trace
-   files. The [release fixture](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-observer-20261203/release-fixtures/fixture-terminal.json)
-   proved exact logits and cache behavior. The approved CPU intake is
-   unconsumed. Both admission attempts refused competing processes.
-   Once the CPU trace matches, seal the CUDA intake with that exact CPU
-   manifest and the retained CUDA probes, then obtain fresh CUDA
-   approval and admission. Preserve the tensor comparison even if
-   strict VRAM postflight fails.
+   The [sealed intake `08d413e7`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-observer-20261203/cuda-prefill-intake.json)
+   remains unused. The latest [observation](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-observer-20261203/trace-admission-observation-20261203T232015757589Z.json)
+   met memory and VRAM floors, while the worker census refused admission.
+   The [admission preparer](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-observer-20261203/prepare-cuda-trace-admission.py)
+   defaults to observation only. Use the exact grant and fresh census
+   to prepare an expiring approval under the existing limits.
+   Use the [offline readback](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-observer-20261203/review-cuda-trace.py) after dispatch.
+   It retains the exact F32 words and RMS or names layer 2. A missing
+   postflight can be handled offline when the exact model Job, monitor
+   and endpoint verify. The strict resource verdict still fails.
    [Runbook](../lfm2-moe/QUALIFICATION.md#qad-q2-cuda-qualification).
 
 ### LFM2.5-230M task preservation and ternary follow-up

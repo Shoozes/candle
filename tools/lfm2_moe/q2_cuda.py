@@ -11,7 +11,20 @@ import subprocess
 from compare_probes import compare_candle_cpu_cuda, compare_candle_cuda_reset
 import q2_cpu as q
 
-PACKET_SCHEMA = "candle.lfm2-moe.qad-q2-cuda-packet.v2"
+LEGACY_PACKET_SCHEMA = "candle.lfm2-moe.qad-q2-cuda-packet.v2"
+PACKET_SCHEMA = "candle.lfm2-moe.qad-q2-cuda-packet.v3"
+FRESH_VERIFIER = "verify_q2_cuda_build.py"
+
+# Exact pre-v3 variants from the retained arithmetic qualification receipts.
+# These pins apply only when reading historical evidence.
+LEGACY_GRADER_PINS = {
+    (32103, "06b30bea4706a693b2360a83080d0a19dadc03444ec2cdbbfd16c03d9dc74141"),
+    (27179, "d797fe45356f40ee7874ce16e378e3efb2a978fdd7656645a9166b1e379ffa62"),
+}
+LEGACY_OWNER_PINS = {
+    (19277, "2c6fd80d9826d8751273e619ff4465640d23977068f574bb25dec5755eb9f2f6"),
+    (19277, "4191cc3f2808acfdbfd58b195372d98453b2871d652c02ab18d963bba1ac1f2f"),
+}
 REPAIRED_BUILD_SCHEMA = "candle.lfm2-moe.qad-q2-cuda-shortconv-build.v1"
 CPU_PACKET_SHA256 = "d98160381ac74872fa7ef5dbb5665664f95714e5c2963c2992ac246113a26a39"
 CPU_RECEIPT_SHA256 = "0b70efadb177fa966c55fc4522f1ad504943ba4435db23e352b6f4e56708ccd6"
@@ -245,6 +258,43 @@ def verify_build(root, build_path, build_sha256, cuda_binary):
     return build, components, inventory_by_path
 
 
+def verify_fresh_execution(build, components):
+    # Late import keeps the capture/audit command and the packet owner independent.
+    from verify_q2_cuda_build import verify_capture
+
+    require(build.get("schema") == REPAIRED_BUILD_SCHEMA and "execution" in build,
+            "fresh CUDA build requires a direct execution capture")
+    selected = q.read_bound_json(build["selection"], "fresh CUDA selection")
+    require(components.get("binary") == selected["component_binary"],
+            "CUDA component tests used a different executable from the fresh build")
+    verify_capture(
+        build,
+        q.read_bound_json(build["source"], "fresh CUDA source"),
+        q.read_bound_json(build["producer"], "fresh CUDA producer"),
+        q.read_bound_json(build["job"], "fresh CUDA Job"),
+        selected,
+    )
+    return build["execution"]
+
+
+def grader_sources(*, legacy=False):
+    names = ("q2_cuda.py", "q2_cpu.py", "prepare_packet.py", "compare_probes.py")
+    if not legacy:
+        names += (FRESH_VERIFIER,)
+    return {name: q.identity(Path(__file__).with_name(name)) for name in names}
+
+
+def verify_historical_sources(bound, live, changed_path, allowed, message):
+    require(isinstance(bound, dict) and bound.keys() == live.keys(), message)
+    for name, identity in live.items():
+        old = bound[name]
+        if name == changed_path:
+            require(old == identity or (old.get("path") == identity["path"]
+                    and (old.get("bytes"), old.get("sha256")) in allowed), message)
+        else:
+            require(old == identity, message)
+
+
 def child(root, output, case, binary, packet, environment, runner):
     prompt = next(row for row in packet["case_files"] if Path(row["path"]).name == f"{case}.txt")
     forced = next(row for row in packet["case_files"] if Path(row["path"]).name == f"{case}.forced.json")
@@ -265,11 +315,12 @@ def prepare(root, *, output, cpu_packet, cpu_packet_sha256, cpu_receipt, cpu_rec
             build_receipt, build_sha256, cuda_binary):
     output = Path(output).resolve()
     require(not output.exists(), "CUDA packet output must be a fresh directory")
+    build, components, cuda_inventory = verify_build(root, build_receipt, build_sha256, cuda_binary)
+    execution = verify_fresh_execution(build, components)
     cpu_packet = Path(cpu_packet).resolve(strict=True)
     cpu_receipt = Path(cpu_receipt).resolve(strict=True)
     cpu, profile, inputs, lock, terminal, replay = verify_cpu(
         root, cpu_packet, cpu_packet_sha256, cpu_receipt, cpu_receipt_sha256)
-    build, components, cuda_inventory = verify_build(root, build_receipt, build_sha256, cuda_binary)
     cpu_inventory = q.load(Path(cpu["source_inventory"]["path"]))
     cpu_by_path = {row["path"]: row["sha256"] for row in cpu_inventory}
     # The model implementation's CPU entry point must be byte-identical in both proofs.
@@ -277,8 +328,6 @@ def prepare(root, *, output, cpu_packet, cpu_packet_sha256, cpu_receipt, cpu_rec
         require(path in cpu_by_path and cpu_by_path[path] == cuda_inventory.get(path),
                 f"CUDA candidate changed the retained CPU implementation: {path}")
     runner = q.identity(root / q.JOB_RUNNER)
-    grader_sources = {name: q.identity(Path(__file__).with_name(name))
-                      for name in ("q2_cuda.py", "q2_cpu.py", "prepare_packet.py", "compare_probes.py")}
     windows_owner_sources = owner_sources(root)
     environment = dict(cpu["environment"]) | CUDA_ENVIRONMENT
     require(cpu["limits"]["children"] == 4 and cpu["cases"] == list(CPU_CASES),
@@ -298,22 +347,26 @@ def prepare(root, *, output, cpu_packet, cpu_packet_sha256, cpu_receipt, cpu_rec
                   model=cpu["model"], model_metadata=profile["model"], case_files=cpu["case_files"],
                   source_lock=cpu["source_lock"], native_revision=cpu["native_revision"],
                   cpu_results=dict(arithmetic=replay["results"]["arithmetic"], unicode=replay["results"]["unicode"]),
-                  cuda_build=q.identity(Path(build_receipt)), binary=build["binary"],
+                  cuda_build=q.identity(Path(build_receipt)), build_execution=execution, binary=build["binary"],
                   source_inventory=build["inventory"], component_receipt=build["components"],
                   component_scope=components["scope"], shared_cpu_source_sha256=cpu_by_path[
                       "candle-transformers/src/models/quantized_lfm2_moe/cpu.rs"],
                   limits=limits, numerics=cpu["numerics"], environment=environment,
-                  children=children, owner_job_runner=runner, grader_sources=grader_sources,
+                  children=children, owner_job_runner=runner, grader_sources=grader_sources(),
                   owner_sources=windows_owner_sources)
     q.save(output / "packet.json", packet)
     return dict(status=packet["status"], packet=str(output / "packet.json"),
                 sha256=q.digest(output / "packet.json"), model_runs=0)
 
 
-def verify_packet(root, path, packet_sha256):
+def verify_packet(root, path, packet_sha256, *, require_fresh=False):
     require(q.digest(path) == packet_sha256, "CUDA packet SHA-256 differs from reviewed value")
     packet = q.load(path)
-    require(packet.get("schema") == PACKET_SCHEMA and packet.get("execution_allowed") is False
+    schema = packet.get("schema")
+    require(not require_fresh or schema == PACKET_SCHEMA,
+            "historical CUDA packets are retained for grading only; prepare a fresh packet")
+    legacy = schema == LEGACY_PACKET_SCHEMA
+    require(schema in (LEGACY_PACKET_SCHEMA, PACKET_SCHEMA) and packet.get("execution_allowed") is False
             and packet.get("attempts") == 1 and packet.get("retries") == 0
             and packet.get("production_runs_performed") == 0 and packet.get("stop_on_any_failure") is True,
             "wrong inert QAD-Q2 CUDA packet")
@@ -321,6 +374,12 @@ def verify_packet(root, path, packet_sha256):
             and packet.get("order") == "Grade arithmetic against retained Candle CPU before Unicode.",
             "CUDA packet admission or arithmetic-first sequence changed")
     root = Path(root).resolve(strict=True)
+    build_path = Path(packet["cuda_build"]["path"])
+    build, components, inventory = verify_build(root, build_path, packet["cuda_build"]["sha256"],
+                                                packet["binary"]["path"])
+    if not legacy:
+        require(packet.get("build_execution") == verify_fresh_execution(build, components),
+                "CUDA packet does not bind the verified execution capture")
     cpu_path = Path(packet["baseline"]["packet"]["path"])
     terminal_path = Path(packet["baseline"]["terminal"]["path"])
     cpu, profile, inputs, lock, terminal, replay = verify_cpu(
@@ -329,9 +388,6 @@ def verify_packet(root, path, packet_sha256):
     require(q.identity(cpu_path) == packet["baseline"]["packet"]
             and q.identity(terminal_path) == packet["baseline"]["terminal"],
             "CUDA packet CPU baseline receipts changed")
-    build_path = Path(packet["cuda_build"]["path"])
-    build, components, inventory = verify_build(root, build_path, packet["cuda_build"]["sha256"],
-                                                packet["binary"]["path"])
     require(q.identity(build_path) == packet["cuda_build"] and build["binary"] == packet["binary"]
             and build["inventory"] == packet["source_inventory"]
             and build["components"] == packet["component_receipt"]
@@ -353,10 +409,16 @@ def verify_packet(root, path, packet_sha256):
             "CUDA candidate no longer matches the retained CPU baseline")
     runner = q.identity(root / q.JOB_RUNNER)
     require(packet["owner_job_runner"] == runner, "CUDA owner Job runner changed")
-    grader_sources = {name: q.identity(Path(__file__).with_name(name))
-                      for name in ("q2_cuda.py", "q2_cpu.py", "prepare_packet.py", "compare_probes.py")}
-    require(packet["grader_sources"] == grader_sources, "CUDA grading source changed")
-    require(packet.get("owner_sources") == owner_sources(root), "CUDA admission or monitor source changed")
+    sources = grader_sources(legacy=legacy)
+    owners = owner_sources(root)
+    if legacy:
+        verify_historical_sources(packet["grader_sources"], sources, "q2_cuda.py", LEGACY_GRADER_PINS,
+                                  "historical CUDA grading source changed")
+        verify_historical_sources(packet.get("owner_sources"), owners, "scripts/lfm2-vl/q2_cuda_windows.py",
+                                  LEGACY_OWNER_PINS, "historical CUDA admission or monitor source changed")
+    else:
+        require(packet["grader_sources"] == sources, "CUDA grading or build-verification source changed")
+        require(packet.get("owner_sources") == owners, "CUDA admission or monitor source changed")
     expected_children = [child(root, path.resolve().parent, case, build["binary"], cpu,
                                packet["environment"], runner) for case in CPU_CASES]
     require(packet["children"] == expected_children and packet["limits"] == dict(cpu["limits"]) | {"children": 2}

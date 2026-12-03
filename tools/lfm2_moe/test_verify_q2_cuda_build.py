@@ -2,6 +2,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 from subprocess import list2cmdline
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -174,6 +175,79 @@ class CudaExecutionEvidenceTests(unittest.TestCase):
             "binary": self.selected["component_binary"],
         }, {})):
             return audit.verify_fresh_build(self.root, build_path, q.digest(build_path), build["binary"]["path"])
+
+    def test_packet_entrypoints_enforce_fresh_evidence(self):
+        from test_q2_cuda import Q2CudaPacketTest
+
+        cpu = Q2CudaPacketTest()
+        cpu.setUp()
+        cpu.fresh_execution.stop()
+        self.addCleanup(cpu.doCleanups)
+        cuda = audit.cuda
+        capture = self.fresh()
+        valid = dict(self.build, inventory=q.identity(cpu.inventory_path_cuda),
+                     components=q.identity(cpu.component_path))
+        components = cpu.components | {"binary": self.selected["component_binary"]}
+        inventory = {row["path"]: row["sha256"] for row in q.load(cpu.inventory_path_cuda)}
+
+        def evidence(payload):
+            result = valid | {
+                "producer": self.record(self.producer_path.name, self.producer),
+                "job": self.record(self.nested_path.name, self.inner_job),
+                "selection": self.record("selection.json", self.selected),
+            }
+            if payload is not None:
+                result["execution"] = self.record("execution.json", payload)
+            return result
+
+        def invoke(build, output, wrapper=False):
+            build_path = Path(self.record("build.json", build)["path"])
+            args = ["verify" if wrapper else "prepare", "--build-receipt", str(build_path),
+                    "--build-sha256", q.digest(build_path), "--cuda-binary", build["binary"]["path"],
+                    "--output", str(output), "--cpu-packet", str(cpu.cpu_packet_path),
+                    "--cpu-packet-sha256", cpu.cpu_packet_sha, "--cpu-receipt", str(cpu.cpu_receipt_path),
+                    "--cpu-receipt-sha256", cpu.cpu_receipt_sha]
+            if not wrapper:
+                args.insert(1, "--prepare")
+            with (patch.object(sys, "argv", args),
+                  patch.object(cuda, "verify_build", return_value=(build, components, inventory)),
+                  patch.object(cuda, "verify_cpu", return_value=(
+                      cpu.cpu_packet, cpu.profile, cpu.inputs, cpu.lock, cpu.terminal, cpu.cpu_replay)),
+                  patch.object(cuda, "owner_sources", return_value={}),
+                  patch.object(q, "JOB_RUNNER", Path(cpu.runner["path"])),
+                  patch("sys.stdout"), patch("sys.stderr")):
+                (audit.main if wrapper else cuda.main)()
+
+        broken = deepcopy(capture)
+        broken["phases"]["example"]["working_directory"] = str(self.root / "wrong")
+        for wrapper in (False, True):
+            for payload in (None, broken):
+                output = self.root / f"rejected-{wrapper}"
+                with self.subTest(wrapper=wrapper, missing=payload is None):
+                    with self.assertRaises(SystemExit) as exc:
+                        invoke(evidence(payload), output, wrapper)
+                    self.assertEqual(exc.exception.code, 1)
+                    self.assertFalse(output.exists())
+            output = self.root / f"accepted-{wrapper}"
+            build = evidence(capture)
+            invoke(build, output, wrapper)
+            packet = q.load(output / "packet.json")
+            self.assertEqual(packet["build_execution"], build["execution"])
+            self.assertIn(cuda.FRESH_VERIFIER, packet["grader_sources"])
+            self.assertFalse((output / "sequence-attempt.json").exists())
+
+        packet_path = self.root / "accepted-False/packet.json"
+        # Even independently rehashed evidence must match the original executed Cargo phase.
+        build = evidence(broken)
+        build_path = Path(self.record("build.json", build)["path"])
+        packet = q.load(packet_path)
+        packet["cuda_build"] = q.identity(build_path)
+        packet["build_execution"] = build["execution"]
+        q.save(packet_path, packet)
+        with patch.object(cuda, "verify_build", return_value=(build, components, inventory)):
+            with self.assertRaisesRegex(ValueError, "working directory"):
+                cuda.verify_packet(self.root, packet_path, q.digest(packet_path), require_fresh=True)
+        self.assertFalse((packet_path.parent / "sequence-attempt.json").exists())
 
     def test_fresh_build_requires_direct_capture(self):
         capture = self.fresh()

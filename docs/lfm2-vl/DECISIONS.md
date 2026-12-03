@@ -1,5 +1,76 @@
 # LFM2.5-VL Decisions
 
+## D-0082 — Independent fork direction and discovery
+
+We maintain Candle as an accuracy-first inference runtime and compression
+research platform. Keep upstream history, attribution and practical public
+API compatibility. Own model priorities, numerical policies, verification and
+release decisions in Candle. Use the [overlay registry](../FORK_OVERLAYS.md)
+for source ownership and the [maintained matrix](MAINTAINED_MODELS.md) for
+supported model, asset, device and workload profiles. Follow the separate
+[published release contract](../releases/CANDLE_OVERLAYS_MVP_0.2.0.md) for
+frozen release claims.
+
+Candle owns execution and its evidence. GenAce carries transferable research.
+GenUni owns any selected calibration or recovery training. EdgeSymbio and other
+consumers own their pin, lock and installed qualification. Coordinate through
+exact inputs and evidence so each owner can verify and advance independently.
+
+### Reuse a discovery
+
+Keep one short record in the owning decision, qualification or recurring
+failure log. Capture the observation and scope, established cause or open
+hypothesis, working and failed controls, smallest replay and expected result,
+and the changes that invalidate it. Bind source and model revisions, tensor
+shape and format, device, dispatch and relevant environment. Put the control
+in a runnable fixture when it can catch the same error again. Index it here
+or in the owning Summary Bank group. Keep large outputs in external receipts.
+
+For compatibility use the pinned implementation that owns the contract.
+Transformers establishes model semantics, llama.cpp supplies a GGUF reference,
+and Prism can supply a published ternary reference where applicable. A small
+arithmetic oracle can isolate a kernel. The original teacher and a declared
+task set measure capability preservation. A new Candle policy needs separately
+measured correctness, quality and resource results under comparable conditions
+before it can become a supported profile.
+
+| Discovery | Reuse and invalidation |
+| --- | --- |
+| Packed activation rounding and accumulation | A short group, a different block layout or a different dispatch can change the sampled logits. Match CPU/CUDA on identical operands, exercise half ties and tail sizes, and then confirm the connected path. Recheck after a kernel, schedule, dtype or quantization change. [QAD-Q2 qualification](../lfm2-moe/QUALIFICATION.md#qad-q2-cuda-qualification) |
+| Trace endpoint binding | R19 shared the 37 tokens, probe IDs and top ID with qualified CPU `d9816038`, while its prefill logits differed by up to `0.46811`. Require exact position-0 endpoint agreement before comparing internal tensors. The published observer `f507cc09` has fixture proof. The paired 24B trace remains open. [Owner queue](TODO.md#separate-follow-up--lfm25-24b-a2b-qad-qualification) |
+| Compression quality and resident memory | In the 230M Windows CPU study, equally sized QAD and ordinary Q4 matched `42/45` and `36/45` BF16 choices. Packed Q8 peaked at `279.9 MiB`, compared with `442.8 MiB` for the smaller QAD Q4 artifact in that loader configuration. Carry the paired task outcomes and measure actual allocations again after a loader, cache or device change. [230M study](LFM2_230M.md) |
+
+### Find a numerical precedent
+
+| Scenario | Start here | Boundary |
+| --- | --- | --- |
+| Matching attention Q/K/V with differing context | [F-0054](FAILURE_LOG.md#f-0054-matching-qkv-does-not-prove-attention-parity) | Inspect each attention reduction before changing projections. |
+| Indexed grouped expert projection differs with matching routes | [F-0055](FAILURE_LOG.md#f-0055-grouped-expert-gemm-can-pick-the-wrong-fold) | Verify packed format and actual group size. Use the eight-row cutoff only for the indexed schedule covered by the witness. |
+| One-row cached decode drifts | [F-0059](FAILURE_LOG.md#f-0059-single-row-decode-can-change-the-reference-dot-fold) | Match the one-row reference fold and keep prefill as a separate control. |
+| Batched F32 Q8_0 ShortConv drifts | [F-0060](FAILURE_LOG.md#f-0060--batched-q8_0-shortconv-needs-the-compact-activation) | Compare compact activation bytes and F32 projection values at the same rows. |
+| Matching top token but different prefill probes | [F-0061](FAILURE_LOG.md#f-0061--a-matching-prefill-top-id-can-hide-a-stale-reference) | Reject the internal trace until its selected logits match the qualified endpoint. |
+| Vision image resizing or patch token counts | [LFM2-VL image processor specification](SPEC.md#6-rust-image-processor-specification) | Check image geometry and packed patch layout. Text projection fold witnesses do not apply. |
+
+### Dependency order
+
+1. Maintain the ownership map and index each reusable finding alongside its
+   focused control. Reuse applicable GenAce research before adding tools.
+2. Complete the existing 24B QAD-Q2 numerical boundary. The fresh CPU
+   trace passed against `d9816038`. The next gate is the separately
+   approved CUDA trace before arithmetic qualification. Preserve the
+   qualified CPU and Q4 profiles.
+3. Use 230M and 350M to measure tensor sensitivity and mixed-precision choices
+   under pinned teacher, evaluation and resource profiles. Score retained
+   task behavior as well as logits, packed storage and peak allocations.
+   Measure recovery on the same baseline before transferring the method.
+4. Transfer proven controls to LFM3, larger MoE models, Qwen and GPT-OSS only
+   where tensor, dispatch and evaluation assumptions hold. Keep experimental
+   results separate from maintained and LTS profiles.
+
+Near-lossless custom ternary compression and comparative runtime superiority
+remain research goals. The [active queue](TODO.md) owns scheduling and launch
+gates.
+
 ## D-0081: Independently owned LFM2-MoE capability
 
 The accepted November 10 capability uses narrow crate-private LFM2 mixer reuse

@@ -2402,6 +2402,53 @@ router changes.
 **Next prevention step:** Run both prompt and cached-decode witnesses
 when changing an ordered fold.
 
+## F-0060 — Batched Q8_0 ShortConv needs the compact activation
+
+**Status:** Resolved for the retained operator witnesses. Connected 24B
+CUDA arithmetic remains open.
+
+**Search hooks:** ShortConv in_proj or out_proj, batched Q8_0 F32, compact
+activation, MMQ D4, 37 prompt rows, activation scale drift.
+
+**Observed:** On shared layer-0 normalized inputs, the CUDA MMQ encoder
+changed 2,368 input activation scales and 78 codes. The gated convolution
+matched on shared inputs. For the next projection, 2,366 scales differed
+with identical codes. The generic MMQ path and matching codes alone did
+not reproduce the compact CPU projections.
+
+**Proven repair:** Use the compact Q8_0 activation and CPU reduction order
+on the scoped F32 CUDA ShortConv projections. Input controls covered 1, 3
+and 37 rows, with a neighboring Q4_K control. The later shared-input
+witness also matched the 37-row output and final layer-0 residual.
+[Input repair](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cuda-shortconv-repair-20261202/fixtures-terminal.json)
+and [layer-0 readback](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-dense-down-fix-20261203/comparison.json).
+
+**Reopen when:** F32 CUDA Compact Q8_0 encoding, reduction order or
+ShortConv projection dispatch changes. Exercise neighboring Q4_K and
+short rows. Apply the separate grouped-expert rule to indexed Q8_K.
+
+## F-0061 — A matching prefill top ID can hide a stale reference
+
+**Status:** Resolved for the CPU reference used in the 24B CUDA diagnostic.
+Paired internal comparison is still pending.
+
+**Search hooks:** R19 trace, same prompt tokens, top ID matches, selected
+prefill logits drift, wrong CPU trace baseline.
+
+**Observed:** The R19 CPU trace shared 37 token IDs, probe IDs and top
+ID `207` with qualified packet `d9816038`. The seven selected position-0
+logits still differed by at most `0.46811`. The shared winning token
+was insufficient evidence for internal attribution.
+
+**Proven repair:** The frozen CPU trace-only Job `a060486c` used the
+qualified executable, environment and prompt. It matched all seven F32
+probes bit-for-bit and bound 56 tensors.
+[Endpoint and tensor receipt](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-observer-20261203/cpu-trace-terminal.json).
+
+**Reopen when:** Source, model or tokenizer bytes, environment, prompt or
+probe selection changes. Establish the chosen candidate's endpoint
+before drawing conclusions from its tensors.
+
 ---
 AI-edited: 2026-10-10 | agent=Codex/root | model=unknown | effort=unknown | task=d1-output-integrity | change=extended exclusive-publication prevention to d1 outputs
 AI-edited: 2026-11-18 | agent=Codex/root | task=moe-ordered-attention | change=record crossed attention and expert fold pitfalls

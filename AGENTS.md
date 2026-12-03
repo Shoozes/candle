@@ -2,6 +2,23 @@
 
 ## Mission
 
+Maintain Candle as an independent, accuracy-first local inference runtime and
+compression research platform. Measure numerical correctness, task preservation
+and resident memory on pinned profiles. Promote reusable findings into focused
+fixtures and retain historical qualification at its exact source and assets.
+
+Use [the fork direction and discovery index](docs/lfm2-vl/DECISIONS.md#d-0082--independent-fork-direction-and-discovery)
+for cross-overlay work. [Overlay ownership](docs/FORK_OVERLAYS.md) and the
+[maintained model matrix](docs/lfm2-vl/MAINTAINED_MODELS.md) remain authoritative
+for source responsibility and support claims.
+
+Use the capability owner first. Start with [LFM2-MoE](docs/lfm2-moe/STATUS.md),
+[LFM3 audio](docs/lfm3-audio/STATUS.md), [Qwen GGUF](docs/qwen35/STATUS.md),
+or [GPT-OSS](docs/gpt-oss/STATUS.md). The overlay registry also routes
+diffusion and fork compatibility. Use the linked queues for current gates.
+
+### LFM2.5-VL overlay
+
 Extend Candle 0.11.0 with correct, tested, config-driven LFM2.5-VL support, including:
 
 - LFM2.5 text-model compatibility.
@@ -31,7 +48,9 @@ Read both before planning or editing, then read `docs/lfm2-vl/STATUS.md` and `do
 
 ## Authority Order
 
-When sources disagree, use this order:
+For LFM2.5-VL, use this order when sources disagree. Other model overlays
+pin references for their own model semantics, storage formats and numerical
+contracts.
 
 1. The pinned official Hugging Face Transformers implementation.
 2. The pinned official LiquidAI model and processor files.
@@ -63,7 +82,7 @@ Document every material conflict in `docs/lfm2-vl/DECISIONS.md`.
 - Native safetensors precede all GGUF work.
 - Text-only LFM2 compatibility must remain intact.
 
-## Required Execution Order
+## LFM2.5-VL Required Execution Order
 
 Work only in this sequence:
 
@@ -113,7 +132,9 @@ Required execution items 1 through 9 are checkpointed (the repository's named im
 
 ## Workflow Before Editing
 
-Before every task:
+Select the capability through [the overlay registry](docs/FORK_OVERLAYS.md)
+and its Summary Bank group. Use its owning status, queue and tests.
+For LFM2.5-VL, follow this sequence:
 
 1. Read `AGENTS.md`.
 2. Read `docs/lfm2-vl/SPEC.md`.

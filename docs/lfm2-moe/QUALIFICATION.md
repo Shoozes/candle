@@ -283,9 +283,14 @@ capture scope unless a layer limit is supplied.
 
 The R19 trace matched the qualified CPU token IDs, probe IDs and
 prefill top ID. Its prefill logits differed by up to `0.46811`.
-Capture a new CPU trace with matching logits before comparing internal
-tensors. Verify the bounded CUDA trace reproduces the retained CUDA
-prefill logits before localizing the first difference.
+The [fresh CPU trace `a060486c`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-observer-20261203/cpu-trace-terminal.json)
+matched the seven position-0 logits from `d9816038` bit-for-bit on the
+same 37 tokens. Its terminal binds 56 tensors and clean Job release.
+Verify the bounded CUDA trace reproduces the retained CUDA prefill
+logits before localizing the first difference. If a postflight probe
+fails after the Job completes, the [offline readback](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-observer-20261203/review-cuda-trace.py)
+can recheck the exact dispatch, Job, log and endpoint from retained
+files. That comparison preserves the failed resource verdict.
 
 ### Reproducing build provenance and the two-case packet
 
@@ -318,7 +323,8 @@ Reuse the pinned MSVC, SDK, Rust and CUDA environment from the
 Point the producer at the direct Python payload in the
 [Windows fixture command](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-provenance-publish-20261202/native-fixture/run-fixture.ps1).
 Use a separate, verified Git-free source snapshot and fresh absolute paths
-for `--capture`, `--source`, `--cargo` and `--log`. The payload runs the
+for `--capture`, `--source`, `--cargo` and `--log`. Resolve them to
+native Windows path spelling before invoking the producer. The payload runs the
 two fixed locked, offline, two-job Cargo commands and records each actual
 invocation, working directory, exit, linked artifact and running payload
 hash. Reuse dependency outputs when appropriate, but use a target with
@@ -333,8 +339,11 @@ Run `python -B tools/lfm2_moe/verify_q2_cuda_build.py --build-receipt
 both Cargo artifacts, the exact source and lock, and independent Job,
 producer and payload agreement. To prepare the inert packet in the same
 call, include `--output`, `--cpu-packet`, `--cpu-packet-sha256`,
-`--cpu-receipt` and `--cpu-receipt-sha256`. Review that exact new packet
-before requesting launch approval. The
+`--cpu-receipt` and `--cpu-receipt-sha256`. New v3 packets bind the capture receipt and verifier source. Both the
+direct prepare command and the wrapper enforce the same execution
+checks. The Windows owner repeats them before admission or dispatch.
+Historical v2 packets remain available for offline grading and audit.
+Review the exact new packet before requesting launch approval. The
 [native fixture](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-provenance-publish-20261202/native-fixture/fixture-terminal.json)
 exercises capture and readback through the real MSVC and Job path with
 two tiny fixture targets. A repeat in the same target

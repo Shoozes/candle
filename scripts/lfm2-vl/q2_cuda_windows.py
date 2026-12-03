@@ -254,7 +254,7 @@ Get-GenAceAdmission $request.host ([UInt64]$request.job_bytes) | ConvertTo-Json 
 
 def run(packet_path, packet_sha256, approval_path, approval_sha256):
     require(os.name == "nt", "Use the native Windows CUDA qualification host")
-    packet, *_ = q2_cuda.verify_packet(ROOT, packet_path, packet_sha256)
+    packet, *_ = q2_cuda.verify_packet(ROOT, packet_path, packet_sha256, require_fresh=True)
     packed = packet["model_metadata"]["packed_expert_bytes"]
     approval = check_approval(approval_path, approval_sha256, packet_sha256, packed)
     require(datetime.now(timezone.utc) < utc(approval["expires_at_utc"]), "The reviewed CUDA slot has expired")

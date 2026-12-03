@@ -146,6 +146,13 @@ class Q2CudaPacketTest(unittest.TestCase):
         self.build_sha = q.digest(self.build_path)
         self.terminal_path = self.component_path
         self.cpu_packet["source_inventory"] = self.cpu_inventory
+        # This suite exercises packet assembly and grading on synthetic build fields.
+        # The entrypoint tests in test_verify_q2_cuda_build exercise real capture checks.
+        execution = self.root / "execution.json"
+        execution.write_text("{}\n", encoding="utf-8")
+        self.fresh_execution = patch.object(cuda, "verify_fresh_execution", return_value=q.identity(execution))
+        self.fresh_execution.start()
+        self.addCleanup(self.fresh_execution.stop)
 
     def cpu_stubs(self):
         return (
@@ -248,6 +255,9 @@ class Q2CudaPacketTest(unittest.TestCase):
         packet = q.load(packet_path)
         self.assertEqual(result["status"], "inert-review-required")
         self.assertFalse(packet["execution_allowed"])
+        self.assertEqual(packet["build_execution"], q.identity(self.root / "execution.json"))
+        self.assertEqual(packet["grader_sources"][cuda.FRESH_VERIFIER],
+                         q.identity(Path(cuda.__file__).with_name(cuda.FRESH_VERIFIER)))
         self.assertEqual(packet["baseline"]["kind"], "retained-candle-gguf-cpu")
         self.assertEqual(packet["baseline"]["executable"], self.cpu_packet["binaries"]["candle_cpu"])
         self.assertEqual(len(packet["children"]), 2)

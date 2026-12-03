@@ -18,6 +18,13 @@
     ]
   },
   "groups": {
+    "workflow__fork_research_direction": {
+      "description": "Fork mission, independent owner boundaries and reusable numerical and compression discoveries. Follow linked owner records for proof and pending gates.",
+      "status": "active",
+      "paths": [
+        "docs/lfm2-vl/DECISIONS.md"
+      ]
+    },
     "workflow__lfm2_230m_preservation": {
       "description": "Pinned 230M CPU preservation, paired BF16/Q8/Q4/QAD grading, offline normalization and the packed w3 token experiment. Includes the 350M source admission, QAD conversion and study preparation. Load feature__lfm2_text for shared model code and workflow__local_verification for the bounded runner.",
       "status": "active",

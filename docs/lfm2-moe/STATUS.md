@@ -682,10 +682,25 @@ payload and named Job agreement, actual Cargo working directories, and
 linked executable identities. The
 [Windows MSVC capture fixture](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-provenance-publish-20261202/native-fixture/fixture-terminal.json)
 passed both Cargo phases, producer and Job cleanup. The repeat refused
-the cached executable. The first full fresh CUDA build will use that
-capture path.
-Production arithmetic awaits fresh approval and RTX 4090 admission.
-Unicode waits for a passing arithmetic grade and fresh admission.
+the cached executable. The retained diagnostic release build later
+used direct Cargo capture for both freshly linked outputs.
+
+### Current QAD-Q2 packet ledger
+
+| Packet | Disposition |
+| --- | --- |
+| `4d8de791` | Superseded at preparation by the [classifier reseal](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cuda-genace-reseal-20261203/cuda-final-readback.json). The inspected original output has no launch marker. |
+| `fa4f3f94` | Consumed on arithmetic. Exact reset and VRAM release passed, while parity failed. |
+| `7887775c` | Consumed on arithmetic. Top IDs, reset and VRAM release passed, while logit limits failed. |
+| `547e7d5c` | Consumed on arithmetic. Reset and process cleanup passed. Prefill logits differed and strict device postflight failed with a new GPU client. |
+| `a060486c` | [CPU trace passed](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-observer-20261203/cpu-trace-terminal.json). All seven position-0 logits match `d9816038` exactly. |
+| `08d413e7` | [CUDA trace intake](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-observer-20261203/cuda-prefill-intake.json) sealed and read back without launch. It binds 56 CPU tensors, the retained CUDA arithmetic probes, and the release observer build. |
+
+The next production task is the two-layer CUDA diagnostic after fresh
+approval and admission. Verify the retained `547e7d5c` endpoint before
+comparing internal tensors. Keep the device postflight and numerical
+verdicts separate. Unicode waits for passing arithmetic and fresh
+admission. [Active queue](../lfm2-vl/TODO.md#separate-follow-up--lfm25-24b-a2b-qad-qualification).
 
 The [native readback](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r23-work-20261202/support-build-audit.json)
 verified all 1,600 snapshot files against the claimed Git tree, matched

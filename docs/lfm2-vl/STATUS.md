@@ -361,23 +361,79 @@ replay matched embeddings and mixer RMSNorm bit for bit and located the
 first difference at layer-0 `shortconv.in_proj` on shared input.
 The [bounded CUDA repair](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cuda-shortconv-repair-20261202/fixtures-terminal.json) matched all retained
 projection values bit for bit. The [inert CUDA packet `4d8de791`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cuda-arithmetic-successor-20261202/packet-readback.json)
-binds the exact repaired snapshot and verified CPU baseline. The next
-gate is approval and fresh admission for full arithmetic. Unicode
-requires a passing arithmetic grade and fresh admission.
+bound the repaired snapshot and verified CPU baseline. The classifier
+reseal superseded that preparation. The [current packet ledger](../lfm2-moe/STATUS.md#current-qad-q2-packet-ledger)
+owns the remaining trace gate and its exact intake.
 [R24 build execution audit](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r24-intake-20261202/build-execution-audit-final.json).
 The fresh-build provenance path now checks the exact Job, producer,
 payload, Cargo working directory and selected executables. It passed a
 [native fixture](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-provenance-publish-20261202/native-fixture/fixture-terminal.json)
 with two tiny Cargo targets, and a repeat refused the cached output.
-The local CUDA diagnostic release linked the prefill observer and passed
-three release fixtures for exact logits and cache behavior.
-[Diagnostic build](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-observer-20261203/cuda-observer-release-build.json).
-The earlier combined arithmetic packet `547e7d5c` reset exactly, but
-prefill position 0 already exceeded the logit limit and the first top-ID
-mismatch was at position 2. Strict VRAM postflight failed after a new
-GPU client appeared. The fresh CPU intake is still unconsumed after
-competing workers refused admission. The paired trace and Unicode are held.
-[CUDA terminal](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r23-cuda-qualification-20261202/qualification-terminal.json).
+Later fresh captures are recorded in the owning packet ledger.
+The [classifier successor `7887775c`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cuda-genace-reseal-20261203/cuda-final-readback.json)
+retains the same binary, CPU comparison and resource limits. Its first
+native admission verified the updated GenAce workers and refused the
+active EdgeSymbio Job. After that Job cleared, fresh admission verified
+eight GenAce workers and dispatched arithmetic. All eight top IDs
+matched, but max and RMS logit errors were 0.598482 and 0.195943 against
+limits of 0.25 and 0.08. CUDA reset was exact, the Job exited cleanly,
+and VRAM returned within 36 MiB of baseline. The packet is consumed.
+Unicode remains gated on arithmetic parity and fresh admission.
+[Arithmetic disposition](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cuda-genace-reseal-20261203/arithmetic-disposition.json).
+The [offline localization](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-7887775c-prefill-localization-20261203/localization.json)
+reconstructed identical gated convolution from shared layer-0 projection
+rows. CPU compact Q8_0 and CUDA MMQ D4 output-projection activation
+schedules differed in 2,366 of 2,368 scales with identical int8 codes.
+The [native boundary capture](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-layer0-out-proj-20261203/comparison.json)
+linked the CUDA candidate's retained core library and archive. Input
+projection and all 75,776 gated convolution values matched bit-for-bit.
+The first captured difference was `out_proj` at row 0, channel 0,
+with `2.79248e-5` max error and `1.90505e-6` RMS across the 37 rows.
+That capture stopped before residual and FFN. Connected final-logit
+parity remains open.
+The [scoped ShortConv repair](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-shortconv-out-proj-fix-20261203/comparison.json)
+uses the CPU-ordered Q8_0 schedule for both ShortConv projections.
+The 37-row replay matched every output projection value, preserved
+input projection and the neighboring Q4_K route, and matched the
+post-mixer residual and FFN norm bit-for-bit. The next difference is
+the layer-0 dense Q8_0 FFN gate and up projections on that shared norm.
+Their max errors are `1.06603e-4` and `5.89043e-5`, respectively. The
+post-FFN residual differs by up to `6.84522e-5`.
+The [dense gate/up repair](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-dense-gate-up-fix-20261203/comparison.json)
+uses the CPU generic tiled rounding and ordered Q8_0 CUDA reduction for
+both dense projections. Gate, up, and the resulting activation all
+matched bit-for-bit across the same 37 rows. Both ShortConv projections
+and the Q4_K control remained exact. The isolated down projection on
+the shared activation and the post-FFN residual both differed by up to
+`8.65012e-6`. Two native captures produced identical arrays and cleaned
+up their Jobs. Desktop GPU clients changed during both capture windows,
+so the exact postflight roster check remained refused. The separate
+CUDA regression Job passed.
+The [dense down repair](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-dense-down-fix-20261203/comparison.json)
+uses the CPU compact Q8_0 schedule on CUDA. Down matched on both
+the shared activation and the connected layer-0 activation. All
+75,776 final residual values matched bit-for-bit. ShortConv, gate/up
+and the Q4_K control stayed exact. The Job and GPU postflight passed.
+The fresh arithmetic-only CUDA packet `547e7d5c` linked the eight
+layer-0 source updates to a locked Windows release build. All three
+focused CUDA regressions passed. Against retained CPU packet `d9816038`,
+reset matched exactly, but the top token at position 2 differed
+(CPU `5141`, CUDA `6986`). The 56 logits had maximum error `0.47995`
+and RMS error `0.24019`, beyond the `0.25` and `0.08` limits. Position 0
+already exceeded the maximum at `0.34599`. The Candle Job exited cleanly and sampled VRAM peaked at 11.51 GiB.
+A separate GPU client appeared at postflight and the device stayed
+above the release tolerance, so the strict release check failed.
+Packet `547e7d5c` is consumed. Unicode remains held. The local CUDA
+prefill observer passed three native model tests and two CLI-bound
+tests. The [local closeout](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-observer-20261203/observer-closeout.json)
+binds the source, CUDA example check, Job exits and offline comparator controls.
+[CPU trace `a060486c`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-observer-20261203/cpu-trace-terminal.json)
+passed once after fresh verified-GenAce admission. All seven position-0
+logits matched `d9816038` bit-for-bit on the same 37 tokens. Top ID
+`207` matched. The Job produced 56 bound tensors, peaked at 9.03 GiB
+and released its process. The paired CUDA trace awaits fresh approval.
+[Arithmetic readback](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-layer0-connected-cuda-20261203/attempt-02/independent-arithmetic-readback.json).
+[Historical CUDA terminal `fa4f3f94`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r23-cuda-qualification-20261202/qualification-terminal.json).
 [Projection replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cuda-prefill-position0-20261202/localization.json).
 
 The [completed history](../lfm2-moe/HISTORY.md#2026-12-02---clean-24b-qad-q2-cpu-qualification)
