@@ -679,6 +679,46 @@ fn cuda_quantized_fixture_matches_cpu_and_recovers() -> Result<()> {
 
 #[cfg(feature = "cuda")]
 #[test]
+fn cuda_prefill_trace_preserves_logits_and_cache() -> Result<()> {
+    let device = Device::new_cuda(0)?;
+    let mut model = load(&fixture(7)?, &device)?;
+    let ids = Tensor::new(&[[1u32, 4, 3, 5]], &device)?;
+    let next = Tensor::new(&[[6u32]], &device)?;
+    let expected = model.forward(&ids, 0)?;
+    let continuation = model.forward(&next, 4)?;
+
+    let mut observed = Vec::new();
+    let traced = model.trace_prefill(&ids, |stage, layer, value| {
+        assert!(value.device().same_device(&device));
+        assert_eq!(value.dtype(), DType::F32);
+        let values = value
+            .to_device(&Device::Cpu)?
+            .flatten_all()?
+            .to_vec1::<f32>()?;
+        assert!(values.iter().all(|value| value.is_finite()));
+        observed.push((stage.to_owned(), layer));
+        Ok(())
+    })?;
+    assert!(observed.contains(&("embeddings".to_owned(), None)));
+    assert!(observed.contains(&("residual".to_owned(), Some(0))));
+    assert_close(&traced, &expected, 0.)?;
+    assert_close(&model.forward(&next, 4)?, &continuation, 0.)?;
+
+    assert!(model
+        .trace_prefill(&ids, |stage, _, _| {
+            if stage == "residual" {
+                candle::bail!("authored CUDA observer failure");
+            }
+            Ok(())
+        })
+        .is_err());
+    assert!(model.forward(&next, 4).is_err());
+    assert_close(&model.forward(&ids, 0)?, &expected, 0.)?;
+    Ok(())
+}
+
+#[cfg(feature = "cuda")]
+#[test]
 fn cuda_q2_mixed_fixture_keeps_packed_banks_and_resets() -> Result<()> {
     let host = Device::Cpu;
     let cuda = Device::new_cuda(0)?;

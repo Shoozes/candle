@@ -551,12 +551,32 @@ impl ModelWeights {
     pub fn trace_cpu_prefill(
         &mut self,
         ids: &Tensor,
+        observe: impl FnMut(&str, Option<usize>, &Tensor) -> Result<()>,
+    ) -> Result<Tensor> {
+        if !ids.device().is_cpu() {
+            self.clear_cache();
+            candle::bail!("LFM2-MoE trace requires one nonempty CPU prefill chunk");
+        }
+        self.trace_prefill(ids, observe)
+    }
+
+    /// Observe one CPU or CUDA chunk without changing the normal forward operations.
+    #[doc(hidden)]
+    pub fn trace_prefill(
+        &mut self,
+        ids: &Tensor,
         mut observe: impl FnMut(&str, Option<usize>, &Tensor) -> Result<()>,
     ) -> Result<Tensor> {
         let result = (|| {
             let (batch, length) = ids.dims2()?;
-            if !ids.device().is_cpu() || batch != 1 || length == 0 || length > PREFILL_CHUNK {
-                candle::bail!("LFM2-MoE trace requires one nonempty CPU prefill chunk");
+            let device = ids.device();
+            if batch != 1
+                || length == 0
+                || length > PREFILL_CHUNK
+                || !(device.is_cpu() || device.is_cuda())
+                || !device.same_device(&self.embeddings.device())
+            {
+                candle::bail!("LFM2-MoE trace requires one nonempty CPU or CUDA prefill chunk on the model device");
             }
             let embeds = self.embed_tokens(ids)?;
             observe("embeddings", None, &embeds)?;

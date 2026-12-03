@@ -369,7 +369,14 @@ The fresh-build provenance path now checks the exact Job, producer,
 payload, Cargo working directory and selected executables. It passed a
 [native fixture](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-provenance-publish-20261202/native-fixture/fixture-terminal.json)
 with two tiny Cargo targets, and a repeat refused the cached output.
-The first fresh CUDA build still needs its own receipt.
+The local CUDA diagnostic release linked the prefill observer and passed
+three release fixtures for exact logits and cache behavior.
+[Diagnostic build](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-observer-20261203/cuda-observer-release-build.json).
+The earlier combined arithmetic packet `547e7d5c` reset exactly, but
+prefill position 0 already exceeded the logit limit and the first top-ID
+mismatch was at position 2. Strict VRAM postflight failed after a new
+GPU client appeared. The fresh CPU intake is still unconsumed after
+competing workers refused admission. The paired trace and Unicode are held.
 [CUDA terminal](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-r23-cuda-qualification-20261202/qualification-terminal.json).
 [Projection replay](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-cuda-prefill-position0-20261202/localization.json).
 

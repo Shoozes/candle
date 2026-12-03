@@ -259,6 +259,36 @@ one Git-base snapshot plus the six proven ShortConv files. The grader
 rechecks those source bytes and retains the independent `d9816038` CPU
 baseline. The full arithmetic and Unicode criteria below still apply.
 
+### Current arithmetic-only checkpoint
+
+The [local successor `547e7d5c`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-layer0-connected-cuda-20261203/arithmetic/packet.json)
+used the eight layer-0 source changes and captured both fresh release
+links. All three focused CUDA regressions passed. The packet admitted
+one arithmetic Job against CPU `d9816038`. The
+[offline readback](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-layer0-connected-cuda-20261203/attempt-02/independent-arithmetic-readback.json)
+reproduces exact reset and failed arithmetic. Position 0 already
+exceeded the logit ceiling. A new GPU process at postflight and a
+1,082 MiB rise from the admission baseline failed strict VRAM release
+even though the Candle PID exited. Keep the arithmetic, reset and
+postflight outcomes distinct when reviewing the retained logs.
+
+The local successor uses its sealed arithmetic-only owner. The
+checked-in owner below expects the two-case packet schema. A fresh
+diagnostic can use `--prefill-trace <new-directory> --cuda 0
+--prefill-trace-layers 2 --logit-probe-ids <ids>` on the same 37 token
+IDs. CUDA requires a layer limit from one through three. The example
+keeps the 128 MiB tensor payload ceiling and still executes the full
+prefill for the final logits. Existing CPU trace calls keep their
+capture scope unless a layer limit is supplied.
+
+The R19 trace matched the qualified CPU token IDs, probe IDs and
+prefill top ID. Its prefill logits differed by up to `0.46811`.
+Capture a new CPU trace with matching logits before comparing internal
+tensors. Verify the bounded CUDA trace reproduces the retained CUDA
+prefill logits before localizing the first difference.
+
+### Reproducing build provenance and the two-case packet
+
 Before requesting launch approval for a retained repaired build, run
 `python -B tools/lfm2_moe/verify_q2_cuda_build.py` with `--packet`,
 `--packet-sha256`, `--producer-job` and `--producer-job-sha256`.

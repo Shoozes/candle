@@ -44,9 +44,12 @@ struct Args {
     logit_probe_ids: Option<PathBuf>,
     #[arg(long)]
     reset_replay: bool,
-    /// Write selected F32 layer tensors from a single GGUF CPU prefill.
+    /// Write selected F32 layer tensors from a single GGUF prefill.
     #[arg(long)]
     prefill_trace: Option<PathBuf>,
+    /// Limit the trace to the first N layers (1–3). Required on CUDA.
+    #[arg(long, requires = "prefill_trace", value_parser = clap::value_parser!(u32).range(1..=3))]
+    prefill_trace_layers: Option<u32>,
 }
 
 enum Backend {
@@ -184,25 +187,35 @@ fn native_files(root: &Path) -> Result<Vec<PathBuf>> {
         .collect()
 }
 
+const TRACE_MAX_BYTES: usize = 128 * 1024 * 1024;
+
+fn trace_payload_bytes(written: usize, elements: usize) -> candle::Result<usize> {
+    let bytes = elements
+        .checked_mul(std::mem::size_of::<f32>())
+        .and_then(|bytes| written.checked_add(bytes))
+        .filter(|&bytes| bytes <= TRACE_MAX_BYTES);
+    bytes.ok_or_else(|| candle::Error::Msg("LFM2-MoE prefill trace exceeds 128 MiB".into()))
+}
+
 fn trace_prefill(
     model: &mut quantized_lfm2_moe::ModelWeights,
     output: &Path,
     input: &[u32],
     probe_ids: &[u32],
+    device: &Device,
+    layers: Option<u32>,
 ) -> Result<()> {
     std::fs::create_dir(output)?;
-    let ids = Tensor::new(input, &Device::Cpu)?.unsqueeze(0)?;
+    let ids = Tensor::new(input, device)?.unsqueeze(0)?;
     let mut files = Vec::new();
     let mut written = 0usize;
-    let logits = model.trace_cpu_prefill(&ids, |stage, layer, value| {
-        let bytes = value
-            .elem_count()
-            .checked_mul(std::mem::size_of::<f32>())
-            .and_then(|bytes| written.checked_add(bytes));
-        match bytes {
-            Some(bytes) if bytes <= 128 * 1024 * 1024 => written = bytes,
-            _ => candle::bail!("LFM2-MoE prefill trace exceeds 128 MiB"),
+    let logits = model.trace_prefill(&ids, |stage, layer, value| {
+        if let (Some(limit), Some(index)) = (layers, layer) {
+            if index >= limit as usize {
+                return Ok(());
+            }
         }
+        written = trace_payload_bytes(written, value.elem_count())?;
         let name = match layer {
             Some(layer) => format!("{stage}-{layer}"),
             None => stage.to_owned(),
@@ -210,7 +223,11 @@ fn trace_prefill(
         let file = format!("{name}.f32le");
         let output = File::create_new(output.join(&file)).map_err(candle::Error::wrap)?;
         let mut output = BufWriter::new(output);
-        for item in value.flatten_all()?.to_vec1::<f32>()? {
+        for item in value
+            .to_device(&Device::Cpu)?
+            .flatten_all()?
+            .to_vec1::<f32>()?
+        {
             output
                 .write_all(&item.to_le_bytes())
                 .map_err(candle::Error::wrap)?;
@@ -221,10 +238,11 @@ fn trace_prefill(
     })?;
     let selected = logits
         .squeeze(0)?
-        .index_select(&Tensor::new(probe_ids, &Device::Cpu)?, 0)?
+        .index_select(&Tensor::new(probe_ids, device)?, 0)?
         .to_vec1::<f32>()?;
     let result = serde_json::json!({
-        "architecture":"lfm2moe","device":"cpu","input_token_ids":input,
+        "architecture":"lfm2moe","device":if device.is_cuda() { "cuda" } else { "cpu" },
+        "input_token_ids":input,
         "top1":logits.argmax(1)?.to_vec1::<u32>()?.first().context("missing prefill logits")?,
         "probe_token_ids":probe_ids,"probe_logits":selected,"tensors":files
     });
@@ -243,14 +261,16 @@ fn main() -> Result<()> {
     }
     if args.prefill_trace.is_some()
         && (args.gguf.is_none()
-            || args.cuda.is_some()
             || args.inspect
             || args.tokenize_only
             || args.reset_replay
             || args.teacher_forced_ids.is_some()
             || args.logit_probe_ids.is_none())
     {
-        bail!("--prefill-trace requires a GGUF CPU prefill and --logit-probe-ids");
+        bail!("--prefill-trace requires a GGUF prefill and --logit-probe-ids");
+    }
+    if args.prefill_trace.is_some() && args.cuda.is_some() && args.prefill_trace_layers.is_none() {
+        bail!("--prefill-trace with --cuda requires --prefill-trace-layers (1–3)");
     }
     if args.context == 0 || args.max_new_tokens == 0 || args.max_new_tokens > 2048 {
         bail!("require positive context and 1..=2048 output tokens")
@@ -399,7 +419,14 @@ fn main() -> Result<()> {
     let load_seconds = load_start.elapsed().as_secs_f64();
     if let Some(output) = &args.prefill_trace {
         if let Backend::Gguf(model) = &mut model {
-            return trace_prefill(model, output, &input, &probe_ids);
+            return trace_prefill(
+                model,
+                output,
+                &input,
+                &probe_ids,
+                &device,
+                args.prefill_trace_layers,
+            );
         }
         bail!("--prefill-trace requires a GGUF model");
     }
@@ -454,4 +481,55 @@ fn main() -> Result<()> {
     }
     println!("{}", result);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trace_payload_cap_rejects_extra_tensor_and_overflow() {
+        assert_eq!(
+            trace_payload_bytes(TRACE_MAX_BYTES - 4, 1).unwrap(),
+            TRACE_MAX_BYTES
+        );
+        assert!(trace_payload_bytes(TRACE_MAX_BYTES, 1).is_err());
+        assert!(trace_payload_bytes(0, usize::MAX).is_err());
+        assert!(trace_payload_bytes(usize::MAX, 1).is_err());
+    }
+
+    #[test]
+    fn trace_layer_limit_requires_output_and_accepts_only_one_to_three() {
+        for layers in ["0", "4"] {
+            assert!(Args::try_parse_from([
+                "lfm2-moe",
+                "--gguf",
+                "fixture.gguf",
+                "--prefill-trace",
+                "trace",
+                "--prefill-trace-layers",
+                layers,
+            ])
+            .is_err());
+        }
+        assert!(Args::try_parse_from([
+            "lfm2-moe",
+            "--gguf",
+            "fixture.gguf",
+            "--prefill-trace-layers",
+            "2",
+        ])
+        .is_err());
+        let args = Args::try_parse_from([
+            "lfm2-moe",
+            "--gguf",
+            "fixture.gguf",
+            "--prefill-trace",
+            "trace",
+            "--prefill-trace-layers",
+            "2",
+        ])
+        .unwrap();
+        assert_eq!(args.prefill_trace_layers, Some(2));
+    }
 }
