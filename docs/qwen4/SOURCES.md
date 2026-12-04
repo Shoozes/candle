@@ -98,8 +98,54 @@ python -B tools/qwen4/gdn_oracle.py --source <modeling_qwen4_moe.py> --cache-sou
 
 Compare the replay with `tests/fixtures/qwen4/gdn-golden.json`.
 
+## CPU QSA fixture
+
+The exporter checks the same pinned Transformers model and compressed cache
+source, then runs their actual indexer, RoPE, selection and compressed-state
+update on synthetic tensors. It checks the pinned checkpoint configuration for
+head geometry. Use the fixture's recorded CPU PyTorch version.
+
+```text
+python -B tools/qwen4/qsa_oracle.py --source <modeling_qwen4_moe.py> --cache-source <cache_utils.py> --output <replay.json>
+```
+
+Compare with `tests/fixtures/qwen4/qsa-golden.json`. The width-8 fixture traces
+projection, FP32 pooling, cast, normalization, group-start RoPE, and separate
+raw and pooled cache state. The width-128 fixture uses the released four query
+heads, one KV head and 64 rotary channels. Both exercise causality, full and
+cached calls, reset, and competition for two complete groups. A separate
+Candle test sets tied scores and checks the earlier-group tie rule.
+
+## CPU tokenizer fixture
+
+[The separate tokenizer lock](tokenizer.lock.json) pins the 4,827,458-byte
+`tiktoken.model` at the same checkpoint revision as the metadata intake.
+The size and SHA-256 match the publisher's Git LFS pointer. The metadata audit
+keeps its original source lock and replay contract.
+
+Use Python 3.13 with `tiktoken==0.12.0`, `tokenizers==0.22.2` and
+`transformers==5.5.4` in an isolated environment. The reference loader
+checks the vocabulary, publisher source files and config digests before
+executing the two local publisher modules.
+
+```text
+python -B tools/qwen4/tokenizer_oracle.py fetch-vocab --output <tiktoken.model>
+python -B tools/qwen4/tokenizer_oracle.py generate --input-dir <metadata-inputs> --vocab <tiktoken.model> --output <replay.json>
+python -B tools/qwen4/tokenizer_oracle.py encode --input-dir <metadata-inputs> --vocab <tiktoken.model> --prompt <prompt.json>
+```
+
+Only `fetch-vocab` needs network for a missing vocabulary. A prompt JSON has
+`messages` and optional `tools`, `add_generation_prompt`, `enable_thinking`,
+`reasoning_effort` and `preserve_thinking`. The command returns `input_ids`
+for one unpadded text conversation. The public tokenizer defaults the
+generation prompt on. The lower-level encoder defaults it off, so the
+segment replay supplies that option explicitly.
+
+Compare regenerated output with `tests/fixtures/qwen4/tokenizer-golden.json`.
+Set `CANDLE_QWEN4_TOKENIZER_INPUTS` to the metadata input root and
+`CANDLE_QWEN4_TOKENIZER_VOCAB` to the local vocabulary to run the asset-backed
+tests with `python -B -m unittest discover -s tools/qwen4 -p "test_*.py"`.
+Those tests refuse outgoing socket connections during replay.
+
 ---
-AI-edited: 2026-12-04 | agent=Codex/root | task=qwen4-ple-foundation | change=pin sources and distinguish reuse from qualification
-AI-edited: 2026-12-04 | agent=Codex/root | task=qwen4-ple-layer | change=record pinned CPU fixture sources and regeneration
-AI-edited: 2026-12-04 | agent=Codex/root | task=qwen4-cpu-moe | change=pin the CPU MoE oracle and record cutoff tie scope
-AI-edited: 2026-12-04 | agent=Codex/root | task=qwen4-cpu-gdn | change=record the pinned cache source and GDN regeneration command
+AI-edited: 2026-12-04T03:12:31-05:00 | agent=Codex/root | task=docs | change=document pinned offline tokenizer replay

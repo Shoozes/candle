@@ -135,11 +135,12 @@ is qualified for 512 positions and 256 image rows on this Windows CPU and RTX
 Multi-image, image append, CUDA-resident projection, broader host support and
 additional checkpoints or formats follow separate scope decisions.
 
-### Separate batch — Qwen4 CPU QSA indexer
+### Separate batch — Qwen4 CPU text integration
 
-The CPU Gated DeltaNet passed tiny FP32 and BF16 fixtures.
-The [next gate](../qwen4/TODO.md#q4-3-tiny-complete-cpu-model-and-tokenizer)
-covers pooled raw keys, group-start RoPE, incomplete tails and token selection.
+The standalone CPU QSA indexer passed synthetic FP32 and BF16 fixtures on
+Windows. The pinned tokenizer reproduced ten exact prompt ID cases. The
+[next gate](../qwen4/TODO.md#q4-3-tiny-complete-cpu-model-and-tokenizer)
+assembles and verifies the tiny CPU text graph.
 
 The selected implementation is [LFM2-MoE](../lfm2-moe/TODO.md): native and GGUF
 support, CPU/CUDA fixture proof and an opt-in Edge adapter. Its independent queue

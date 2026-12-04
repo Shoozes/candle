@@ -28,16 +28,28 @@ floating-point checkpoint weights.
   followed by `2+1`. The output gate has independent sigmoid and SiLU
   controls. [Regeneration](../../../docs/qwen4/SOURCES.md#cpu-gated-deltanet-fixture).
 
-Use the commands in [Qwen4 status](../../../docs/qwen4/STATUS.md). Compare the
-regenerated file byte-for-byte with `ngram-golden.json`. LF checkout attributes
-protect these exact bytes on Windows. Rust tests are in
-`candle-transformers/src/models/qwen4/ngram_tests.rs`; the current status must
-state whether those tests have actually run on the target environment.
+- `qsa-golden.json` traces CPU QSA in FP32 and BF16. The diagnostic case
+  records intermediate tensors and cache state. The case with the released
+  head geometry compares scores and exact KV indices for the same 15 tokens.
 
-The layer fixture can be regenerated on CPU using the two pinned source files
-listed in [Qwen4 sources](../../../docs/qwen4/SOURCES.md#cpu-layer-fixture).
-The exporter verifies both source digests, extracts the required definitions
-and asserts agreement between Transformers and vLLM residual mix and combine.
+- `tokenizer-golden.json` contains ten frozen text conversations, options
+  and exact prompt IDs, including the 36-ID publisher README witness.
+  [Offline regeneration](../../../docs/qwen4/SOURCES.md#cpu-tokenizer-fixture).
+
+Regenerate each golden into a separate output file and compare it
+byte-for-byte with its matching JSON. LF checkout attributes preserve the
+fixture bytes on Windows.
+
+| Golden | Regeneration | Rust coverage |
+| --- | --- | --- |
+| `ngram-golden.json` | [n-gram oracle](../../../docs/qwen4/STATUS.md#reproduction) | [ngram tests](../../../candle-transformers/src/models/qwen4/ngram_tests.rs) |
+| `ple-layer-golden.json` | [PLE layer oracle](../../../docs/qwen4/SOURCES.md#cpu-layer-fixture) | [PLE layer tests](../../../candle-transformers/src/models/qwen4/ple_tests.rs) |
+| `moe-golden.json` | [MoE oracle](../../../docs/qwen4/SOURCES.md#cpu-moe-fixture) | [MoE tests](../../../candle-transformers/src/models/qwen4/moe_tests.rs) |
+| `gdn-golden.json` | [GDN oracle](../../../docs/qwen4/SOURCES.md#cpu-gated-deltanet-fixture) | [GDN tests](../../../candle-transformers/src/models/qwen4/gdn_tests.rs) |
+| `qsa-golden.json` | [QSA oracle](../../../docs/qwen4/SOURCES.md#cpu-qsa-fixture) | [QSA tests](../../../candle-transformers/src/models/qwen4/qsa_tests.rs) |
+
+See [executed evidence](../../../docs/qwen4/STATUS.md#executed-evidence)
+for the runtime, test results and scope of each proof.
 
 The exact-integer proof covers one logical unpadded sequence at a time. Packed
 request IDs and padding-mask normalization are not implemented by this helper.

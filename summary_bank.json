@@ -1289,6 +1289,34 @@
         "tools/qwen4/moe_oracle.py",
         "tools/qwen4/ngram_oracle.py"
       ]
+    },
+    "feature__qwen4_qsa": {
+      "description": "Qwen4 standalone CPU QSA, causal complete-group selection, separate tail and pooled keys, and the pinned FP32/BF16 replay. See feature__qwen4 for owning status and source identity.",
+      "status": "active",
+      "paths": [
+        "candle-transformers/src/models/qwen4/layer_math.rs",
+        "candle-transformers/src/models/qwen4/qsa.rs",
+        "candle-transformers/src/models/qwen4/qsa_tests.rs",
+        "tests/fixtures/qwen4/checkpoint-config.json",
+        "tests/fixtures/qwen4/qsa-golden.json",
+        "tools/qwen4/gdn_oracle.py",
+        "tools/qwen4/intake.py",
+        "tools/qwen4/moe_oracle.py",
+        "tools/qwen4/ngram_oracle.py",
+        "tools/qwen4/qsa_oracle.py"
+      ]
+    },
+    "feature__qwen4_tokenizer": {
+      "description": "Pinned Qwen4 text vocabulary, publisher segment encoding, exact prompt IDs and offline replay. See feature__qwen4 for status and the integration queue.",
+      "status": "active",
+      "paths": [
+        "docs/qwen4/sources.lock.json",
+        "docs/qwen4/tokenizer.lock.json",
+        "tests/fixtures/qwen4/tokenizer-golden.json",
+        "tools/qwen4/intake.py",
+        "tools/qwen4/tokenizer_oracle.py",
+        "tools/qwen4/test_tokenizer_oracle.py"
+      ]
     }
   },
   "exclusions": {

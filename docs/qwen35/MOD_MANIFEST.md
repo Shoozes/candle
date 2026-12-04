@@ -72,6 +72,8 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 - `candle-transformers/src/models/qwen4/moe_tests.rs`
 - `candle-transformers/src/models/qwen4/gdn.rs`
 - `candle-transformers/src/models/qwen4/gdn_tests.rs`
+- `candle-transformers/src/models/qwen4/qsa.rs`
+- `candle-transformers/src/models/qwen4/qsa_tests.rs`
 - `docs/qwen4/DISCOVERIES.md`
 - `docs/qwen4/SOURCES.md`
 - `docs/qwen4/STATUS.md`
@@ -90,7 +92,13 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 - `tools/qwen4/moe_oracle.py`
 - `tests/fixtures/qwen4/gdn-golden.json`
 - `tools/qwen4/gdn_oracle.py`
+- `tests/fixtures/qwen4/qsa-golden.json`
+- `tools/qwen4/qsa_oracle.py`
 - `tools/qwen4/test_intake.py`
+- `docs/qwen4/tokenizer.lock.json`
+- `tools/qwen4/tokenizer_oracle.py`
+- `tools/qwen4/test_tokenizer_oracle.py`
+- `tests/fixtures/qwen4/tokenizer-golden.json`
 
 ## Shared paths
 

@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "model_repo": "Qwen/Qwen4-35B-A3B",
+  "model_revision": "849378c8db0d4537b7c6731738147378729d8920",
+  "vocabulary": {
+    "filename": "tiktoken.model",
+    "url": "https://huggingface.co/Qwen/Qwen4-35B-A3B/resolve/849378c8db0d4537b7c6731738147378729d8920/tiktoken.model",
+    "lfs_pointer_git_blob": "6a395406223c9ce71ea8c1866f5af005cc1da53c",
+    "bytes": 4827458,
+    "sha256": "0962a705e31bbe4a227efd28017240ad97378a5aeb16ea0fa0b818048dda7315"
+  }
+}

@@ -24,6 +24,8 @@ target/
 !/tests/fixtures/lfm2_moe_tiny/tokenizer_reference.json
 !tests/fixtures/lfm2_vl_loader_tiny/tokenizer.json
 !tests/fixtures/lfm2_d1_tiny/tokenizer.json
+!/docs/qwen4/tokenizer.lock.json
+!/tests/fixtures/qwen4/tokenizer-golden.json
 *.npz
 
 perf.data
