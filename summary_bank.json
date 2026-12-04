@@ -26,7 +26,7 @@
       ]
     },
     "workflow__lfm2_230m_preservation": {
-      "description": "Pinned 230M CPU preservation, paired BF16/Q8/Q4/QAD grading, offline normalization and the packed w3 token experiment. Includes the 350M source admission, QAD conversion and study preparation. Load feature__lfm2_text for shared model code and workflow__local_verification for the bounded runner.",
+      "description": "Pinned 230M CPU preservation, paired BF16/Q8/Q4/QAD grading, offline normalization and the packed w3 token experiment. Includes 350M source admission, reproducible QAD conversion and the completed four-case paired CPU result. Load feature__lfm2_text for shared model code and workflow__local_verification for the bounded runner.",
       "status": "active",
       "paths": [
         "docs/lfm2-vl/LFM2_230M.md",

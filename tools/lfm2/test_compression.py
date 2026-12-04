@@ -2,6 +2,7 @@ import hashlib
 import json
 import tempfile
 import unittest
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
@@ -159,6 +160,49 @@ class Qad350StudyTests(unittest.TestCase):
                   self.assertRaisesRegex(ValueError, "canonical study tokens or targets differ")):
                 qad350.main()
             job.assert_not_called()
+
+    def test_verify_study_rejects_equivalent_json_with_invalid_native_types(self):
+        self.study["cases"][0]["prompt_ids"][0] = 1
+        inputs = self.root / "study-inputs.json"
+        packet = preservation.read(inputs)
+        float_context = deepcopy(self.study)
+        float_context["context"] = float(self.study["context"])
+        bool_token = deepcopy(self.study)
+        bool_token["cases"][0]["prompt_ids"][0] = True
+        native = json.dumps(self.study)
+        duplicate_context = native[:-1] + f', "context": {self.study["context"]}' + "}"
+        examples = {
+            "float context": (json.dumps(float_context), "canonical study"),
+            "bool token": (json.dumps(bool_token), "canonical study"),
+            "duplicate field": (duplicate_context, "duplicate JSON key"),
+        }
+        with patch.object(qad350, "study_for", return_value=self.study):
+            for name, (payload, error) in examples.items():
+                with self.subTest(name=name):
+                    self.study_path.write_text(payload, encoding="utf-8")
+                    packet["study"] = preservation.identity(self.study_path)
+                    inputs.write_text(json.dumps(packet), encoding="utf-8")
+                    with (patch("sys.argv", ["qad350", "verify-study", str(self.root), str(self.candle)]),
+                          self.assertRaisesRegex(ValueError, error)):
+                        qad350.main()
+
+    def test_compare_study_weights_mean_nll_by_each_target_token(self):
+        losses = (0.125, 0.25, 0.5, 1.0)
+
+        def add_losses(report):
+            for row, loss in zip(report["cases"], losses, strict=True):
+                row["target_nll"] = [loss] * len(row["target_nll"])
+
+        self.write_lane("bf16", change_report=add_losses)
+        self.write_lane("qad")
+        qad350.compare_study(self.root, self.candle, self.output)
+        scored = preservation.read(self.output)["lanes"]["bf16"]
+        sizes = [len(case["target_ids"]) for case in self.study["cases"]]
+        self.assertGreater(len(set(sizes)), 1)
+        self.assertEqual(scored["target_tokens"], sum(sizes))
+        expected = sum(size * loss for size, loss in zip(sizes, losses, strict=True)) / sum(sizes)
+        self.assertNotAlmostEqual(expected, sum(losses) / len(losses))
+        self.assertAlmostEqual(scored["mean_target_nll"], expected)
 
     def test_compare_study_reads_isolated_job_directory_for_frozen_study(self):
         attempt = self.scratch / "attempt"

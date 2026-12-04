@@ -39,32 +39,47 @@ were verified. Completed release proof is in
    arithmetic and fresh admission. Packets `547e7d5c`, `7887775c`
    and `fa4f3f94` are consumed.
    The [sealed intake `08d413e7`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-observer-20261203/cuda-prefill-intake.json)
-   remains unused. The latest [observation](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-observer-20261203/trace-admission-observation-20261203T232015757589Z.json)
-   met memory and VRAM floors, while the worker census refused admission.
+   remains unused. The [R27 observation](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-observer-20261203/trace-admission-observation-20261204T013620588969Z.json)
+   passed the observation gate. The launch still needs exact approval
+   and fresh admission.
    The [admission preparer](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-observer-20261203/prepare-cuda-trace-admission.py)
    defaults to observation only. Use the exact grant and fresh census
    to prepare an expiring approval under the existing limits.
    Use the [offline readback](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-observer-20261203/review-cuda-trace.py) after dispatch.
-   It retains the exact F32 words and RMS or names layer 2. A missing
-   postflight can be handled offline when the exact model Job, monitor
-   and endpoint verify. The strict resource verdict still fails.
+   It verifies the dispatched Job and log before reporting the exact
+   F32 words and RMS or naming layer 2. Replay a reported VRAM pass
+   against the bound samples and postflight. Keep numerical evidence
+   and the failed resource verdict when only the numerical inputs verify.
    [Runbook](../lfm2-moe/QUALIFICATION.md#qad-q2-cuda-qualification).
+2. Integrate the [verified R26 sequence patch](D:/Compact_Evidence/candle/runs/qad-q2-r26-dropin-20261203/r26-fresh-sequence.patch)
+   after reading back the sealed trace result. The live trace still pins
+   the sequence helper. Use the [verified owner archive](D:/Compact_Evidence/candle/runs/qad-q2-replay-cleanup-20261203/replay-archive.json)
+   with `--owner-archive` for offline replay across the change.
+   Done when both execution wrappers reject v2 before admission, the
+   historical v2 and retained trace still verify offline, and v3 runs
+   arithmetic before Unicode. The [R27 recheck](D:/Compact_Evidence/candle/runs/qad-q2-r27-dropin-20261203/legacy-packet-recheck.json)
+   verified both retained v2 packets and refused dispatch on the staged fix.
 
 ### LFM2.5-230M task preservation and ternary follow-up
 
 1. Qualify the [opt-in layer-0 `w3` token path](LFM2_230M.md#opt-in-cpu-token-experiment)
-   using the [Windows CPU successor `a2d73c30`](D:/Compact_Evidence/candle/runs/lfm25-230m-w3-r13-verified-worker-20261202/plan.json).
-   It retains the evaluator and the frozen case and study bytes from
-   [stock-only packet `5ed97cb2`](D:/Compact_Evidence/candle/runs/lfm25-230m-w3-r13-admission-rebind-20261202/plan.json).
-   Obtain fresh commit-memory and process readback. Use stock admission
-   or explicitly approve the exact live GenAce roster for this successor.
-   The [model-free admission receipt](D:/Compact_Evidence/candle/runs/lfm25-230m-w3-r13-verified-worker-20261202/work-receipt.json)
-   records both verification modes and the approval contract.
+   using the [Windows CPU successor `c646d562`](D:/Compact_Evidence/candle/runs/lfm25-230m-w3-cpu-graph-rebind-20261203/current-classifier/plan.json).
+   It retains the `a2d73c30` executable, evaluator, packed weights and cases.
+   The [locked Windows CPU graph](D:/Compact_Evidence/candle/runs/lfm25-230m-w3-cpu-graph-rebind-20261203/current-classifier/source-comparison.json)
+   excludes the CUDA crate that owns the changed `ffi.rs` and supports
+   reuse of the retained build. All 69 admission bindings passed.
+   Obtain exact run approval and fresh host admission. The
+   [R27 observation](D:/Compact_Evidence/candle/runs/qad-q2-r27-dropin-20261203/230m-observation.json)
+   verified the GenAce roster and both memory floors. Use stock admission
+   or approve the exact live roster under the retained worker contract.
    Keep one Job at a time, a 4 GiB Job cap, a 2 GiB host reserve, and clear
    build and model censuses. First require matching prefill and cached token
    IDs, full logits within `0.002`, exact reset in each lane, and clean owner
-   exits. Then score both lanes on the eight frozen research cases. Record
+   exits. The runner then scores the eight frozen research cases. Record
    loss, paired outcomes, packed bytes, Job peaks and token-counted throughput.
+   Before accepting the results, use the pinned interpreter and
+   [`check-study-evidence.py --verify-trace`](D:/Compact_Evidence/candle/runs/lfm25-230m-w3-cpu-graph-rebind-20261203/check-study-evidence.py)
+   to require complete EOS-or-budget traces and recomputed top IDs.
    Keep the separate output and LFM3 case sets sealed.
 2. Run one scale-only recovery after the CPU study and the
    [independent GenUni checkpoint/reload proof](../lfm3-audio/TODO.md#lfm3-single-w3-follow-ups).

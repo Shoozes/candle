@@ -33,10 +33,9 @@ The local [single-w3 experiment](LFM2_230M.md#single-w3-projection-experiment)
 verified the pinned 573,440-byte export and exact isolated Windows CPU
 projection parity. The [opt-in layer-0 token path](LFM2_230M.md#opt-in-cpu-token-experiment)
 now builds and passes synthetic Windows prefill, cached decode and reset.
-The [230M CPU successor `a2d73c30`](D:/Compact_Evidence/candle/runs/lfm25-230m-w3-r13-verified-worker-20261202/work-receipt.json)
-verified 32 frozen inputs, 14 live GenAce identities and 13 refusal
-controls. Real-model parity and the eight-case study still need host
-admission. [Next gate](TODO.md#lfm25-230m-task-preservation-and-ternary-follow-up).
+The [230M CPU successor `c646d562`](TODO.md#lfm25-230m-task-preservation-and-ternary-follow-up)
+verified 69 bindings, its reference environment and all eight study cases.
+Real-model parity and quality remain gated on approval and fresh admission.
 Scale recovery awaits the independent GenUni exchange. The optional frozen
 output decision stays in its separate queue item.
 
@@ -46,6 +45,7 @@ conversion reproduced all 148 QAD tensor payloads and the whole-file digest
 in the release layout. The [paired Windows CPU study](LFM2_230M.md#paired-windows-cpu-result)
 is complete. Both lanes passed the same two of four cases. QAD reduced peak
 Job memory from 1,367 to 509 MiB and raised mean target NLL by 0.09686.
+The offline scorer rejects duplicate fields and noninteger token IDs.
 
 The [context delivery replay](HISTORY.md#2026-12-01---startup-and-publication-context-replay)
 passed at published `9b0cfe17`. The scripted startup and publication packets

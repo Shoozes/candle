@@ -10,7 +10,7 @@ import re
 from tools.lfm2_vl.reference.inspect_gguf_header import inspect_gguf_header
 
 from .compression import (
-    EOS, checked_job, decode_study_response, grade, grade_counts, make_study, paired_outcomes, tokenizer,
+    EOS, checked_job, decode_study_response, grade, grade_counts, make_study, no_duplicate_keys, paired_outcomes, tokenizer,
 )
 from .preservation import identity, read, require, write
 
@@ -234,8 +234,13 @@ def study_execution(root, candle):
     require(frozen["study"] == identity(study_path) and frozen["template_sha256"] == TEMPLATE_SHA
             and frozen["tokenizer"] == {"matched_ids": TOKENIZER_ENTRIES, "unused_padding_ids": VOCAB_SIZE - TOKENIZER_ENTRIES},
             "350M study input receipt differs")
-    tokens, study = tokenizer(teacher_dir), read(study_path)
-    require(study == study_for(teacher_dir, header["metadata"], tokens), "350M canonical study tokens or targets differ")
+    with study_path.open(encoding="utf-8") as stream:
+        study = json.load(stream, object_pairs_hook=no_duplicate_keys)
+    tokens = tokenizer(teacher_dir)
+    expected_study = study_for(teacher_dir, header["metadata"], tokens)
+    # Compare JSON types too. Python equality treats 1, 1.0 and True as equal.
+    require(json.dumps(study, sort_keys=True) == json.dumps(expected_study, sort_keys=True),
+            "350M canonical study tokens or targets differ")
     dense = teacher["files"]
     args = ["--study", frozen["study"]["path"]]
     commands = {
