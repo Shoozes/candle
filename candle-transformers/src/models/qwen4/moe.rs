@@ -189,17 +189,23 @@ impl Block {
 
     pub fn forward(&self, input: &Tensor) -> Result<Tensor> {
         self.forward_with(input, |_| Ok(()))
+            .map(|(output, _)| output)
     }
 
     pub(super) fn forward_with(
         &self,
         input: &Tensor,
         observe: impl FnOnce(&Routing) -> Result<()>,
-    ) -> Result<Tensor> {
+    ) -> Result<(Tensor, u64)> {
         let routing = self.router.forward(input)?;
         observe(&routing)?;
         let routed = self.routed(input, &routing, |_, _, _, _| Ok(()))?;
-        self.merge_shared(input, &routed, |_, _, _, _| Ok(()))
+        let mut cpu_matmuls = 0;
+        let output = self.merge_shared(input, &routed, |_, _, _, execution| {
+            cpu_matmuls = execution.cpu_matmuls;
+            Ok(())
+        })?;
+        Ok((output, cpu_matmuls))
     }
 
     fn merge_shared(

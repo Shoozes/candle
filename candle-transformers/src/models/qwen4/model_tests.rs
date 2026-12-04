@@ -192,7 +192,7 @@ fn verify_sequences(dtype: DType, precision: &str) {
             let row = &data[precision][mode][index];
             let label = format!("{precision}.{mode}.{index}");
             let mut seen = BTreeSet::new();
-            let logits = session
+            let (logits, cpu_q8_matmuls) = session
                 .forward_observed(
                     &tokens[start..start + count],
                     None,
@@ -231,6 +231,7 @@ fn verify_sequences(dtype: DType, precision: &str) {
                     },
                 )
                 .unwrap();
+            assert_eq!(cpu_q8_matmuls, 0);
             assert_eq!(seen.len(), row["stages"].as_object().unwrap().len());
             compare(
                 &format!("{label}.logits"),
@@ -281,6 +282,203 @@ fn qwen4_tiny_text_checkpoint_full_logits_fp32() {
 #[test]
 fn qwen4_tiny_text_checkpoint_full_logits_bf16() {
     verify_sequences(DType::BF16, "bf16");
+}
+
+#[test]
+fn qwen4_tiny_text_packed_shared_prefill_decode_and_reset() -> Result<()> {
+    use candle::quantized::{gguf_file, GgmlDType, QTensor};
+    use std::io::Cursor;
+
+    let mut fixture = data();
+    let mut config: Config = parse(&fixture["config"]);
+    let dtype = GgmlDType::Q8_0;
+    let width = dtype.block_size();
+    config.shared_expert_intermediate_size = width;
+    let mut shapes: BTreeMap<String, Vec<usize>> = parse(&fixture["shapes"]);
+    for layer in 0..config.layer_types.len() {
+        for (projection, axis) in [("gate", 0), ("up", 0), ("down", 1)] {
+            let key = format!("layers.{layer}.mlp.shared_expert.{projection}_proj.weight");
+            shapes.get_mut(&key).unwrap()[axis] = width;
+        }
+    }
+    fixture["shapes"] = serde_json::to_value(shapes).unwrap();
+    let files = FixtureFiles::new(&fixture, DType::BF16);
+    let dense = Model::load(config.clone(), &files.checkpoint)?;
+    let mut mixed_weights = safetensors::load(&files.checkpoint, &Device::Cpu)?;
+    let layer = 0;
+    let ple_layer = config.ple_layer_ids[0] - 1;
+    let mlp = format!("layers.{layer}.mlp.");
+    let down = mixed_weights
+        .remove(&format!("{mlp}shared_expert.down_proj.weight"))
+        .unwrap();
+    let router = mixed_weights.remove(&format!("{mlp}gate.weight")).unwrap();
+    let packed = QTensor::quantize(&down, dtype)?;
+    let mut gguf = Cursor::new(Vec::new());
+    let key = format!("model.language_model.{mlp}shared_expert.down_proj.weight");
+    gguf_file::write(&mut gguf, &[], &[(&key, &packed)])?;
+
+    let signed = |values: &[u64]| -> Vec<i64> {
+        values.iter().map(|&v| i64::try_from(v).unwrap()).collect()
+    };
+    let multipliers = signed(&config.ple.multipliers);
+    let offsets = signed(&config.ple.head_offsets);
+    let sizes = signed(&config.ple.head_vocab_sizes);
+    let mut retained = HashMap::from([(format!("model.language_model.{mlp}gate.weight"), router)]);
+    for (name, values) in [
+        ("layer_multipliers", &multipliers),
+        ("ngram_heads_offsets", &offsets),
+        ("ngram_heads_vocab_sizes", &sizes),
+    ] {
+        let name = format!("model.language_model.layers.{ple_layer}.ple.ple_embedding.{name}");
+        retained.insert(name, Tensor::new(values.as_slice(), &Device::Cpu)?);
+    }
+    let dense_bytes = std::fs::read(&files.checkpoint)?;
+    safetensors::save(&retained, &files.checkpoint)?;
+    let sidecar = std::fs::read(&files.checkpoint)?;
+    let slice = q8::CpuSlice::load(
+        &mut gguf,
+        &sidecar,
+        &q8::SliceSpec {
+            layer,
+            ple_layer,
+            hidden: config.hidden_size,
+            shared_width: width,
+            experts: config.num_experts,
+            multipliers: &multipliers,
+            head_offsets: &offsets,
+            head_vocab_sizes: &sizes,
+        },
+    )?;
+    assert_eq!(slice.packed_down().data()?, packed.data()?);
+    println!(
+        "packed layer={layer} weight_bytes={} gguf_sha256={:x}",
+        packed.storage_size_in_bytes(),
+        Sha256::digest(gguf.get_ref())
+    );
+
+    std::fs::write(&files.checkpoint, dense_bytes)?;
+    assert!(
+        Model::load_with_q8_shared(config.clone(), &files.checkpoint, &slice)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("unexpected tensor")
+    );
+    safetensors::save(&mixed_weights, &files.checkpoint)?;
+    assert!(Model::load(config.clone(), &files.checkpoint)
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("missing tensor"));
+    let mut wrong = config.clone();
+    wrong.ple.multipliers[0] += 2;
+    assert!(Model::load_with_q8_shared(wrong, &files.checkpoint, &slice)
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("packed slice PLE multipliers"));
+    let mixed = Model::load_with_q8_shared(config.clone(), &files.checkpoint, &slice)?;
+    let tokens: Vec<u32> = parse(&fixture["tokens"]);
+    let splits: Vec<usize> = parse(&fixture["cached_splits"]);
+    assert_eq!(splits.last(), Some(&1));
+    let mut baseline = dense.start(&files.ple, limits(128))?;
+    let mut session = mixed.start(&files.ple, limits(128))?;
+    let empty = cache_contents(&session);
+    let (expected, dense_dispatch) = baseline.forward_observed(&tokens, None, |_, _, _| Ok(()))?;
+    let (full, dispatch) = session.forward_observed(&tokens, None, |_, _, _| Ok(()))?;
+    assert_eq!((dense_dispatch, dispatch), (0, 1));
+    assert_eq!(session.position(), tokens.len());
+    let full_cache = cache_contents(&session);
+    let mut public = mixed.start(&files.ple, limits(128))?;
+    assert_eq!(vec(&public.forward(&tokens, None)?), vec(&full));
+
+    let measure = |name: &str, candidate: &Tensor, reference: &Tensor| -> Result<()> {
+        assert_eq!(candidate.dims(), reference.dims());
+        let (a, b) = (vec(candidate), vec(reference));
+        let (mut max_abs, mut error, mut energy) = (0f64, 0f64, 0f64);
+        for (&a, &b) in a.iter().zip(&b) {
+            assert!(a.is_finite() && b.is_finite());
+            let delta = f64::from(a) - f64::from(b);
+            max_abs = max_abs.max(delta.abs());
+            error += delta * delta;
+            energy += f64::from(b).powi(2);
+        }
+        assert!(energy > 0.);
+        let changed_greedy = candidate
+            .argmax(1)?
+            .to_vec1::<u32>()?
+            .into_iter()
+            .zip(reference.argmax(1)?.to_vec1::<u32>()?)
+            .filter(|(x, y)| x != y)
+            .count();
+        println!("{name} compared={} max_abs={max_abs:.9e} relative_l2={:.9e} changed_greedy={changed_greedy}", a.len(), (error/energy).sqrt());
+        Ok(())
+    };
+    measure("full", &full, &expected)?;
+    assert_ne!(
+        vec(&full),
+        vec(&expected),
+        "the authored packed weight must affect logits"
+    );
+
+    let replay = |session: &mut Session<'_>, expected_dispatch: u64| -> Result<_> {
+        session.reset()?;
+        assert_eq!(session.position(), 0);
+        assert_eq!(cache_contents(session), empty);
+        let mut start = 0;
+        let mut steps = Vec::new();
+        let mut logits = Vec::new();
+        for count in &splits {
+            let end = start + count;
+            let (chunk, dispatch) =
+                session.forward_observed(&tokens[start..end], None, |_, _, _| Ok(()))?;
+            assert_eq!(dispatch, expected_dispatch);
+            assert_eq!(session.position(), end);
+            steps.push(cache_contents(session));
+            logits.push(chunk);
+            start = end;
+        }
+        assert_eq!(start, tokens.len());
+        Ok((Tensor::cat(&logits, 0)?, steps))
+    };
+    let (dense_chunked, _) = replay(&mut baseline, 0)?;
+    let (mixed_chunked, caches) = replay(&mut session, 1)?;
+    let (after_reset, repeated_caches) = replay(&mut session, 1)?;
+    assert_eq!(vec(&mixed_chunked), vec(&after_reset));
+    assert_eq!(caches, repeated_caches);
+    let len = tokens.len() - 1;
+    measure(
+        "chunked_prefill",
+        &mixed_chunked.narrow(0, 0, len)?,
+        &dense_chunked.narrow(0, 0, len)?,
+    )?;
+    measure(
+        "cached_decode",
+        &mixed_chunked.narrow(0, len, 1)?,
+        &dense_chunked.narrow(0, len, 1)?,
+    )?;
+    assert_eq!(vec(&mixed_chunked), vec(&full));
+    let last = caches.last().unwrap();
+    assert_eq!(
+        last.keys().collect::<Vec<_>>(),
+        full_cache.keys().collect::<Vec<_>>()
+    );
+    let mut recurrent_max_abs = 0f32;
+    for (name, values) in last {
+        let expected = &full_cache[name];
+        if name.starts_with("gdn_recurrent_") {
+            assert_eq!(values.len(), expected.len());
+            for (a, b) in values.iter().zip(expected) {
+                let delta = (a - b).abs();
+                assert!(delta <= F32_ABS, "{name}: recurrent chunk error {delta}");
+                recurrent_max_abs = recurrent_max_abs.max(delta);
+            }
+        } else {
+            assert_eq!(values, expected, "{name}");
+        }
+    }
+    println!("native_cpu_q8_per_forward=1 full_chunked_logits_exact=true recurrent_max_abs={recurrent_max_abs:.9e} reset_replay_exact=true splits={splits:?}");
+    Ok(())
 }
 
 #[test]

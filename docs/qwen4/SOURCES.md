@@ -302,6 +302,21 @@ cargo test --locked --offline -j 2 -p candle-transformers qwen4 --lib -- --inclu
 The [compact run receipt](D:/Compact_Evidence/candle/runs/qwen4-tiny-cpu-20261204/summary.json)
 pins the toolchain, reference environment, checkpoint inputs and terminal results.
 
+## One packed branch in the tiny CPU text graph
+
+`Model::load_with_q8_shared` takes an admitted `q8::CpuSlice`, which owns the
+packed layer index, router and shared down weight. Omit that layer's router
+and shared down tensors from the BF16 checkpoint. PLE placement and integer
+constants must match the model config.
+
+The model-free fixture generates paired checkpoints and uses one packed
+layer. It verifies native dispatch, compares logits with BF16 and replays
+the same chunks after reset.
+
+```text
+cargo test --locked --offline -j 2 -p candle-transformers qwen4_tiny_text_packed_shared_prefill_decode_and_reset --lib -- --nocapture
+```
+
 ## CPU tokenizer fixture
 
 [The separate tokenizer lock](tokenizer.lock.json) pins the 4,827,458-byte
@@ -336,4 +351,4 @@ variables enable the Rust test that checks all ten frozen prompt sequences,
 including the 36-ID publisher witness.
 
 ---
-AI-edited: 2026-12-04T07:02:15-05:00 | agent=Codex/root | task=docs | change=document connected mixed MoE CPU replay
+AI-edited: 2026-12-04T12:23:27-05:00 | agent=Codex/root | task=docs | change=document mixed checkpoint admission and synthetic replay

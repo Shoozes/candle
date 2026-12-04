@@ -62,12 +62,11 @@ kept routed IDs, routed outputs and the shared gate exact. The released
 prefill and decode each used native packed CPU execution and recorded
 gated and merged error against the BF16 route.
 
-**Next:** Connect one opted-in packed shared branch to the bounded CPU text
-session. Done when a synthetic checkpoint proves native packed dispatch
-through model forward, measures logits against the BF16 model, and validates
-chunked prefill, cached decode and reset.
+**Done:** The [one-branch packed CPU session](STATUS.md#one-packed-q8-shared-expert-branch-in-the-tiny-cpu-session)
+proved one native dispatch per forward, measured logits against BF16, and
+matched full and chunked logits and final caches. Reset reproduced all chunks.
 
-**Then:** Complete the Q8 CPU loader and compare full logits, named
+**Next:** Complete the Q8 CPU loader and compare full logits, named
 intermediates, chunk/reset behavior and tokenizer IDs. Evaluate Q6 and Q4
 after the Q8 CPU baseline.
 Then port device operations and replay the same fixtures on CUDA. Use llama.cpp
@@ -116,4 +115,4 @@ result is never labeled one-bit storage without accounting for three states,
 scales, rotations, retained higher-precision tensors and container overhead.
 
 ---
-AI-edited: 2026-12-04T07:02:15-05:00 | agent=Codex/root | task=docs | change=close packed shared branch and queue the bounded session proof
+AI-edited: 2026-12-04T12:23:27-05:00 | agent=Codex/root | task=docs | change=close the bounded packed CPU session proof

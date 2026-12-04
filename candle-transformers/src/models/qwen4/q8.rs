@@ -26,6 +26,7 @@ pub struct SliceSpec<'a> {
 /// Resident CPU tensors from one shared-down slice. The projection stays packed.
 pub struct CpuSlice {
     down: Arc<QTensor>,
+    placement: (usize, usize),
     pub router: Tensor,
     pub multipliers: Tensor,
     pub head_offsets: Tensor,
@@ -129,6 +130,7 @@ impl CpuSlice {
         }
         Ok(Self {
             down: Arc::new(down),
+            placement: (spec.layer, spec.ple_layer),
             router,
             multipliers,
             head_offsets,
@@ -138,6 +140,10 @@ impl CpuSlice {
 
     pub fn packed_down(&self) -> &QTensor {
         &self.down
+    }
+
+    pub(super) fn placement(&self) -> (usize, usize) {
+        self.placement
     }
 
     pub(super) fn packed_matmul(&self) -> QMatMul {

@@ -222,6 +222,23 @@ and the pooled and tail state matched exactly. The focused Job peaked at
 with the locked offline transformer check and strict Clippy.
 [Receipt](D:/Compact_Evidence/candle/runs/qwen4-real-attention-20261204/summary.json).
 
+### One packed Q8 shared-expert branch in the tiny CPU session
+
+A paired synthetic BF16 checkpoint and an opted-in Q8_0 layer-0 shared down
+projection passed on Windows CPU. The packed model used one native Q8
+matmul per forward. The same 15 tokens produced identical logits and final
+caches in one call and in chunks of 3+1+6+4+1. Reset reproduced every cached
+step and its logits exactly.
+
+| Case | Logits | Max abs vs BF16 | Relative L2 vs BF16 | Changed greedy IDs |
+| --- | ---: | ---: | ---: | ---: |
+| Full | 960 | 3.906e-03 | 0.387% | 5/15 |
+| Chunked prefill | 896 | 3.906e-03 | 0.391% | 5/14 |
+| Cached decode | 64 | 1.953e-03 | 0.335% | 0/1 |
+
+The results cover the bounded synthetic session and one packed projection.
+[Checks and source binding](D:/Compact_Evidence/candle/runs/qwen4-q8-text-session-20261204/closeout.json).
+
 ### Q4-3 tiny CPU text graph and native tokenizer
 
 The Windows x64 MSVC gate passed 43 Qwen4 Rust tests, the locked offline
@@ -356,8 +373,8 @@ through a loader that dequantizes or copies the whole embedding by default.
 ## Next task
 
 The next [Q4-4 gate](TODO.md#q4-4-released-checkpoint-and-cpugpu-profiles)
-connects the opted-in packed shared branch to the bounded CPU text session
-and checks logits, cache progression and reset.
+continues Q8 CPU checkpoint loading with pinned tensor roles and bounded
+residency before released-model session qualification.
 
 ## Reproduction
 
@@ -396,4 +413,4 @@ reference fixtures exist. This queue does not consume another experiment's
 sealed execution allowance or rewrite earlier LFM/Qwen receipts.
 
 ---
-AI-edited: 2026-12-04T07:02:15-05:00 | agent=Codex/root | task=docs | change=record native packed shared branch parity and gated error
+AI-edited: 2026-12-04T12:23:27-05:00 | agent=Codex/root | task=docs | change=record one packed shared branch through the synthetic CPU session

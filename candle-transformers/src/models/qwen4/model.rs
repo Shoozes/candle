@@ -2,7 +2,7 @@
 
 use super::config::{Config, LayerKind};
 use super::layer_math::{check_cpu_tensor, linear, GatedResidual, GroupedRmsNorm};
-use super::{attention, gdn, moe, ngram, ple, ple_rows, qsa};
+use super::{attention, gdn, moe, ngram, ple, ple_rows, q8, qsa};
 use candle::{bail, safetensors, DType, Device, Error, Result, Tensor};
 use std::collections::HashMap;
 use std::io::Read;
@@ -96,8 +96,13 @@ impl Weights {
         )
     }
 
-    fn experts(&mut self, prefix: &str, c: &Config) -> Result<moe::Block> {
-        let router = self.take(prefix, "gate.weight")?;
+    fn expert_weights<D>(
+        &mut self,
+        prefix: &str,
+        c: &Config,
+        router: Tensor,
+        shared_down: D,
+    ) -> Result<moe::Weights<D>> {
         let gate_up = self.take(prefix, "experts.gate_up_proj")?;
         let shared_gate = self.take(prefix, "shared_expert.gate_proj.weight")?;
         let dtype = router.dtype();
@@ -119,19 +124,15 @@ impl Weights {
             dtype,
             "Qwen4 shared gate",
         )?;
-        moe::Block::new(
-            moe::Weights {
-                router,
-                expert_gate_up: gate_up,
-                expert_down: self.take(prefix, "experts.down_proj")?,
-                shared_gate,
-                shared_up: self.take(prefix, "shared_expert.up_proj.weight")?,
-                shared_down: self.take(prefix, "shared_expert.down_proj.weight")?,
-                shared_router: self.take(prefix, "shared_expert_gate.weight")?,
-            },
-            c.num_experts_per_tok,
-            c.norm_topk_prob,
-        )
+        Ok(moe::Weights {
+            router,
+            expert_gate_up: gate_up,
+            expert_down: self.take(prefix, "experts.down_proj")?,
+            shared_gate,
+            shared_up: self.take(prefix, "shared_expert.up_proj.weight")?,
+            shared_down,
+            shared_router: self.take(prefix, "shared_expert_gate.weight")?,
+        })
     }
 
     fn ple(&mut self, prefix: &str, c: &Config) -> Result<ple::Layer> {
@@ -181,8 +182,49 @@ impl Model {
     /// Load one bounded synthetic Safetensors checkpoint. The independently
     /// admitted BF16 PLE shard is supplied when starting a session.
     pub fn load(config: Config, path: &Path) -> Result<Self> {
+        Self::load_impl(config, path, None)
+    }
+
+    /// Load the bounded BF16 checkpoint with one packed shared down projection.
+    /// The selected layer's router and down weight come from the admitted slice.
+    pub fn load_with_q8_shared(config: Config, path: &Path, slice: &q8::CpuSlice) -> Result<Self> {
+        Self::load_impl(config, path, Some(slice))
+    }
+
+    fn load_impl(config: Config, path: &Path, packed: Option<&q8::CpuSlice>) -> Result<Self> {
         config.validate()?;
         let layout = config.ple_layout()?;
+        if let Some(slice) = packed {
+            let (layer, ple_layer) = slice.placement();
+            if layer >= config.layer_types.len() || config.ple_layer_ids[0] - 1 != ple_layer {
+                bail!(
+                    "qwen4 tiny text: packed slice has incompatible expert or PLE layer placement"
+                )
+            }
+            for (tensor, expected, name) in [
+                (&slice.multipliers, &config.ple.multipliers, "multipliers"),
+                (
+                    &slice.head_offsets,
+                    &config.ple.head_offsets,
+                    "head offsets",
+                ),
+                (
+                    &slice.head_vocab_sizes,
+                    &config.ple.head_vocab_sizes,
+                    "head vocabulary sizes",
+                ),
+            ] {
+                let retained = tensor.to_vec1::<i64>()?;
+                if retained.len() != expected.len()
+                    || retained
+                        .into_iter()
+                        .zip(expected)
+                        .any(|(a, &b)| u64::try_from(a).ok() != Some(b))
+                {
+                    bail!("qwen4 tiny text: packed slice PLE {name} differ from the model config")
+                }
+            }
+        }
         let file = std::fs::File::open(path).map_err(Error::wrap)?;
         let mut raw = Vec::new();
         file.take(MAX_CHECKPOINT_BYTES + 1)
@@ -194,6 +236,9 @@ impl Model {
         let mut weights = Weights(safetensors::load_buffer(&raw, &Device::Cpu)?);
         let embed = weights.take("", "embed_tokens.weight")?;
         let dtype = embed.dtype();
+        if packed.is_some() && dtype != DType::BF16 {
+            bail!("qwen4 tiny text: packed shared down requires a BF16 checkpoint")
+        }
         if !matches!(dtype, DType::F32 | DType::BF16)
             || weights.0.values().any(|weight| weight.dtype() != dtype)
         {
@@ -219,6 +264,17 @@ impl Model {
                     weights.selected(&format!("{prefix}self_attn."), &config)?,
                 )),
             };
+            let mlp = format!("{prefix}mlp.");
+            let (top_k, renormalize) = (config.num_experts_per_tok, config.norm_topk_prob);
+            let experts = if let Some(slice) = packed.filter(|slice| slice.placement().0 == index) {
+                let params = weights.expert_weights(&mlp, &config, slice.router.clone(), slice)?;
+                moe::Block::new_q8(params, top_k, renormalize)?
+            } else {
+                let router = weights.take(&mlp, "gate.weight")?;
+                let down = weights.take(&mlp, "shared_expert.down_proj.weight")?;
+                let params = weights.expert_weights(&mlp, &config, router, down)?;
+                moe::Block::new(params, top_k, renormalize)?
+            };
             layers.push(Decoder {
                 attention,
                 attention_mix: weights.mix(
@@ -226,7 +282,7 @@ impl Model {
                     &format!("{prefix}attn_hyper_connection."),
                     true,
                 )?,
-                experts: weights.experts(&format!("{prefix}mlp."), &config)?,
+                experts,
                 expert_mix: weights.mix(
                     &config,
                     &format!("{prefix}mlp_hyper_connection."),
@@ -321,6 +377,7 @@ impl Session<'_> {
     /// Run one contiguous chunk. Only an absent mask or an all-valid mask is admitted.
     pub fn forward(&mut self, tokens: &[u32], mask: Option<&[bool]>) -> Result<Tensor> {
         self.forward_observed(tokens, mask, |_, _, _| Ok(()))
+            .map(|(logits, _)| logits)
     }
 
     fn forward_observed(
@@ -328,7 +385,7 @@ impl Session<'_> {
         tokens: &[u32],
         mask: Option<&[bool]>,
         mut observe: impl FnMut(usize, &'static str, &Tensor) -> Result<()>,
-    ) -> Result<Tensor> {
+    ) -> Result<(Tensor, u64)> {
         let c = &self.model.config;
         if tokens.is_empty()
             || tokens.len() > c.max_position_embeddings - self.position
@@ -343,6 +400,7 @@ impl Session<'_> {
             let (cos, sin) = self.model.rope(self.position, tokens.len())?;
             let ids = Tensor::new(tokens, &Device::Cpu)?;
             let mut residual = self.model.embed.embedding(&ids)?.repeat((1, c.hc_count))?;
+            let mut cpu_q8_matmuls = 0;
             for (index, (cache, layer)) in
                 self.caches.iter_mut().zip(&self.model.layers).enumerate()
             {
@@ -366,9 +424,10 @@ impl Session<'_> {
                 residual = mixed.combine(&block)?;
                 observe(index, "after_attention", &residual)?;
                 let mixed = layer.expert_mix.mix(&residual)?;
-                let experts = layer.experts.forward_with(&mixed.mixed, |routing| {
+                let (experts, packed) = layer.experts.forward_with(&mixed.mixed, |routing| {
                     observe(index, "expert_ids", &routing.expert_ids)
                 })?;
+                cpu_q8_matmuls += packed;
                 residual = mixed.combine(&experts)?;
                 observe(index, "after_experts", &residual)?;
             }
@@ -376,7 +435,7 @@ impl Session<'_> {
             observe(self.caches.len(), "final_mix", &hidden)?;
             let logits = linear(&hidden, &self.model.logits)?;
             observe(self.caches.len(), "logits", &logits)?;
-            Ok(logits)
+            Ok((logits, cpu_q8_matmuls))
         })();
         match result {
             Ok(logits) => {
