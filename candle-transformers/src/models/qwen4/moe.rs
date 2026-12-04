@@ -156,7 +156,16 @@ impl Block {
     }
 
     pub fn forward(&self, input: &Tensor) -> Result<Tensor> {
+        self.forward_with(input, |_| Ok(()))
+    }
+
+    pub(super) fn forward_with(
+        &self,
+        input: &Tensor,
+        observe: impl FnOnce(&Routing) -> Result<()>,
+    ) -> Result<Tensor> {
         let routing = self.router.forward(input)?;
+        observe(&routing)?;
         let routed = self.routed(input, &routing, |_, _, _, _| Ok(()))?;
         let (shared, gate) = self.shared(input)?;
         routed.add(&shared.broadcast_mul(&gate)?)

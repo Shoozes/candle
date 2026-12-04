@@ -8,25 +8,10 @@ must not be reported as native qualification.
 
 ## Q4-3: Tiny complete CPU model and tokenizer
 
-The published CPU foundation covers integer PLE indexing, bounded BF16 row
-reads, PLE and gated residual math, routed/shared MoE and Gated DeltaNet.
-See [published component evidence](STATUS.md#executed-evidence).
-
-The standalone CPU QSA indexer passed FP32 and BF16 parity on Windows.
-[Evidence and scope](STATUS.md#executed-evidence).
-
-The vocabulary and ten exact prompt ID cases passed the
-[offline tokenizer proof](STATUS.md#executed-evidence).
-
-1. **Assemble and prove the tiny CPU text model.** Start with four layers and
-   reuse the qualified gated
-   residual, PLE, routed/shared MoE and GDN components. Exercise selected
-   attention with the actual 16 query/2 KV heads and head width 256. Keep
-   main KV, pooled keys, raw indexer tail, PLE history and convolution state
-   distinct. Compare full logits for prefill and cached decode under frozen
-   tolerances, verify reset and save/load, and exercise invalid and padded
-   requests against a live-state control. Done when the graph runs end to
-   end and the prompt IDs agree exactly with the official encoder.
+Complete. [Q4-3 evidence](STATUS.md#q4-3-tiny-cpu-text-graph-and-native-tokenizer)
+covers QSA numeric refusal, selected FP32/BF16 attention, the four-layer
+synthetic graph, checkpoint reload and whole-session rollback. Native
+tokenization separately matches all ten pinned prompt-ID cases.
 
 ## Q4-4: Released checkpoint and CPU/GPU profiles
 
@@ -36,10 +21,22 @@ profiles; qualify other advertised GPU backends independently.
 **Why:** Tiny-model correctness does not prove complete tensor coverage,
 real-weight precision, memory residency or device execution.
 
-**How:** Inventory every tensor with an explicit text/vision/MTP scope. Admit
-source files by size/hash and reject missing or unused required tensors. Use
-bounded probes before long generation. Establish same-weight CPU comparisons,
-then a complete CPU quantized loader (Q8 before Q6/Q4 experiments). Record
+**Done:** The [offline inventory](STATUS.md#released-checkpoint-tensor-inventory)
+accounts for every pinned tensor and defines the first CPU comparison.
+
+**Next:** Build a bounded Candle and pinned-reference runner for layer-0 Gated
+DeltaNet. Verify locally supplied shards 31–33 against their declared
+whole-file SHA-256s, extract only the nine named BF16 ranges and bind their
+readback digests. Reuse the released layer geometry and the five-row plan.
+Compare the same-weight FP32 intermediates, BF16 outputs and both caches for
+prefill, cached 3+1+1 and reset under predeclared tolerances. Record the
+largest error, converted weights, workspace, peak RAM and process cleanup.
+Done when the exact inputs and passing CPU result are reproducible. Keep
+whole-model, CUDA, vision and MTP runs in their own gates.
+
+**Then:** Measure active-expert conversion before choosing a bounded cache
+or packed kernel. After same-weight CPU component comparisons pass, build a
+complete CPU quantized loader (Q8 before Q6/Q4 experiments). Record
 dequantization and scale rules per tensor role. Compare full logits and named
 intermediates, chunk/reset behavior and tokenizer IDs against pinned references.
 Then port device operations and replay the same fixtures on CUDA. Use llama.cpp
@@ -88,4 +85,4 @@ result is never labeled one-bit storage without accounting for three states,
 scales, rotations, retained higher-precision tensors and container overhead.
 
 ---
-AI-edited: 2026-12-04T03:12:31-05:00 | agent=Codex/root | task=docs | change=close tokenizer and select tiny text graph
+AI-edited: 2026-12-04T04:27:16-05:00 | agent=Codex/root | task=docs | change=select first real-weight Gated DeltaNet CPU proof

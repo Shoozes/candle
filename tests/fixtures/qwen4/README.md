@@ -32,8 +32,16 @@ floating-point checkpoint weights.
   records intermediate tensors and cache state. The case with the released
   head geometry compares scores and exact KV indices for the same 15 tokens.
 
+- `attention-golden.json` exercises true selection with FP32 and BF16
+  additive-mask references and distinct excluded values. The main geometry
+  is 16 query / 2 KV heads × 256, with a separate 4 / 1 × 128 indexer.
+- `model-golden.json` contains every logit plus greedy IDs, intermediate
+  samples and cache traces for the four-layer synthetic CPU text graph.
+  The exporter can write the small Safetensors checkpoint for offline
+  Rust load/reload verification. The tiny vocabulary uses 64 synthetic IDs.
 - `tokenizer-golden.json` contains ten frozen text conversations, options
   and exact prompt IDs, including the 36-ID publisher README witness.
+  The asset-backed Rust test compares every ID in the same ten cases.
   [Offline regeneration](../../../docs/qwen4/SOURCES.md#cpu-tokenizer-fixture).
 
 Regenerate each golden into a separate output file and compare it
@@ -47,6 +55,9 @@ fixture bytes on Windows.
 | `moe-golden.json` | [MoE oracle](../../../docs/qwen4/SOURCES.md#cpu-moe-fixture) | [MoE tests](../../../candle-transformers/src/models/qwen4/moe_tests.rs) |
 | `gdn-golden.json` | [GDN oracle](../../../docs/qwen4/SOURCES.md#cpu-gated-deltanet-fixture) | [GDN tests](../../../candle-transformers/src/models/qwen4/gdn_tests.rs) |
 | `qsa-golden.json` | [QSA oracle](../../../docs/qwen4/SOURCES.md#cpu-qsa-fixture) | [QSA tests](../../../candle-transformers/src/models/qwen4/qsa_tests.rs) |
+| `attention-golden.json` | [selected-attention oracle](../../../docs/qwen4/SOURCES.md#cpu-selected-attention-and-tiny-text-graph) | [attention tests](../../../candle-transformers/src/models/qwen4/attention_tests.rs) |
+| `model-golden.json` | [tiny model oracle](../../../docs/qwen4/SOURCES.md#cpu-selected-attention-and-tiny-text-graph) | [model tests](../../../candle-transformers/src/models/qwen4/model_tests.rs) |
+| `tokenizer-golden.json` | [tokenizer oracle](../../../docs/qwen4/SOURCES.md#cpu-tokenizer-fixture) | [tokenizer tests](../../../candle-transformers/src/models/qwen4/tokenizer_tests.rs) |
 
 See [executed evidence](../../../docs/qwen4/STATUS.md#executed-evidence)
 for the runtime, test results and scope of each proof.

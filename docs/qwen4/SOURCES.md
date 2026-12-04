@@ -116,6 +116,48 @@ heads, one KV head and 64 rotary channels. Both exercise causality, full and
 cached calls, reset, and competition for two complete groups. A separate
 Candle test sets tied scores and checks the earlier-group tie rule.
 
+## Released checkpoint tensor roles
+
+Use the pinned metadata, headers and I64 constants already verified by
+intake. The command reads only those inputs and writes the role map plus
+a finite layer-0 Gated DeltaNet probe definition.
+
+```text
+python -B tools/qwen4/inventory.py --input-dir <metadata-inputs> --output <fresh-checkpoint-roles.json>
+```
+
+The output accounts for the released text vocabulary, vision and MTP
+separately. Source spans use absolute half-open file offsets. The probe
+records the original full-file hash declarations and only the nine
+required weight ranges. An actual run still requires verified real
+weight bytes and a same-weight reference runner.
+
+## CPU selected attention and tiny text graph
+
+Use the same pinned Transformers model and cache utilities as the QSA
+exporter. Selected attention compares Candle's gathered values with the
+reference's additive-mask eager attention. The complete model oracle uses
+the pinned decoder operations and synthetic weights. It preserves FP32
+inverse rotary frequencies before producing FP32 or BF16 cosine and sine.
+
+```text
+python -B tools/qwen4/attention_oracle.py --source <modeling_qwen4_moe.py> --cache-source <cache_utils.py> --output <attention-replay.json>
+python -B tools/qwen4/model_oracle.py --source <modeling_qwen4_moe.py> --cache-source <cache_utils.py> --output <model-replay.json> --checkpoint-dir <fresh-synthetic-checkpoint-dir>
+```
+
+Compare outputs byte-for-byte with the matching goldens in
+`tests/fixtures/qwen4`. Set `CANDLE_QWEN4_TINY_CHECKPOINT` to the generated
+directory containing `config.json`, both precision weight files and
+`ple.safetensors`. Set the tokenizer variables below. The command runs the
+asset-backed Rust tokenizer case and prints both synthetic greedy sequences.
+
+```text
+cargo test --locked --offline -j 2 -p candle-transformers qwen4 --lib -- --include-ignored --nocapture
+```
+
+The [compact run receipt](D:/Compact_Evidence/candle/runs/qwen4-tiny-cpu-20261204/summary.json)
+pins the toolchain, reference environment, checkpoint inputs and terminal results.
+
 ## CPU tokenizer fixture
 
 [The separate tokenizer lock](tokenizer.lock.json) pins the 4,827,458-byte
@@ -145,7 +187,9 @@ Compare regenerated output with `tests/fixtures/qwen4/tokenizer-golden.json`.
 Set `CANDLE_QWEN4_TOKENIZER_INPUTS` to the metadata input root and
 `CANDLE_QWEN4_TOKENIZER_VOCAB` to the local vocabulary to run the asset-backed
 tests with `python -B -m unittest discover -s tools/qwen4 -p "test_*.py"`.
-Those tests refuse outgoing socket connections during replay.
+Those tests refuse outgoing socket connections during replay. The same
+variables enable the Rust test that checks all ten frozen prompt sequences,
+including the 36-ID publisher witness.
 
 ---
-AI-edited: 2026-12-04T03:12:31-05:00 | agent=Codex/root | task=docs | change=document pinned offline tokenizer replay
+AI-edited: 2026-12-04T04:27:16-05:00 | agent=Codex/root | task=docs | change=document offline released tensor role reproducibility

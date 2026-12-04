@@ -271,7 +271,7 @@ def validate_ple(config: dict, constants: dict, tensors: dict) -> dict:
             "total_embedding_bytes": padded * row_width * 2, "shards": shards}
 
 
-def verify(root: Path, lock: dict | None = None) -> tuple[dict, dict]:
+def verified_checkpoint(root: Path, lock: dict | None = None) -> tuple[dict, dict, dict, dict]:
     raw_lock = read_bounded(LOCK_PATH, MAX_METADATA_BYTES)
     pinned_lock = load_lock(raw_lock)
     require(lock is None or lock == pinned_lock, "Supplied lock differs from the verified source lock")
@@ -316,7 +316,12 @@ def verify(root: Path, lock: dict | None = None) -> tuple[dict, dict]:
                "dtype_element_counts": dtype_counts, "components": components,
                "checkpoint_i64_bytes_verified": sum(len(c["values"]) * 8 for c in constants.values()),
                "all_parameter_payloads_verified": False, "model_inference_proven": False}
-    return summary, {**identity, **ple}
+    return summary, {**identity, **ple}, config, tensors
+
+
+def verify(root: Path, lock: dict | None = None) -> tuple[dict, dict]:
+    summary, manifest, _, _ = verified_checkpoint(root, lock)
+    return summary, manifest
 
 
 def fetch(root: Path, lock: dict) -> None:

@@ -235,7 +235,7 @@ impl Layout {
 }
 
 /// Single logical sequence state, tied to its immutable validated layout.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct State<'a> {
     layout: &'a Layout,
     // Raw token IDs in oldest-to-newest order, matching upstream cache contents.

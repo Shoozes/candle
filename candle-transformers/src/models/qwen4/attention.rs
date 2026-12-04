@@ -1,0 +1,260 @@
+//! CPU grouped-query attention over the tokens selected by the QSA indexer.
+
+use super::layer_math::{check_cpu_tensor, linear, sigmoid, GroupedRmsNorm};
+use super::qsa;
+use candle::{bail, DType, Device, Error, Result, Tensor};
+
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
+    pub query_heads: usize,
+    pub kv_heads: usize,
+    pub head_width: usize,
+    pub indexer: qsa::Config,
+}
+
+pub struct Weights {
+    pub query_gate: Tensor,
+    pub key: Tensor,
+    pub value: Tensor,
+    pub output: Tensor,
+    pub query_norm: Tensor,
+    pub key_norm: Tensor,
+    pub indexer: qsa::Weights,
+}
+
+#[derive(Debug)]
+pub struct Layer {
+    config: Config,
+    dtype: DType,
+    query_width: usize,
+    query_gate: Tensor,
+    key: Tensor,
+    value: Tensor,
+    output: Tensor,
+    query_norm: GroupedRmsNorm,
+    key_norm: GroupedRmsNorm,
+    indexer: qsa::Indexer,
+}
+
+#[derive(Clone)]
+struct Kv {
+    key: Tensor,
+    value: Tensor,
+}
+
+#[derive(Clone)]
+pub struct State<'a> {
+    layer: &'a Layer,
+    kv: Option<Kv>,
+    indexer: qsa::State<'a>,
+}
+
+impl Layer {
+    pub fn new(config: Config, weights: Weights) -> Result<Self> {
+        let c = config;
+        let h = c.indexer.hidden;
+        let dtype = weights.query_gate.dtype();
+        if c.kv_heads == 0
+            || c.query_heads == 0
+            || !c.query_heads.is_multiple_of(c.kv_heads)
+            || c.head_width == 0
+            || c.indexer.rotary_width > c.head_width
+            || !matches!(dtype, DType::F32 | DType::BF16)
+        {
+            bail!("qwen4 attention: unsupported CPU head geometry or dtype")
+        }
+        let width = |heads: usize| heads.checked_mul(c.head_width).ok_or_else(overflow);
+        let query_width = width(c.query_heads)?;
+        let gate_width = query_width.checked_mul(2).ok_or_else(overflow)?;
+        let kv_width = width(c.kv_heads)?;
+        for (weight, shape, name) in [
+            (
+                &weights.query_gate,
+                [gate_width, h],
+                "query/gate projection",
+            ),
+            (&weights.key, [kv_width, h], "key projection"),
+            (&weights.value, [kv_width, h], "value projection"),
+            (&weights.output, [h, query_width], "output projection"),
+        ] {
+            check_cpu_tensor(weight, &shape, dtype, name)?;
+        }
+        check_cpu_tensor(
+            &weights.query_norm,
+            &[c.head_width],
+            dtype,
+            "attention query norm",
+        )?;
+        check_cpu_tensor(
+            &weights.key_norm,
+            &[c.head_width],
+            dtype,
+            "attention key norm",
+        )?;
+        if weights.indexer.query_key.dtype() != dtype {
+            bail!("qwen4 attention: indexer and attention dtypes differ")
+        }
+        let projection = |weight: Tensor| weight.to_dtype(DType::F32)?.t();
+        let norm = |weight| GroupedRmsNorm::new(1, c.head_width, weight, c.indexer.rms_epsilon);
+        Ok(Self {
+            config,
+            dtype,
+            query_width,
+            query_gate: projection(weights.query_gate)?,
+            key: projection(weights.key)?,
+            value: projection(weights.value)?,
+            output: projection(weights.output)?,
+            query_norm: norm(&weights.query_norm)?,
+            key_norm: norm(&weights.key_norm)?,
+            indexer: qsa::Indexer::new(c.indexer, weights.indexer)?,
+        })
+    }
+
+    pub fn start(&self) -> State<'_> {
+        State {
+            layer: self,
+            kv: None,
+            indexer: self.indexer.start(),
+        }
+    }
+}
+
+impl State<'_> {
+    #[cfg(test)]
+    pub(super) fn cache_tensors(&self) -> (Option<(&Tensor, &Tensor)>, &qsa::State<'_>) {
+        (
+            self.kv.as_ref().map(|kv| (&kv.key, &kv.value)),
+            &self.indexer,
+        )
+    }
+
+    pub fn reset(&mut self) {
+        *self = self.layer.start();
+    }
+
+    pub fn forward(&mut self, hidden: &Tensor, cos: &Tensor, sin: &Tensor) -> Result<Tensor> {
+        self.forward_with(hidden, cos, sin, |_, _| Ok(()))
+    }
+
+    pub(super) fn forward_with(
+        &mut self,
+        hidden: &Tensor,
+        cos: &Tensor,
+        sin: &Tensor,
+        mut observe: impl FnMut(&'static str, &Tensor) -> Result<()>,
+    ) -> Result<Tensor> {
+        let layer = self.layer;
+        let c = layer.config;
+        let n = hidden.dim(0)?;
+        let past = self.kv.as_ref().map(|kv| kv.key.dims()[0]).unwrap_or(0);
+
+        // Work against tentative index and KV states until output projection succeeds.
+        let mut next_indexer = self.indexer.clone();
+        let ids = next_indexer.forward(hidden, cos, sin)?;
+        observe("selected_ids", &ids)?;
+        let qg =
+            linear(hidden, &layer.query_gate)?.reshape((n, c.query_heads, c.head_width * 2))?;
+        let query = qg.narrow(2, 0, c.head_width)?.reshape(((), c.head_width))?;
+        let gate = qg
+            .narrow(2, c.head_width, c.head_width)?
+            .reshape((n, layer.query_width))?;
+        let query = layer
+            .query_norm
+            .forward(&query)?
+            .reshape((n, c.query_heads, c.head_width))?;
+        let key = linear(hidden, &layer.key)?.reshape(((), c.head_width))?;
+        let key = layer
+            .key_norm
+            .forward(&key)?
+            .reshape((n, c.kv_heads, c.head_width))?;
+        let cos = cos.unsqueeze(1)?;
+        let sin = sin.unsqueeze(1)?;
+        let query = qsa::rotate(&query, &cos, &sin, c.indexer.rotary_width)?;
+        let key = qsa::rotate(&key, &cos, &sin, c.indexer.rotary_width)?;
+        let value = linear(hidden, &layer.value)?.reshape((n, c.kv_heads, c.head_width))?;
+        let append = |new: Tensor, old: Option<&Tensor>| -> Result<Tensor> {
+            let all = match old {
+                Some(old) => Tensor::cat(&[old, &new], 0)?,
+                None => new,
+            };
+            Ok(all.detach())
+        };
+        let next_kv = Kv {
+            key: append(key, self.kv.as_ref().map(|kv| &kv.key))?,
+            value: append(value, self.kv.as_ref().map(|kv| &kv.value))?,
+        };
+        observe("query", &query)?;
+        observe("gate", &gate)?;
+        observe("keys", &next_kv.key)?;
+        observe("values", &next_kv.value)?;
+        let mut context = Vec::new();
+        context.try_reserve_exact(n).map_err(Error::wrap)?;
+        for (offset, ids) in ids.to_vec2::<i32>()?.into_iter().enumerate() {
+            context.push(layer.attend(&query.get(offset)?, &next_kv, ids, past + offset + 1)?);
+        }
+        let context = Tensor::stack(&context, 0)?;
+        observe("context", &context)?;
+        let context = context.mul(&sigmoid(&gate)?)?;
+        observe("gated", &context)?;
+        let output = linear(&context, &layer.output)?;
+        self.kv = Some(next_kv);
+        self.indexer = next_indexer;
+        Ok(output)
+    }
+}
+
+impl Layer {
+    fn attend(&self, query: &Tensor, kv: &Kv, indices: Vec<i32>, visible: usize) -> Result<Tensor> {
+        let c = self.config;
+        let mut selected = Vec::new();
+        selected
+            .try_reserve_exact(indices.len())
+            .map_err(Error::wrap)?;
+        for index in indices {
+            if index == -1 {
+                continue;
+            }
+            if index < 0 || index as usize >= visible {
+                bail!("qwen4 attention: invalid causal selection {index} at length {visible}")
+            }
+            selected.push(index as u32);
+        }
+        // Preserve the key order of the reference's masked attention reduction.
+        selected.sort_unstable();
+        if selected.is_empty() || selected.windows(2).any(|pair| pair[0] == pair[1]) {
+            bail!("qwen4 attention: empty or duplicate selection")
+        }
+        let selected = Tensor::new(selected.as_slice(), &Device::Cpu)?;
+        let gather = |tensor: &Tensor| {
+            tensor
+                .index_select(&selected, 0)?
+                .transpose(0, 1)?
+                .to_dtype(DType::F32)
+        };
+        let q = query
+            .reshape((c.kv_heads, c.query_heads / c.kv_heads, c.head_width))?
+            .to_dtype(DType::F32)?;
+        let k = gather(&kv.key)?;
+        let v = gather(&kv.value)?;
+        let score = q
+            .matmul(&k.transpose(1, 2)?)?
+            .to_dtype(self.dtype)?
+            .to_dtype(DType::F32)?;
+        let scaled = (score * (c.head_width as f64).sqrt().recip())?.to_dtype(self.dtype)?;
+        let probabilities = candle_nn::ops::softmax_last_dim(&scaled.to_dtype(DType::F32)?)?
+            .to_dtype(self.dtype)?
+            .to_dtype(DType::F32)?;
+        probabilities
+            .matmul(&v)?
+            .to_dtype(self.dtype)?
+            .reshape(self.query_width)
+    }
+}
+
+fn overflow() -> Error {
+    Error::Msg("qwen4 attention: shape overflow".into())
+}
+
+#[cfg(test)]
+#[path = "attention_tests.rs"]
+mod tests;

@@ -319,3 +319,115 @@ fn qwen4_qsa_refusals_preserve_live_state_and_continuation() {
     assert_eq!(next.run(&mut candidate), next.run(&mut control));
     assert_eq!(state_values(&candidate), state_values(&control));
 }
+
+fn numeric_case(dtype: DType, projection: &[f32; 8], scale: f32) -> (Config, Weights) {
+    let cpu = &Device::Cpu;
+    let tensor = |data: &[f32]| Tensor::new(data, cpu).unwrap().to_dtype(dtype).unwrap();
+    (
+        Config {
+            hidden: 2,
+            query_heads: 1,
+            head_width: 2,
+            rotary_width: 2,
+            group_size: 4,
+            token_budget: 4,
+            max_tokens: 8,
+            rms_epsilon: 1e-6,
+        },
+        Weights {
+            query_key: tensor(projection).reshape((4, 2)).unwrap(),
+            query_norm: tensor(&[scale, scale]),
+            key_norm: tensor(&[scale, scale]),
+        },
+    )
+}
+
+fn numeric_chunk(rows: &[[f32; 2]], dtype: DType) -> Input {
+    let len = rows.len();
+    let cpu = &Device::Cpu;
+    Input {
+        hidden: Tensor::from_iter(rows.iter().flatten().copied(), cpu)
+            .unwrap()
+            .reshape((len, 2))
+            .unwrap()
+            .to_dtype(dtype)
+            .unwrap(),
+        cos: Tensor::ones((len, 2), dtype, cpu).unwrap(),
+        sin: Tensor::zeros((len, 2), dtype, cpu).unwrap(),
+    }
+}
+
+fn reject_chunk_without_progress(
+    indexer: &Indexer,
+    prefix: Option<Input>,
+    bad: &Input,
+    valid: &Input,
+    stage: &str,
+) {
+    let mut candidate = indexer.start();
+    let mut control = indexer.start();
+    if let Some(prefix) = prefix {
+        assert_eq!(prefix.run(&mut candidate), prefix.run(&mut control));
+    }
+    let before = state_values(&candidate);
+    let error = candidate
+        .forward(&bad.hidden, &bad.cos, &bad.sin)
+        .unwrap_err();
+    assert!(error.to_string().contains(stage), "{error}");
+    assert_eq!(state_values(&candidate), before);
+    assert_eq!(valid.run(&mut candidate), valid.run(&mut control));
+    assert_eq!(state_values(&candidate), state_values(&control));
+}
+
+#[test]
+fn qwen4_qsa_rejects_nonfinite_tail_inputs_and_weights() {
+    for dtype in [DType::F32, DType::BF16] {
+        let projection = [1., 0., 1., 0., 0., 1., 0., -1.];
+        let (config, mut weights) = numeric_case(dtype, &projection, 0.);
+        weights.key_norm = Tensor::new(&[f32::INFINITY, 0.], &Device::Cpu)
+            .unwrap()
+            .to_dtype(dtype)
+            .unwrap();
+        assert!(Indexer::new(config, weights)
+            .unwrap_err()
+            .to_string()
+            .contains("key norm weight"));
+        let (_, weights) = numeric_case(dtype, &projection, 0.);
+        let indexer = Indexer::new(config, weights).unwrap();
+        let valid = numeric_chunk(&[[0., 1.]], dtype);
+        let bad = numeric_chunk(&[[f32::NAN, 1.]], dtype);
+        reject_chunk_without_progress(&indexer, None, &bad, &valid, "hidden input");
+        let mut bad_rope = numeric_chunk(&[[0., 1.]], dtype);
+        bad_rope.sin = Tensor::new(&[[0., f32::INFINITY]], &Device::Cpu)
+            .unwrap()
+            .to_dtype(dtype)
+            .unwrap();
+        let prefix = numeric_chunk(&[[0., 1.]; 2], dtype);
+        reject_chunk_without_progress(&indexer, Some(prefix), &bad_rope, &valid, "QSA sine");
+    }
+}
+
+#[test]
+fn qwen4_qsa_rejects_finite_projection_and_raw_dot_overflow() {
+    for dtype in [DType::F32, DType::BF16] {
+        let (config, weights) = numeric_case(dtype, &[2e38, 0., 0., 0., 0., 1., 0., 1.], 0.);
+        let indexer = Indexer::new(config, weights).unwrap();
+        let valid = numeric_chunk(&[[0., 1.]], dtype);
+        let bad = numeric_chunk(&[[4., 1.]], dtype);
+        reject_chunk_without_progress(&indexer, None, &bad, &valid, "query/key projection");
+
+        // Every projected and normalized lane is finite. The products of
+        // opposing keys overflow before the ReLU would hide the NaN.
+        let (config, weights) = numeric_case(dtype, &[1., 0., 1., 0., 0., 1., 0., -1.], 1e20);
+        let indexer = Indexer::new(config, weights).unwrap();
+        let prefix = numeric_chunk(&[[0., 1.]; 4], dtype);
+        let bad = numeric_chunk(&[[1., 0.]], dtype);
+        reject_chunk_without_progress(
+            &indexer,
+            Some(prefix),
+            &bad,
+            &valid,
+            "raw group dot product",
+        );
+    }
+}

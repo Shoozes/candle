@@ -54,6 +54,7 @@ pub struct Layer {
 
 /// Inference state uses a fixed ShortConv tail and an independent FP32 matrix
 /// per value head. Successful chunks replace both together.
+#[derive(Clone)]
 pub struct State<'a> {
     layer: &'a Layer,
     conv: Tensor,
@@ -215,6 +216,11 @@ impl Layer {
 }
 
 impl State<'_> {
+    #[cfg(test)]
+    pub(super) fn cache_tensors(&self) -> (&Tensor, &Tensor) {
+        (&self.conv, &self.recurrent)
+    }
+
     pub fn reset(&mut self) -> Result<()> {
         *self = self.layer.start()?;
         Ok(())

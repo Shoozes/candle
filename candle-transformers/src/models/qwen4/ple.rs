@@ -3,7 +3,10 @@
 use super::layer_math::{
     cpu_zeros, divide, linear, sigmoid, silu, sum_activations, Geometry, GroupedRmsNorm,
 };
-use super::{ngram, ple_rows::RowReader};
+use super::{
+    ngram,
+    ple_rows::{ReadStats, RowReader},
+};
 use candle::{bail, DType, Device, Result, Tensor};
 use half::bf16;
 
@@ -38,6 +41,11 @@ pub struct State<'layer, 'layout> {
     conv: Tensor,
     context: usize,
     dilation: usize,
+}
+
+pub(super) struct Snapshot<'layout> {
+    hash: ngram::State<'layout>,
+    conv: Tensor,
 }
 
 impl Layer {
@@ -107,7 +115,28 @@ impl Layer {
     }
 }
 
-impl State<'_, '_> {
+impl<'layout> State<'_, 'layout> {
+    #[cfg(test)]
+    pub(super) fn cache_tensors(&self) -> (&[u32], &Tensor) {
+        (self.hash.history(), &self.conv)
+    }
+
+    pub(super) fn snapshot(&self) -> Snapshot<'layout> {
+        Snapshot {
+            hash: self.hash.clone(),
+            conv: self.conv.clone(),
+        }
+    }
+
+    pub(super) fn restore(&mut self, snapshot: Snapshot<'layout>) {
+        self.hash = snapshot.hash;
+        self.conv = snapshot.conv;
+    }
+
+    pub(super) fn stats(&self) -> ReadStats {
+        self.reader.stats()
+    }
+
     pub fn reset(&mut self) -> Result<()> {
         let g = self.layer.geometry;
         let conv = cpu_zeros(self.context, g.channels, g.dtype)?;

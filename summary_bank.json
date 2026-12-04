@@ -1214,7 +1214,7 @@
       ]
     },
     "feature__qwen4": {
-      "description": "Qwen4-35B-A3B PLE integer foundation, pinned metadata tooling, independent fixtures and CPU implementation queue.",
+      "description": "Qwen4-35B-A3B status, pinned metadata and PLE foundation. Open feature__qwen4_tiny_cpu, feature__qwen4_attention or feature__qwen4_tokenizer for local synthetic CPU and text-encoding proof.",
       "status": "active",
       "paths": [
         "candle-transformers/src/models/qwen4/mod.rs",
@@ -1307,15 +1307,55 @@
       ]
     },
     "feature__qwen4_tokenizer": {
-      "description": "Pinned Qwen4 text vocabulary, publisher segment encoding, exact prompt IDs and offline replay. See feature__qwen4 for status and the integration queue.",
+      "description": "Qwen4 native text prompt encoding, pinned vocabulary, exact publisher IDs and offline replay. See feature__qwen4 for status and the integration queue.",
       "status": "active",
       "paths": [
+        "candle-transformers/src/models/qwen4/tokenizer.rs",
+        "candle-transformers/src/models/qwen4/tokenizer_chat.rs",
+        "candle-transformers/src/models/qwen4/tokenizer_tests.rs",
         "docs/qwen4/sources.lock.json",
         "docs/qwen4/tokenizer.lock.json",
         "tests/fixtures/qwen4/tokenizer-golden.json",
         "tools/qwen4/intake.py",
         "tools/qwen4/tokenizer_oracle.py",
         "tools/qwen4/test_tokenizer_oracle.py"
+      ]
+    },
+    "feature__qwen4_attention": {
+      "description": "Qwen4 CPU selected GQA, main KV and independent QSA state, and the pinned additive-mask reference fixture.",
+      "status": "active",
+      "paths": [
+        "candle-transformers/src/models/qwen4/attention.rs",
+        "candle-transformers/src/models/qwen4/attention_tests.rs",
+        "tools/qwen4/attention_oracle.py",
+        "tests/fixtures/qwen4/attention-golden.json"
+      ]
+    },
+    "feature__qwen4_tiny_cpu": {
+      "description": "Qwen4 synthetic checkpoint admission, CPU graph and whole-session rollback. Open workflow__qwen4_tiny_cpu_fixture for independent reference replay.",
+      "status": "active",
+      "paths": [
+        "candle-transformers/src/models/qwen4/config.rs",
+        "candle-transformers/src/models/qwen4/model.rs",
+        "candle-transformers/src/models/qwen4/model_tests.rs"
+      ]
+    },
+    "workflow__qwen4_tiny_cpu_fixture": {
+      "description": "Pinned Qwen4 four-layer graph trace, full logits and synthetic Safetensors oracle. Open feature__qwen4_tiny_cpu for Candle tests.",
+      "status": "active",
+      "paths": [
+        "tools/qwen4/model_oracle.py",
+        "tests/fixtures/qwen4/model-golden.json"
+      ]
+    },
+    "workflow__qwen4_checkpoint_roles": {
+      "description": "Pinned released Qwen4 text, vision and MTP tensor roles and the bounded layer-0 Gated DeltaNet probe plan.",
+      "status": "active",
+      "paths": [
+        "docs/qwen4/sources.lock.json",
+        "tools/qwen4/intake.py",
+        "tools/qwen4/inventory.py",
+        "tools/qwen4/test_inventory.py"
       ]
     }
   },

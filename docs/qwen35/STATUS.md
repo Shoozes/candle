@@ -7,10 +7,12 @@
 [Qwen4-35B-A3B](../qwen4/STATUS.md) is selected under this overlay with its own
 model namespace and source pins. Tiny Windows CPU fixtures cover PLE hashing,
 bounded BF16 row reads, the PLE layer, gated residual, routed/shared MoE,
-Gated DeltaNet and standalone QSA. The pinned vocabulary and prompt IDs
-passed offline replay. The [focused queue](../qwen4/TODO.md) starts with
-the tiny CPU text graph.
-Full-model CPU and GPU qualification remain open.
+Gated DeltaNet and selected attention. The four-layer synthetic text graph
+passed FP32 and BF16 parity, and native Rust encoding matched the ten
+released-tokenizer cases. The [focused queue](../qwen4/TODO.md) starts with
+the isolated layer-0 Gated DeltaNet CPU probe. Full-model CPU and GPU
+qualification
+remain open.
 
 ### Bonsai 2 2B PTQ1_0 CUDA
 

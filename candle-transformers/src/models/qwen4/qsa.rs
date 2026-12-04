@@ -34,6 +34,7 @@ pub struct Indexer {
 }
 
 /// Completed keys and unfinished raw rows are kept in separate buffers.
+#[derive(Clone)]
 pub struct State<'a> {
     indexer: &'a Indexer,
     tokens: usize,
@@ -80,6 +81,13 @@ impl Indexer {
             "QSA query norm",
         )?;
         check_cpu_tensor(&weights.key_norm, &[c.head_width], dtype, "QSA key norm")?;
+        for (tensor, stage) in [
+            (&weights.query_key, "projection weight"),
+            (&weights.query_norm, "query norm weight"),
+            (&weights.key_norm, "key norm weight"),
+        ] {
+            require_finite(tensor, stage)?;
+        }
         Ok(Self {
             config,
             dtype,
@@ -102,6 +110,11 @@ impl Indexer {
 }
 
 impl State<'_> {
+    #[cfg(test)]
+    pub(super) fn cache_tensors(&self) -> (usize, Option<&Tensor>, Option<&Tensor>) {
+        (self.tokens, self.pooled.as_ref(), self.tail.as_ref())
+    }
+
     pub fn reset(&mut self) {
         *self = self.indexer.start();
     }
@@ -137,8 +150,10 @@ impl State<'_> {
             indexer.dtype,
             "QSA hidden input",
         )?;
+        require_finite(hidden, "hidden input")?;
         for (input, name) in [(cos, "QSA cosine"), (sin, "QSA sine")] {
             check_cpu_tensor(input, &[tokens, c.rotary_width], indexer.dtype, name)?;
+            require_finite(input, name)?;
         }
         let width = indexer.selection_width;
         let selection_size = tokens.checked_mul(width).ok_or_else(overflow)?;
@@ -149,6 +164,7 @@ impl State<'_> {
         selected.resize(selection_size, -1i32);
 
         let qk = linear(hidden, &indexer.query_key_t)?;
+        require_finite(&qk, "query/key projection")?;
         let query = qk
             .narrow(1, 0, indexer.query_width)?
             .reshape(((), c.head_width))?;
@@ -163,6 +179,7 @@ impl State<'_> {
             &sin.unsqueeze(1)?,
             c.rotary_width,
         )?;
+        require_finite(&query, "rotated query")?;
         observe("query", &query);
         let keys = qk.narrow(1, indexer.query_width, c.head_width)?;
         observe("raw_keys", &keys);
@@ -187,6 +204,7 @@ impl State<'_> {
                 .mean(1)?;
             observe("mean_f32", &means);
             let means = means.to_dtype(indexer.dtype)?;
+            require_finite(&means, "group mean")?;
             observe("mean_cast", &means);
             let normalized = indexer.key_norm.forward(&means)?;
             observe("key_norm", &normalized);
@@ -194,6 +212,7 @@ impl State<'_> {
             let cos = group_start.narrow(1, c.head_width, c.rotary_width)?;
             let sin = group_start.narrow(1, c.head_width + c.rotary_width, c.rotary_width)?;
             let fresh = rotate(&normalized, &cos, &sin, c.rotary_width)?;
+            require_finite(&fresh, "rotated pooled keys")?;
             observe("new_pooled", &fresh);
             let all = match &self.pooled {
                 Some(previous) => Tensor::cat(&[previous, &fresh], 0)?,
@@ -223,12 +242,10 @@ impl State<'_> {
                 .filter(|_| full_groups != 0 && c.token_budget >= c.group_size)
             {
                 let keys = keys.narrow(1, 0, full_groups)?;
-                let scores = query
-                    .get(offset)?
-                    .to_dtype(DType::F32)?
-                    .matmul(&keys)?
-                    .relu()?
-                    .sum(0)?;
+                let dot_products = query.get(offset)?.to_dtype(DType::F32)?.matmul(&keys)?;
+                // CPU ReLU can map NaN to zero.
+                require_finite(&dot_products, "raw group dot product")?;
+                let scores = dot_products.relu()?.sum(0)?;
                 let scores = (scores / (c.head_width as f64).sqrt())?;
                 observe("scores", &scores);
                 let scores = scores.to_vec1::<f32>()?;
@@ -256,7 +273,7 @@ impl State<'_> {
     }
 }
 
-fn rotate(input: &Tensor, cos: &Tensor, sin: &Tensor, width: usize) -> Result<Tensor> {
+pub(super) fn rotate(input: &Tensor, cos: &Tensor, sin: &Tensor, width: usize) -> Result<Tensor> {
     let head_width = input.dim(D::Minus1)?;
     let prefix = input.narrow(D::Minus1, 0, width)?;
     let half = width / 2;
@@ -272,6 +289,17 @@ fn rotate(input: &Tensor, cos: &Tensor, sin: &Tensor, width: usize) -> Result<Te
         let suffix = input.narrow(D::Minus1, width, head_width - width)?;
         Tensor::cat(&[&prefix, &suffix], D::Minus1)
     }
+}
+
+fn require_finite(value: &Tensor, stage: &str) -> Result<()> {
+    let values = value
+        .to_dtype(DType::F32)?
+        .flatten_all()?
+        .to_vec1::<f32>()?;
+    if values.iter().any(|value| !value.is_finite()) {
+        bail!("qwen4 QSA: non-finite {stage}")
+    }
+    Ok(())
 }
 
 fn ranked_groups(scores: &[f32], budget: usize) -> Result<Vec<usize>> {

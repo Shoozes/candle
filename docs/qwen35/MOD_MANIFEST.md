@@ -85,6 +85,8 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 - `tests/fixtures/qwen4/checkpoint-ple-constants.json`
 - `tests/fixtures/qwen4/ngram-golden.json`
 - `tools/qwen4/intake.py`
+- `tools/qwen4/inventory.py`
+- `tools/qwen4/test_inventory.py`
 - `tools/qwen4/ngram_oracle.py`
 - `tools/qwen4/ple_oracle.py`
 - `tests/fixtures/qwen4/ple-layer-golden.json`
@@ -99,6 +101,18 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 - `tools/qwen4/tokenizer_oracle.py`
 - `tools/qwen4/test_tokenizer_oracle.py`
 - `tests/fixtures/qwen4/tokenizer-golden.json`
+- `candle-transformers/src/models/qwen4/attention.rs`
+- `candle-transformers/src/models/qwen4/attention_tests.rs`
+- `candle-transformers/src/models/qwen4/config.rs`
+- `candle-transformers/src/models/qwen4/model.rs`
+- `candle-transformers/src/models/qwen4/model_tests.rs`
+- `candle-transformers/src/models/qwen4/tokenizer.rs`
+- `candle-transformers/src/models/qwen4/tokenizer_chat.rs`
+- `candle-transformers/src/models/qwen4/tokenizer_tests.rs`
+- `tools/qwen4/attention_oracle.py`
+- `tools/qwen4/model_oracle.py`
+- `tests/fixtures/qwen4/attention-golden.json`
+- `tests/fixtures/qwen4/model-golden.json`
 
 ## Shared paths
 

@@ -23,6 +23,26 @@ the [status](STATUS.md) states which Candle behavior is actually qualified.
 | Cross-platform text conversion can invalidate proof hashes | Source review caught Python newline output and Git autocrlf effects | Scoped LF attributes, byte writes and exact output-digest replay are required |
 | Reproduction must preserve earlier evidence | Review caught unconditional constants/output replacement | Complete cached fetch uses no network; mismatched cache/output fails and leaves prior bytes intact |
 
+## Tiny CPU integration findings
+
+- Candle CPU ReLU can mask a NaN from the QSA dot product. Check raw scores
+  and newly formed cache state before committing. The direct QSA regression
+  covers NaN, Inf and finite-input overflow with exact continuation controls.
+- A successful layer can precede a later refusal. Restore GDN convolution
+  and recurrent tensors, main KV, QSA pool and tail, and PLE history and
+  convolution as one session transaction through logits. PLE I/O counters
+  record reads that happened even when logical state rolls back.
+- Construct the reference RoPE module after casting synthetic weights.
+  A module-wide BF16 cast also rounds its nonpersistent inverse-frequency
+  buffer, which changed the actual layer-3 attention input and logits in
+  the first oracle. The corrected oracle retains FP32 inverse frequencies
+  and passes the original tolerance.
+- The released MoE configuration implies 4,026,531,840 bytes (3.75 GiB) of
+  FP32 conversion output per single-token decode step at the current
+  conversion boundary (40 layers × 8 experts × 3 × 512 × 2048 × 4 bytes).
+  Q4-4 measures conversion and residency separately before selecting an
+  expert cache or kernel. This figure is calculated conversion volume.
+
 ## Rejected assumptions
 
 Do not alias this checkpoint to the dense Qwen3.5 graph. Do not claim CUDA
@@ -41,4 +61,4 @@ artifacts out of the source tree and link their exact receipts from status.
 Do not replace a historical receipt with a later source label.
 
 ---
-AI-edited: 2026-12-04 | agent=Codex/root | task=qwen4-ple-foundation | change=retain context-bound findings and failure controls
+AI-edited: 2026-12-04T04:20:01-05:00 | agent=Codex/root | task=docs | change=retain numeric and transaction integration pitfalls

@@ -137,10 +137,11 @@ additional checkpoints or formats follow separate scope decisions.
 
 ### Separate batch — Qwen4 CPU text integration
 
-The standalone CPU QSA indexer passed synthetic FP32 and BF16 fixtures on
-Windows. The pinned tokenizer reproduced ten exact prompt ID cases. The
-[next gate](../qwen4/TODO.md#q4-3-tiny-complete-cpu-model-and-tokenizer)
-assembles and verifies the tiny CPU text graph.
+The synthetic Qwen4 graph and native tokenizer passed their separate
+[Windows CPU proofs](../qwen4/STATUS.md#q4-3-tiny-cpu-text-graph-and-native-tokenizer).
+The released checkpoint inventory is complete. The
+[next gate](../qwen4/TODO.md#q4-4-released-checkpoint-and-cpugpu-profiles)
+qualifies isolated layer-0 Gated DeltaNet on CPU with verified real weights.
 
 The selected implementation is [LFM2-MoE](../lfm2-moe/TODO.md): native and GGUF
 support, CPU/CUDA fixture proof and an opt-in Edge adapter. Its independent queue
