@@ -1,5 +1,6 @@
 //! Standalone CPU routed and shared experts for Qwen4.
 
+use super::bf16_projection;
 use super::layer_math::{check_cpu_tensor, linear, sigmoid, silu};
 use candle::{bail, DType, Device, Error, Result, Tensor};
 
@@ -175,6 +176,16 @@ impl Block {
         &self,
         input: &Tensor,
         routing: &Routing,
+        observe: impl FnMut(usize, &[u32], &Tensor, &Tensor) -> Result<()>,
+    ) -> Result<Tensor> {
+        self.routed_using(input, routing, transpose_f32, observe)
+    }
+
+    fn routed_using(
+        &self,
+        input: &Tensor,
+        routing: &Routing,
+        mut convert: impl FnMut(&Tensor) -> Result<Tensor>,
         mut observe: impl FnMut(usize, &[u32], &Tensor, &Tensor) -> Result<()>,
     ) -> Result<Tensor> {
         let mut assignments = vec![(Vec::new(), Vec::new()); self.router.experts];
@@ -196,12 +207,19 @@ impl Block {
             let ids = Tensor::new(tokens.as_slice(), &Device::Cpu)?;
             let inputs = input.index_select(&ids, 0)?;
             // Keep inactive expert weights in checkpoint dtype.
-            let gate_up = linear(&inputs, &transpose_f32(&self.expert_gate_up.get(expert)?)?)?;
+            let gate_weight = self.expert_gate_up.get(expert)?;
+            let gate_up = if bf16_projection::eligible(&gate_weight, self.router.hidden)
+                && !inputs.track_op()
+            {
+                bf16_projection::project(&inputs, &gate_weight.contiguous()?)?
+            } else {
+                linear(&inputs, &convert(&gate_weight)?)?
+            };
             let gate = gate_up.narrow(1, 0, self.intermediate)?;
             let up = gate_up.narrow(1, self.intermediate, self.intermediate)?;
             let down = linear(
                 &silu(&gate)?.mul(&up)?,
-                &transpose_f32(&self.expert_down.get(expert)?)?,
+                &convert(&self.expert_down.get(expert)?)?,
             )?;
             observe(expert, &tokens, &gate_up, &down)?;
             let weights = Tensor::from_vec(weights, (tokens.len(), 1), &Device::Cpu)?

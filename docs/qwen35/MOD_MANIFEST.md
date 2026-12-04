@@ -70,8 +70,12 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 - `candle-transformers/src/models/qwen4/ple_tests.rs`
 - `candle-transformers/src/models/qwen4/moe.rs`
 - `candle-transformers/src/models/qwen4/moe_tests.rs`
+- `candle-transformers/src/models/qwen4/moe_probe_tests.rs`
+- `candle-transformers/src/models/qwen4/bf16_projection.rs`
 - `candle-transformers/src/models/qwen4/gdn.rs`
+- `candle-transformers/src/models/qwen4/gdn_qkv.rs`
 - `candle-transformers/src/models/qwen4/gdn_tests.rs`
+- `candle-transformers/src/models/qwen4/gdn_probe_tests.rs`
 - `candle-transformers/src/models/qwen4/qsa.rs`
 - `candle-transformers/src/models/qwen4/qsa_tests.rs`
 - `docs/qwen4/DISCOVERIES.md`
@@ -92,8 +96,12 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 - `tests/fixtures/qwen4/ple-layer-golden.json`
 - `tests/fixtures/qwen4/moe-golden.json`
 - `tools/qwen4/moe_oracle.py`
+- `tools/qwen4/moe_probe.py`
+- `tools/qwen4/test_moe_probe.py`
 - `tests/fixtures/qwen4/gdn-golden.json`
 - `tools/qwen4/gdn_oracle.py`
+- `tools/qwen4/gdn_probe.py`
+- `tools/qwen4/test_gdn_probe.py`
 - `tests/fixtures/qwen4/qsa-golden.json`
 - `tools/qwen4/qsa_oracle.py`
 - `tools/qwen4/test_intake.py`
@@ -103,6 +111,7 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 - `tests/fixtures/qwen4/tokenizer-golden.json`
 - `candle-transformers/src/models/qwen4/attention.rs`
 - `candle-transformers/src/models/qwen4/attention_tests.rs`
+- `candle-transformers/src/models/qwen4/attention_probe_tests.rs`
 - `candle-transformers/src/models/qwen4/config.rs`
 - `candle-transformers/src/models/qwen4/model.rs`
 - `candle-transformers/src/models/qwen4/model_tests.rs`
@@ -110,6 +119,7 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 - `candle-transformers/src/models/qwen4/tokenizer_chat.rs`
 - `candle-transformers/src/models/qwen4/tokenizer_tests.rs`
 - `tools/qwen4/attention_oracle.py`
+- `tools/qwen4/attention_probe.py`
 - `tools/qwen4/model_oracle.py`
 - `tests/fixtures/qwen4/attention-golden.json`
 - `tests/fixtures/qwen4/model-golden.json`

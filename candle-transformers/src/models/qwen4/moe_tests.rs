@@ -2,6 +2,9 @@ use super::*;
 use half::bf16;
 use serde_json::Value;
 
+#[path = "moe_probe_tests.rs"]
+mod probe;
+
 const TOKENS: usize = 5;
 const HIDDEN: usize = 3;
 const EXPERTS: usize = 5;

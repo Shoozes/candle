@@ -24,19 +24,27 @@ real-weight precision, memory residency or device execution.
 **Done:** The [offline inventory](STATUS.md#released-checkpoint-tensor-inventory)
 accounts for every pinned tensor and defines the first CPU comparison.
 
-**Next:** Build a bounded Candle and pinned-reference runner for layer-0 Gated
-DeltaNet. Verify locally supplied shards 31–33 against their declared
-whole-file SHA-256s, extract only the nine named BF16 ranges and bind their
-readback digests. Reuse the released layer geometry and the five-row plan.
-Compare the same-weight FP32 intermediates, BF16 outputs and both caches for
-prefill, cached 3+1+1 and reset under predeclared tolerances. Record the
-largest error, converted weights, workspace, peak RAM and process cleanup.
-Done when the exact inputs and passing CPU result are reproducible. Keep
-whole-model, CUDA, vision and MTP runs in their own gates.
+**Done:** The pinned [layer-0 Gated DeltaNet CPU probe](STATUS.md#released-layer-0-gated-deltanet-cpu-qualification)
+passed same-weight prefill, cached decode and reset with authenticated BF16
+weights and verified runtime cleanup.
 
-**Then:** Measure active-expert conversion before choosing a bounded cache
-or packed kernel. After same-weight CPU component comparisons pass, build a
-complete CPU quantized loader (Q8 before Q6/Q4 experiments). Record
+**Done:** The [layer-39 routed/shared MoE CPU probe](STATUS.md#released-layer-39-routedshared-moe-cpu-qualification)
+passed exact routing and routed/merged BF16 parity for prefill and decode.
+Its receipt binds the selected weights, conversion timing, residency and
+peak Job memory.
+
+**Done:** The [layer-39 indexed-attention CPU probe](STATUS.md#released-layer-39-indexed-attention-cpu-qualification)
+matched selected IDs, outputs and both caches across prefill, cached decode
+and reset. The released-budget short prefix and eight-token selection
+diagnostic have distinct recorded results.
+
+**Next:** Measure the remaining active down-projection conversion in an
+optimized CPU build against the authenticated layer-39 MoE packet. Replay
+cold, warm and changed-expert cases. Done when exact routing and the
+qualified BF16 output bounds hold, and separate conversion time, bytes and
+peak Job memory show whether a bounded cache or packed kernel is justified.
+
+**Then:** Build a complete CPU quantized loader (Q8 before Q6/Q4 experiments). Record
 dequantization and scale rules per tensor role. Compare full logits and named
 intermediates, chunk/reset behavior and tokenizer IDs against pinned references.
 Then port device operations and replay the same fixtures on CUDA. Use llama.cpp
@@ -85,4 +93,4 @@ result is never labeled one-bit storage without accounting for three states,
 scales, rotations, retained higher-precision tensors and container overhead.
 
 ---
-AI-edited: 2026-12-04T04:27:16-05:00 | agent=Codex/root | task=docs | change=select first real-weight Gated DeltaNet CPU proof
+AI-edited: 2026-12-04T06:08:31-05:00 | agent=Codex/root | task=docs | change=close released attention and select the optimized MoE follow-up

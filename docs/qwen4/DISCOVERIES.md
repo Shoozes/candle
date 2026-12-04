@@ -37,11 +37,17 @@ the [status](STATUS.md) states which Candle behavior is actually qualified.
   buffer, which changed the actual layer-3 attention input and logits in
   the first oracle. The corrected oracle retains FP32 inverse frequencies
   and passes the original tolerance.
-- The released MoE configuration implies 4,026,531,840 bytes (3.75 GiB) of
-  FP32 conversion output per single-token decode step at the current
+- The original released MoE path implied 4,026,531,840 bytes (3.75 GiB) of
+  FP32 conversion output per single-token decode step at its two-projection
   conversion boundary (40 layers × 8 experts × 3 × 512 × 2048 × 4 bytes).
   Q4-4 measures conversion and residency separately before selecting an
   expert cache or kernel. This figure is calculated conversion volume.
+
+- The layer-39 prefill discrepancy started in BF16 expert gate/up reduction.
+  An expert's assigned row count determines its reduction block size. The
+  ordered reducer shared with GDN restored parity and left only down weights
+  to convert. The [layer-39 receipt](STATUS.md#released-layer-39-routedshared-moe-cpu-qualification)
+  records conversion, logical residency and Job memory separately.
 
 ## Rejected assumptions
 
@@ -61,4 +67,4 @@ artifacts out of the source tree and link their exact receipts from status.
 Do not replace a historical receipt with a later source label.
 
 ---
-AI-edited: 2026-12-04T04:20:01-05:00 | agent=Codex/root | task=docs | change=retain numeric and transaction integration pitfalls
+AI-edited: 2026-12-04T05:58:50-05:00 | agent=Codex/root | task=docs | change=retain expert reduction failure and conversion measurements

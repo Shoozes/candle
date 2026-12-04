@@ -1286,7 +1286,6 @@
         "tests/fixtures/qwen4/README.md",
         "tests/fixtures/qwen4/gdn-golden.json",
         "tools/qwen4/gdn_oracle.py",
-        "tools/qwen4/moe_oracle.py",
         "tools/qwen4/ngram_oracle.py"
       ]
     },
@@ -1322,7 +1321,7 @@
       ]
     },
     "feature__qwen4_attention": {
-      "description": "Qwen4 CPU selected GQA, main KV and independent QSA state, and the pinned additive-mask reference fixture.",
+      "description": "Qwen4 CPU selected GQA, main KV and independent QSA state. Open workflow__qwen4_attention_probe for released-weight replay.",
       "status": "active",
       "paths": [
         "candle-transformers/src/models/qwen4/attention.rs",
@@ -1349,13 +1348,42 @@
       ]
     },
     "workflow__qwen4_checkpoint_roles": {
-      "description": "Pinned released Qwen4 text, vision and MTP tensor roles and the bounded layer-0 Gated DeltaNet probe plan.",
+      "description": "Pinned released Qwen4 tensor roles and layer-0 admission. Open workflow__qwen4_gdn_probe for the executable CPU comparison.",
       "status": "active",
       "paths": [
         "docs/qwen4/sources.lock.json",
         "tools/qwen4/intake.py",
         "tools/qwen4/inventory.py",
         "tools/qwen4/test_inventory.py"
+      ]
+    },
+    "workflow__qwen4_gdn_probe": {
+      "description": "Authenticate pinned Qwen4 layer-0 shards and reproduce the bounded Gated DeltaNet CPU probe with full state comparison.",
+      "status": "active",
+      "paths": [
+        "tools/qwen4/gdn_probe.py",
+        "tools/qwen4/test_gdn_probe.py",
+        "candle-transformers/src/models/qwen4/gdn_probe_tests.rs",
+        "candle-transformers/src/models/qwen4/gdn_qkv.rs",
+        "candle-transformers/src/models/qwen4/bf16_projection.rs"
+      ]
+    },
+    "workflow__qwen4_moe_probe": {
+      "description": "Authenticate the selected released MoE experts and reproduce routing, branch parity and conversion cost on Windows CPU.",
+      "status": "active",
+      "paths": [
+        "tools/qwen4/moe_probe.py",
+        "tools/qwen4/test_moe_probe.py",
+        "candle-transformers/src/models/qwen4/moe_probe_tests.rs",
+        "candle-transformers/src/models/qwen4/bf16_projection.rs"
+      ]
+    },
+    "workflow__qwen4_attention_probe": {
+      "description": "Authenticate pinned layer-39 attention shards and replay released-budget and selecting-budget CPU traces.",
+      "status": "active",
+      "paths": [
+        "tools/qwen4/attention_probe.py",
+        "candle-transformers/src/models/qwen4/attention_probe_tests.rs"
       ]
     }
   },

@@ -82,6 +82,26 @@ The fixture retains the raw PyTorch selection and verifies that its single
 cutoff tie agrees with Candle's ascending-ID rule. PyTorch allows tied
 indices to vary across calls or runtimes. [PyTorch top-k documentation](https://docs.pytorch.org/docs/2.15/generated/torch.topk.html#torch.topk)
 
+## Released layer-39 MoE CPU probe
+
+The prep command uses the pinned Transformers classes and derives the default
+renormalization setting from the pinned configuration source when the
+checkpoint omits it. It authenticates shards 31–33, routes against all 256
+experts, and extracts the sorted union of selected expert slices. The
+reference and native tests preserve the released expert-ID accumulation
+order. The native probe checks the publisher's selected set before applying
+Candle's stable order at tied scores.
+
+```text
+python -B tools/qwen4/moe_probe.py --input-dir <metadata-inputs> --shard-dir <pinned-shards> --source <modeling_qwen4_moe.py> --output-dir <packet>
+cargo test --locked --offline -j 2 -p candle-transformers qwen4_moe_released_sparse_probe --lib -- --ignored --nocapture
+```
+
+Point the native test's `CANDLE_QWEN4_MOE_PROBE` at the packet. The receipt
+records prefill and single-row decode conversion separately from logical
+resident weights and measured Windows Job peak memory. FP32 uses the 2e-6
+absolute plus 1e-5 relative bound, and BF16 uses 2e-4 absolute or two ULP.
+
 ## CPU Gated DeltaNet fixture
 
 The exporter verifies the pinned Transformers model and
@@ -116,6 +136,30 @@ heads, one KV head and 64 rotary channels. Both exercise causality, full and
 cached calls, reset, and competition for two complete groups. A separate
 Candle test sets tied scores and checks the earlier-group tie rule.
 
+## Released layer-39 indexed-attention probe
+
+Use the two pinned shards 32–33. The exporter verifies each full shard
+digest before publishing its selected BF16 weight ranges. It uses the
+same pinned modeling and cache source as the CPU attention fixture.
+
+```text
+python -B tools/qwen4/attention_probe.py --input-dir <metadata-inputs> --shard-dir <verified-shards> --source <modeling_qwen4_moe.py> --cache-source <cache_utils.py> --output-dir <probe>
+```
+
+Set the CANDLE_QWEN4_ATTENTION_PROBE environment variable to that probe
+directory and run:
+
+```text
+cargo test --locked --offline -j 2 -p candle-transformers qwen4_attention_released_weight_probe --lib -- --ignored --nocapture
+```
+
+The native test checks the recorded hashes and normalized and rotated
+Q/K, main KV, indexer pool/tail, context, gate and output. Selection
+compares the exact absolute ID sets per query because the implementations
+can emit the members in different orders. BF16 values must be within
+0.0002 absolute error or two BF16 ULP. The 15-row prefix uses both the
+released budget of 2,048 and a separate selecting budget of eight.
+
 ## Released checkpoint tensor roles
 
 Use the pinned metadata, headers and I64 constants already verified by
@@ -131,6 +175,45 @@ separately. Source spans use absolute half-open file offsets. The probe
 records the original full-file hash declarations and only the nine
 required weight ranges. An actual run still requires verified real
 weight bytes and a same-weight reference runner.
+
+## Released layer-0 Gated DeltaNet probe
+
+Use the three files named in the checkpoint-role map from the pinned
+checkpoint revision. The offline preparer authenticates each entire shard,
+publishes only the nine selected tensor payloads and verifies bundle
+readback. Use a fresh output directory for released inputs. Use the same
+pinned modeling source and cache utilities as the GDN fixture.
+
+```text
+python -B tools/qwen4/gdn_probe.py prepare --input-dir <metadata-inputs> --shard-dir <pinned-shard-dir> --output-dir <fresh-packet>
+python -B tools/qwen4/gdn_probe.py reference --input-dir <metadata-inputs> --output-dir <fresh-packet> --source <modeling_qwen4_moe.py> --cache-source <cache_utils.py>
+```
+
+The reference emits the complete FP32 normalized query, key, log-decay and
+recurrent cache, plus BF16 output and ShortConv cache for each step. Use
+2e-6 absolute plus 1e-5 relative for FP32. BF16 uses 2e-4 absolute or two
+BF16 ULP. Candle requires zero state after reset and exact replay of its
+first full prefill. Build with the pinned offline CPU toolchain, set
+`CANDLE_QWEN4_GDN_PROBE` to the packet directory, and select the opt-in test.
+
+```text
+cargo test --locked --offline -j 2 -p candle-transformers qwen4_gdn_layer0_probe --lib -- --ignored --nocapture
+```
+
+For the resource receipt, use the separately built test binary and the
+[bounded Windows runner](D:/Compact_Evidence/candle/runs/qwen4-real-gdn-preflight-20261204/run-probe-runtime.ps1).
+The Candle inference Job cap is 1 GiB. The pinned Python reference has a
+separate 2 GiB proposal, verified with its control replay. The report keeps
+weight and logical state bytes distinct from the workspace budget and the
+measured Job peak. The optional `control` subcommand generates the synthetic
+geometry witness without real shard inputs.
+
+For the released BF16 QKV profile, keep the FP32 partial-sum reduction
+before the final BF16 cast. The observed x64 reference used the pinned
+[oneDNN matmul implementation](https://github.com/uxlfoundation/oneDNN/blob/8d263e693366ef8db40acc569cc7d8edf644556d/src/cpu/x64/matmul/brgemm_matmul_utils.cpp).
+The Candle path covers the observed full prefill and one-row decode orders.
+The model-free rounding test distinguishes the two reductions with the
+same operands.
 
 ## CPU selected attention and tiny text graph
 
@@ -192,4 +275,4 @@ variables enable the Rust test that checks all ten frozen prompt sequences,
 including the 36-ID publisher witness.
 
 ---
-AI-edited: 2026-12-04T04:27:16-05:00 | agent=Codex/root | task=docs | change=document offline released tensor role reproducibility
+AI-edited: 2026-12-04T06:08:31-05:00 | agent=Codex/root | task=docs | change=document the authenticated layer-39 attention replay

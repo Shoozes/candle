@@ -2,6 +2,9 @@ use super::*;
 use half::bf16;
 use serde_json::Value;
 
+#[path = "attention_probe_tests.rs"]
+mod probe;
+
 fn fixture() -> Value {
     serde_json::from_str(include_str!(
         "../../../../tests/fixtures/qwen4/attention-golden.json"

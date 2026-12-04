@@ -14,7 +14,9 @@ No native verification or model execution is claimed by this record.
 The [Qwen4 tiny CPU text graph](../qwen4/STATUS.md#q4-3-tiny-cpu-text-graph-and-native-tokenizer)
 passed Windows FP32 and BF16 full-logit and rollback checks. Native encoding
 matched all ten pinned prompt-ID cases. The released tensors are inventoried.
-Next is the [bounded layer-0 CPU probe](../qwen4/TODO.md#q4-4-released-checkpoint-and-cpugpu-profiles).
+Released Gated DeltaNet, routed/shared MoE and indexed attention passed their
+single-layer Windows CPU probes. The [next gate](../qwen4/TODO.md#q4-4-released-checkpoint-and-cpugpu-profiles)
+measures active expert down-projection conversion in an optimized CPU build.
 
 The [LFM2.5-230M preservation baseline](LFM2_230M.md) passed on Windows CPU
 for the pinned safetensors and official BF16 GGUF. Each matched its own

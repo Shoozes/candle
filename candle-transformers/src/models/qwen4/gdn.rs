@@ -3,6 +3,9 @@
 use super::layer_math::{check_cpu_tensor, cpu_zeros, linear, sigmoid, silu};
 use candle::{bail, DType, Device, Error, Result, Tensor};
 
+#[path = "gdn_qkv.rs"]
+mod qkv;
+
 #[derive(Clone, Copy, Debug)]
 pub enum OutputGate {
     Sigmoid,
@@ -41,7 +44,7 @@ pub struct Layer {
     key_features: usize,
     value_features: usize,
     conv_features: usize,
-    qkv_t: Tensor,
+    qkv: qkv::Projection,
     z_t: Tensor,
     beta_t: Tensor,
     alpha_t: Tensor,
@@ -138,7 +141,7 @@ impl Layer {
             key_features,
             value_features,
             conv_features,
-            qkv_t: transposed(&weights.qkv)?,
+            qkv: qkv::Projection::new(&weights.qkv, config.hidden)?,
             z_t: transposed(&weights.z)?,
             beta_t: transposed(&weights.beta)?,
             alpha_t: transposed(&weights.alpha)?,
@@ -246,7 +249,7 @@ impl State<'_> {
         let input_rows = tokens
             .checked_add(c.conv_kernel - 1)
             .ok_or_else(shape_overflow)?;
-        let qkv = linear(input, &layer.qkv_t)?;
+        let qkv = layer.qkv.forward(input)?;
         observe("qkv", &qkv);
         let z = linear(input, &layer.z_t)?;
         observe("z", &z);

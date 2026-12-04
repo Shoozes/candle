@@ -167,6 +167,8 @@ impl State<'_> {
             .key_norm
             .forward(&key)?
             .reshape((n, c.kv_heads, c.head_width))?;
+        observe("query_norm", &query)?;
+        observe("key_norm", &key)?;
         let cos = cos.unsqueeze(1)?;
         let sin = sin.unsqueeze(1)?;
         let query = qsa::rotate(&query, &cos, &sin, c.indexer.rotary_width)?;

@@ -9,8 +9,9 @@ the existing Qwen overlay. The CPU PLE layer, gated residual, routed/shared
 MoE, Gated DeltaNet and QSA indexer have synthetic FP32 and BF16 fixture
 proof. Local Q4-3 integrates those components into a four-layer text graph
 and qualifies native Rust prompt IDs separately against the released tokenizer.
-Released-weight inference, production generation, CUDA, GGUF and compression
-remain open.
+Released BF16 CPU qualification covers one Gated DeltaNet layer and one
+layer each of routed/shared MoE and indexed attention. Connected
+released-weight inference, generation, CUDA, GGUF and compression remain open.
 
 ## Implemented
 
@@ -66,6 +67,72 @@ BF16 tensors in shards 31 through 33, totaling 67,436,928 payload bytes.
 It uses deterministic five-row input, full prefill, cached 3+1+1 and reset.
 The report separates static weights, logical caches, proposed workspace and
 Job memory. Floating-point payload verification and execution remain open.
+
+### Layer-0 Gated DeltaNet probe preflight
+
+The authenticated shard extractor and separate pinned Transformers reference
+runner are implemented. The exact released geometry passed the Windows
+synthetic control with a five-row prefill, cached 3+1+1, and reset. All
+30,720 compared BF16 output values and 163,840 ShortConv values were exact.
+The largest FP32 error was 5.96e-8. The four focused Rust tests, 36 Python
+tests, locked offline transformer check and strict library Clippy passed.
+The Candle runtime peaked at 218,439,680 Job bytes under a 1 GiB cap. The
+reference peaked at 1,286,234,112 Job bytes under a separate 2 GiB cap.
+Both Jobs verified cleanup. [Preflight receipt](D:/Compact_Evidence/candle/runs/qwen4-real-gdn-preflight-20261204/summary.json).
+
+### Released layer-0 Gated DeltaNet CPU qualification
+
+The exact pinned shards 31–33 passed full-file SHA-256 verification, and
+the preparer authenticated 67,436,928 bytes across nine BF16 tensors. The
+same-weight Candle and pinned Transformers probes passed five-row prefill,
+cached 3+1+1 and reset at the frozen tolerances. The first run exposed a
+BF16 QKV reduction difference. The CPU BF16 QKV path now accumulates
+separate FP32 blocks before casting, matching the checked prefill and
+single-row reduction orders.
+
+The corrected ShortConv cache matched exactly. The maximum query and
+recurrent cache errors were 1.12e-8 and 7.45e-9 respectively. The maximum
+BF16 output absolute difference was 4.88e-4, with every value within the
+combined absolute or ULP bound. The 45-test Qwen4 suite, locked offline
+transformer check and strict library Clippy passed. The final Candle Job
+peaked at 221,777,920 bytes and verified release. The proof covers one GDN
+layer on Windows CPU. [Real-weight receipt](D:/Compact_Evidence/candle/runs/qwen4-real-gdn-20261204/summary.json).
+
+### Released layer-39 routed/shared MoE CPU qualification
+
+The pinned layer-39 probe authenticated shards 31–33 and stored only the
+36 selected expert rows and the full router and shared weights. Candle
+matched all eight routing IDs and scores per token for five-row prefill and
+single-row decode. Routed and merged BF16 outputs were bit-exact. The
+shared branch and gated shared contribution stayed within one BF16 ULP.
+The reference packet replayed byte-for-byte.
+
+Ordered FP32 reduction of BF16 gate/up weights resolved the first prefill
+differences. Converted weight bytes fell from 432 to 144 MiB in prefill and
+from 96 to 32 MiB in decode. The focused debug run spent 328 ms and 73 ms
+respectively in active expert conversion and peaked at 519,192,576 Job
+bytes. The probe tracked resident weights separately. Native verification
+passed 46 Qwen4 tests, the offline check and strict Clippy. The proof
+covers one released MoE layer on Windows CPU.
+[Receipt](D:/Compact_Evidence/candle/runs/qwen4-real-moe-20261204/summary.json).
+
+### Released layer-39 indexed-attention CPU qualification
+
+The probe authenticated shards 32–33 from the pinned revision and extracted
+nine BF16 tensors for main attention and its indexer. The same-weight
+Transformers trace replayed byte-for-byte. Windows Candle matched the
+selected token sets, normalized and rotated projections, main KV, pooled
+and tail indexer state, gated context and output through 15-row prefill,
+cached 3+1+6+4+1 and reset. Reset reproduced Candle output exactly.
+
+The released budget of 2,048 left all 15 tokens visible. A separate diagnostic
+budget of eight left 11 visible at the final query, including three tail tokens.
+The unmasked control changed context by up to 1.125. Every BF16 comparison
+met the absolute-or-ULP bound. The maximum output absolute delta was 0.00390625,
+and the pooled and tail state matched exactly. The focused Job peaked at
+203,300,864 bytes and verified cleanup. All 47 Qwen4 CPU tests passed along
+with the locked offline transformer check and strict Clippy.
+[Receipt](D:/Compact_Evidence/candle/runs/qwen4-real-attention-20261204/summary.json).
 
 ### Q4-3 tiny CPU text graph and native tokenizer
 
@@ -201,9 +268,8 @@ through a loader that dequantizes or copies the whole embedding by default.
 ## Next task
 
 The next [Q4-4 gate](TODO.md#q4-4-released-checkpoint-and-cpugpu-profiles)
-is an isolated same-weight CPU comparison for the pinned layer-0 Gated
-DeltaNet. Whole-model and released-vocabulary execution follow after the
-component passes.
+measures the active expert down-projection conversion in an optimized
+CPU build before choosing a cache or packed kernel.
 
 ## Reproduction
 
@@ -242,4 +308,4 @@ reference fixtures exist. This queue does not consume another experiment's
 sealed execution allowance or rewrite earlier LFM/Qwen receipts.
 
 ---
-AI-edited: 2026-12-04T04:27:16-05:00 | agent=Codex/root | task=docs | change=record released tensor roles and bounded CPU probe
+AI-edited: 2026-12-04T06:08:31-05:00 | agent=Codex/root | task=docs | change=record released layer-39 indexed attention CPU parity
