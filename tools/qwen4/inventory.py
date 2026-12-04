@@ -28,6 +28,11 @@ PLE = (
     "conv1d.weight", "key_proj.weight", "value_proj.weight",
     "norm_conv.weight", "norm_key.weight", "norm_query.weight",
 )
+BF16_RETAINED = frozenset((
+    "token_embedding", "lm_head", "final_mix", "gdn", "selected_attention", "qsa_indexer",
+    "attn_residual", "mlp_residual", "routed_experts", "expert_router", "shared_expert",
+    "ple_projection", "ple_table",
+))
 GIB = 1024**3
 MIB = 1024**2
 
@@ -201,13 +206,48 @@ def inventory(input_dir: Path) -> dict:
     }
 
 
+def q8_cpu_layout(role_map: dict) -> dict:
+    rows, counts = {}, {}
+    for name, tensor in role_map["tensors"].items():
+        if tensor["component"] != "text":
+            continue
+        role, source, shape = (tensor[key] for key in ("role", "dtype", "shape"))
+        if role == "ple_constants":
+            require(source == "I64", f"{name}: PLE constants must be retained as I64")
+            storage = "safetensors_i64"
+        else:
+            require(role in BF16_RETAINED and source == "BF16", f"{name}: unadmitted text precision or role")
+            if role == "shared_expert" and name.endswith(".mlp.shared_expert.down_proj.weight"):
+                require(len(shape) == 2 and all(n > 0 for n in shape) and shape[1] % 32 == 0,
+                        f"{name}: Q8_0 requires positive rank-two weights with a 32-aligned input width")
+                storage = "gguf_q8_0"
+            else:
+                storage = "safetensors_bf16_rows" if role == "ple_table" else "safetensors_bf16"
+        rows[name] = {"role": role, "source_dtype": source, "shape": shape, "storage": storage}
+        counts[storage] = counts.get(storage, 0) + 1
+    require(len(rows) == role_map["components"]["text"]["tensors"], "Q8 policy does not cover the text inventory")
+    return {
+        "schema": "candle.qwen4.q8_cpu_layout.v1",
+        "model_revision": role_map["model_revision"],
+        "source_lock_sha256": role_map["source_lock_sha256"],
+        "index_sha256": role_map["index_sha256"],
+        "storage_counts": counts,
+        "text_tensors": rows,
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--q8-layout-output", type=Path,
+                        help="Also write the bounded Q8 CPU text storage policy")
     args = parser.parse_args()
     report = inventory(args.input_dir)
+    layout = q8_cpu_layout(report) if args.q8_layout_output else None
     publish_bytes(args.output, (json.dumps(report, indent=2, sort_keys=True) + "\n").encode())
+    if layout is not None:
+        publish_bytes(args.q8_layout_output, (json.dumps(layout, indent=2, sort_keys=True) + "\n").encode())
     print(json.dumps({
         "tensor_count": report["tensor_count"], "tensor_payload_bytes": report["tensor_payload_bytes"],
         "first_cpu_probe": report["first_cpu_probe"]["status"],

@@ -12,5 +12,6 @@ pub mod moe;
 pub mod ngram;
 pub mod ple;
 pub mod ple_rows;
+pub mod q8;
 pub mod qsa;
 pub mod tokenizer;

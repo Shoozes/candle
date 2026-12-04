@@ -14,16 +14,88 @@ pub(super) fn eligible(weight: &Tensor, width: usize) -> bool {
 }
 
 pub(super) fn project(input: &Tensor, weight: &Tensor) -> Result<Tensor> {
-    let (rows, width) = input.dims2()?;
-    let columns = weight.dim(0)?;
-    let count = rows
-        .checked_mul(columns)
-        .ok_or_else(|| Error::Msg("qwen4 BF16 projection size overflow".into()))?;
-    let block = if rows == 1 {
+    let block = if input.dim(0)? == 1 {
         DECODE_BLOCK
     } else {
         PREFILL_BLOCK
     };
+    project_with(input, weight, |values, weight| dot(values, weight, block))
+}
+
+pub(super) fn down_eligible(weight: &Tensor) -> bool {
+    let Ok((columns, width)) = weight.dims2() else {
+        return false;
+    };
+    // Keep the default x64 f32 GEMM's wide-output, single K-panel dispatch.
+    down_cpu_available()
+        && weight.dtype() == DType::BF16
+        && weight.device().is_cpu()
+        && weight.is_contiguous()
+        && !weight.track_op()
+        && columns > 256
+        && (64..=512).contains(&width)
+        && width.is_multiple_of(64)
+}
+
+pub(super) fn down(input: &Tensor, weight: &Tensor) -> Result<Option<Tensor>> {
+    if input.dtype() != DType::BF16
+        || !input.device().is_cpu()
+        || input.track_op()
+        || !down_eligible(weight)
+    {
+        return Ok(None);
+    }
+    #[cfg(all(
+        target_arch = "x86_64",
+        not(any(feature = "mkl", feature = "accelerate"))
+    ))]
+    {
+        let single = input.dim(0)? == 1;
+        // down_eligible checked AVX2/FMA and the width required by the vector loads.
+        project_with(input, weight, |values, weight| unsafe {
+            x86::down_dot(values, weight, single)
+        })
+        .map(Some)
+    }
+    #[cfg(not(all(
+        target_arch = "x86_64",
+        not(any(feature = "mkl", feature = "accelerate"))
+    )))]
+    {
+        Ok(None)
+    }
+}
+
+fn down_cpu_available() -> bool {
+    #[cfg(all(
+        target_arch = "x86_64",
+        not(any(feature = "mkl", feature = "accelerate"))
+    ))]
+    {
+        std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
+    }
+    #[cfg(not(all(
+        target_arch = "x86_64",
+        not(any(feature = "mkl", feature = "accelerate"))
+    )))]
+    {
+        false
+    }
+}
+
+fn project_with(
+    input: &Tensor,
+    weight: &Tensor,
+    dot: impl Fn(&[bf16], &[bf16]) -> f32 + Sync,
+) -> Result<Tensor> {
+    let (rows, width) = input.dims2()?;
+    let (columns, depth) = weight.dims2()?;
+    if width == 0 || columns == 0 || depth != width {
+        bail!("qwen4 BF16 projection: incompatible input and weight widths")
+    }
+    let count = rows
+        .checked_mul(columns)
+        .ok_or_else(|| Error::Msg("qwen4 BF16 projection size overflow".into()))?;
     let input = input.flatten_all()?.to_vec1::<bf16>()?;
     let (storage, layout) = weight.storage_and_layout();
     let (Storage::Cpu(CpuStorage::BF16(weights)), Some((start, end))) =
@@ -42,9 +114,48 @@ pub(super) fn project(input: &Tensor, weight: &Tensor) -> Result<Tensor> {
     {
         row.par_iter_mut()
             .zip(weights[start..end].par_chunks_exact(width))
-            .for_each(|(out, weight)| *out = bf16::from_f32(dot(values, weight, block)));
+            .for_each(|(out, weight)| *out = bf16::from_f32(dot(values, weight)));
     }
     Tensor::from_vec(output, (rows, columns), &Device::Cpu)
+}
+
+#[cfg(all(
+    target_arch = "x86_64",
+    not(any(feature = "mkl", feature = "accelerate"))
+))]
+mod x86 {
+    use super::bf16;
+    use std::arch::x86_64::*;
+
+    #[target_feature(enable = "avx2,fma")]
+    pub(super) unsafe fn down_dot(values: &[bf16], weights: &[bf16], single: bool) -> f32 {
+        if !single {
+            return values.iter().zip(weights).fold(0., |sum, (value, weight)| {
+                value.to_f32().mul_add(weight.to_f32(), sum)
+            });
+        }
+        // The locked default GEMV accumulates eight vectors of eight lanes,
+        // then adds the vectors as a tree and the resulting lanes left to right.
+        let mut acc = [_mm256_setzero_ps(); 8];
+        for (values, weights) in values.chunks_exact(64).zip(weights.chunks_exact(64)) {
+            for (i, sum) in acc.iter_mut().enumerate() {
+                // Each chunk has 64 BF16 elements. The last 8-element load starts at 56.
+                let load = |data: &[bf16]| unsafe {
+                    let packed = _mm_loadu_si128(data.as_ptr().add(i * 8).cast());
+                    _mm256_castsi256_ps(_mm256_slli_epi32::<16>(_mm256_cvtepu16_epi32(packed)))
+                };
+                *sum = _mm256_fmadd_ps(load(values), load(weights), *sum);
+            }
+        }
+        let combined = _mm256_add_ps(
+            _mm256_add_ps(_mm256_add_ps(acc[0], acc[1]), _mm256_add_ps(acc[2], acc[3])),
+            _mm256_add_ps(_mm256_add_ps(acc[4], acc[5]), _mm256_add_ps(acc[6], acc[7])),
+        );
+        let mut lanes = [0.0; 8];
+        // lanes is exactly 32 bytes and the store is unaligned.
+        unsafe { _mm256_storeu_ps(lanes.as_mut_ptr(), combined) };
+        lanes[1..].iter().fold(lanes[0], |sum, lane| sum + lane)
+    }
 }
 
 fn dot(values: &[bf16], weights: &[bf16], block: usize) -> f32 {

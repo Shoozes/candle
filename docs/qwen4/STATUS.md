@@ -10,8 +10,10 @@ MoE, Gated DeltaNet and QSA indexer have synthetic FP32 and BF16 fixture
 proof. Local Q4-3 integrates those components into a four-layer text graph
 and qualifies native Rust prompt IDs separately against the released tokenizer.
 Released BF16 CPU qualification covers one Gated DeltaNet layer and one
-layer each of routed/shared MoE and indexed attention. Connected
-released-weight inference, generation, CUDA, GGUF and compression remain open.
+layer each of routed/shared MoE and indexed attention. The released layer-39
+shared-expert branch has mixed BF16 and packed Q8_0 CPU proof. Full GGUF
+model loading, connected released-weight inference, generation and CUDA
+remain open.
 
 ## Implemented
 
@@ -115,6 +117,92 @@ bytes. The probe tracked resident weights separately. Native verification
 passed 46 Qwen4 tests, the offline check and strict Clippy. The proof
 covers one released MoE layer on Windows CPU.
 [Receipt](D:/Compact_Evidence/candle/runs/qwen4-real-moe-20261204/summary.json).
+
+### Optimized layer-39 MoE down-projection profile
+
+Windows x64 Rust 1.97.1 with MSVC 14.44.35207 used Cargo release optimization
+and two Rayon threads. Every primer and measured forward matched the frozen
+routing IDs and BF16 acceptance bounds. Routed and merged outputs were bit-exact.
+
+| Case | Samples | Active experts | New vs prior forward | Median conversion (ms) | Median routed (ms) | Converted (MiB) | Max Job peak (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cold prefill | 5 | 36 | 36 | 13.87 | 52.97 | 144 | 495.1 |
+| Warm prefill | 7 | 36 | 0 | 13.98 | 53.29 | 144 | 495.1 |
+| Prefill after decode | 7 | 36 | 28 | 14.10 | 53.39 | 144 | 495.5 |
+| Warm decode | 7 | 8 | 0 | 3.18 | 11.28 | 32 | 495.0 |
+
+The first three rows time the same five-row prefill. Cold starts in a fresh
+process after loading the packet. The changed case introduces 28 experts
+after the eight-expert decode primer. Job peaks include packet loading and
+any primer. Conversion accounts for about 26% of measured routed prefill
+and 28% of routed decode. Each expert materializes one 4 MiB FP32 weight
+buffer. Keeping every active projection resident would cost 144 MiB per
+prefill layer. [Baseline measurement](D:/Compact_Evidence/candle/runs/qwen4-moe-down-profile-20261204/measurement.json).
+
+### Direct BF16 layer-39 MoE down projection
+
+The direct path reads resident BF16 expert weights and accumulates in FP32.
+It retained exact routing IDs and bit-exact routed and merged output across
+26 replay samples. FP32 down-weight conversion fell from 144 MiB per
+prefill and 32 MiB per decode to zero. Whole-Job peaks remained near 495 MiB
+with packet loading included.
+
+| Case | Baseline routed (ms) | Direct routed (ms) | Median change | Direct Job peak (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Cold prefill | 52.97 | 40.02 | -24.5% | 495.6 |
+| Warm prefill | 53.29 | 39.85 | -25.2% | 495.5 |
+| Prefill after decode | 53.39 | 39.82 | -25.4% | 495.6 |
+| Warm decode | 11.28 | 7.44 | -34.1% | 495.6 |
+
+The result covers the pinned Windows CPU release build. The guarded CPU
+path uses AVX2/FMA and the locked default GEMV/GEMM reduction orders.
+[Direct measurement](D:/Compact_Evidence/candle/runs/qwen4-moe-direct-down-20261204/measurement.json).
+
+### Bounded Q8 CPU loader slice
+
+The pinned policy classifies all 1,102 text tensors. It plans Q8_0 storage
+for 40 shared-expert down projections, retains 931 other BF16 tensors and
+128 BF16 PLE row shards, and preserves three I64 buffers. The native
+one-projection fixture reopened all 136 packed bytes, the BF16 router and
+the exact released I64 constants. Packed F32 projection matched the
+independent dequantized reference exactly for two-row and one-row input.
+[Evidence](D:/Compact_Evidence/candle/runs/qwen4-q8-cpu-slice-20261204/closeout.json).
+
+### Released layer-39 shared-expert Q8 CPU replay
+
+The authenticated [released MoE packet](#released-layer-39-routedshared-moe-cpu-qualification)
+supplied the original down weight, BF16 router, gate/up weights and hidden
+rows. Two Windows CPU runs reproduced the GGUF and retained SafeTensors
+byte-for-byte. The packed down weight used 1,114,112 bytes versus 2,097,152
+BF16 bytes. Prefill and decode each recorded one native Q8 matmul.
+
+The BF16 shared-expert oracle passed before all three projections used the
+same F32 activation rows. The dense Q8 reference decoded the signed codes
+and F16 scales explicitly.
+
+| Case | Outputs | Packed vs dense Q8 max abs | Packed vs BF16 max abs | Packed vs BF16 relative L2 |
+| --- | ---: | ---: | ---: | ---: |
+| Prefill | 10,240 | 1.01e-06 | 0.01068 | 0.790% |
+| Decode | 2,048 | 2.98e-07 | 0.00936 | 0.857% |
+
+[Packet hashes, metrics and Job receipts](D:/Compact_Evidence/candle/runs/qwen4-q8-layer39-cpu-20261204/measurement.json).
+
+### Connected layer-39 Q8 shared-expert CPU branch
+
+The opted-in packed block uses the admitted Q8_0 shared down weights and BF16
+experts. Native CPU Q8 consumes F32 activations, then the block casts once to
+BF16 before the shared gate and merge. The authenticated layer-39 trace kept
+exact routed IDs, routed outputs and sigmoid gates across five-row prefill
+and one-row decode. Each case recorded one native packed CPU matmul.
+
+| Case | Gated shared relative L2 | Merged relative L2 | Merged max abs |
+| --- | ---: | ---: | ---: |
+| Prefill | 0.830% | 0.176% | 0.015625 |
+| Decode | 0.889% | 0.132% | 0.015625 |
+
+The reference uses the full released router and authenticated active expert
+rows. A synthetic packed block also passed the public forward path.
+[Mixed-branch measurement](D:/Compact_Evidence/candle/runs/qwen4-q8-shared-branch-20261204/measurement.json).
 
 ### Released layer-39 indexed-attention CPU qualification
 
@@ -268,8 +356,8 @@ through a loader that dequantizes or copies the whole embedding by default.
 ## Next task
 
 The next [Q4-4 gate](TODO.md#q4-4-released-checkpoint-and-cpugpu-profiles)
-measures the active expert down-projection conversion in an optimized
-CPU build before choosing a cache or packed kernel.
+connects the opted-in packed shared branch to the bounded CPU text session
+and checks logits, cache progression and reset.
 
 ## Reproduction
 
@@ -308,4 +396,4 @@ reference fixtures exist. This queue does not consume another experiment's
 sealed execution allowance or rewrite earlier LFM/Qwen receipts.
 
 ---
-AI-edited: 2026-12-04T06:08:31-05:00 | agent=Codex/root | task=docs | change=record released layer-39 indexed attention CPU parity
+AI-edited: 2026-12-04T07:02:15-05:00 | agent=Codex/root | task=docs | change=record native packed shared branch parity and gated error

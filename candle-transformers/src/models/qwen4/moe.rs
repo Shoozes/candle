@@ -2,7 +2,9 @@
 
 use super::bf16_projection;
 use super::layer_math::{check_cpu_tensor, linear, sigmoid, silu};
-use candle::{bail, DType, Device, Error, Result, Tensor};
+use super::q8::CpuSlice;
+use candle::quantized::{with_native_q8_0, NativeQ8Execution, QMatMul};
+use candle::{bail, DType, Device, Error, Module, Result, Tensor};
 
 #[derive(Debug)]
 pub struct Router {
@@ -91,15 +93,21 @@ impl Router {
     }
 }
 
-pub struct Weights {
+pub struct Weights<D = Tensor> {
     pub router: Tensor,
     /// Checkpoint-native `[experts, 2 * intermediate, hidden]`, gate before up.
     pub expert_gate_up: Tensor,
     pub expert_down: Tensor,
     pub shared_gate: Tensor,
     pub shared_up: Tensor,
-    pub shared_down: Tensor,
+    pub shared_down: D,
     pub shared_router: Tensor,
+}
+
+#[derive(Debug)]
+enum SharedDown {
+    Dense(Tensor),
+    Packed(QMatMul),
 }
 
 #[derive(Debug)]
@@ -110,12 +118,36 @@ pub struct Block {
     intermediate: usize,
     shared_gate_t: Tensor,
     shared_up_t: Tensor,
-    shared_down_t: Tensor,
+    shared_down: SharedDown,
     shared_router_t: Tensor,
 }
 
 impl Block {
     pub fn new(weights: Weights, top_k: usize, renormalize: bool) -> Result<Self> {
+        Self::build(weights, top_k, renormalize, |weight, dims, dtype| {
+            check_cpu_tensor(&weight, &dims, dtype, "shared down")?;
+            Ok(SharedDown::Dense(transpose_f32(&weight)?))
+        })
+    }
+
+    /// Use an admitted packed shared down projection with the BF16 expert weights.
+    pub fn new_q8(weights: Weights<&CpuSlice>, top_k: usize, renormalize: bool) -> Result<Self> {
+        Self::build(weights, top_k, renormalize, |slice, dims, dtype| {
+            if dtype != DType::BF16 || slice.packed_down().shape().dims() != dims {
+                bail!(
+                    "qwen4 MoE: packed shared down requires BF16 expert weights and shape {dims:?}"
+                )
+            }
+            Ok(SharedDown::Packed(slice.packed_matmul()))
+        })
+    }
+
+    fn build<D>(
+        weights: Weights<D>,
+        top_k: usize,
+        renormalize: bool,
+        shared_down: impl FnOnce(D, [usize; 2], DType) -> Result<SharedDown>,
+    ) -> Result<Self> {
         let router = Router::new(&weights.router, top_k, renormalize)?;
         let (_, _, intermediate) = weights.expert_down.dims3()?;
         let (shared, _) = weights.shared_gate.dims2()?;
@@ -139,7 +171,6 @@ impl Block {
             ),
             (&weights.shared_gate, &[shared, hidden], "shared gate"),
             (&weights.shared_up, &[shared, hidden], "shared up"),
-            (&weights.shared_down, &[hidden, shared], "shared down"),
             (&weights.shared_router, &[1, hidden], "shared router"),
         ] {
             check_cpu_tensor(tensor, dims, dtype, name)?;
@@ -151,7 +182,7 @@ impl Block {
             intermediate,
             shared_gate_t: transpose_f32(&weights.shared_gate)?,
             shared_up_t: transpose_f32(&weights.shared_up)?,
-            shared_down_t: transpose_f32(&weights.shared_down)?,
+            shared_down: shared_down(weights.shared_down, [hidden, shared], dtype)?,
             shared_router_t: transpose_f32(&weights.shared_router)?,
         })
     }
@@ -168,8 +199,19 @@ impl Block {
         let routing = self.router.forward(input)?;
         observe(&routing)?;
         let routed = self.routed(input, &routing, |_, _, _, _| Ok(()))?;
-        let (shared, gate) = self.shared(input)?;
-        routed.add(&shared.broadcast_mul(&gate)?)
+        self.merge_shared(input, &routed, |_, _, _, _| Ok(()))
+    }
+
+    fn merge_shared(
+        &self,
+        input: &Tensor,
+        routed: &Tensor,
+        observe: impl FnOnce(&Tensor, &Tensor, &Tensor, NativeQ8Execution) -> Result<()>,
+    ) -> Result<Tensor> {
+        let (shared, gate, execution) = self.shared(input)?;
+        let gated = shared.broadcast_mul(&gate)?;
+        observe(&shared, &gate, &gated, execution)?;
+        routed.add(&gated)
     }
 
     fn routed(
@@ -217,10 +259,12 @@ impl Block {
             };
             let gate = gate_up.narrow(1, 0, self.intermediate)?;
             let up = gate_up.narrow(1, self.intermediate, self.intermediate)?;
-            let down = linear(
-                &silu(&gate)?.mul(&up)?,
-                &convert(&self.expert_down.get(expert)?)?,
-            )?;
+            let activated = silu(&gate)?.mul(&up)?;
+            let down_weight = self.expert_down.get(expert)?;
+            let down = match bf16_projection::down(&activated, &down_weight)? {
+                Some(output) => output,
+                None => linear(&activated, &convert(&down_weight)?)?,
+            };
             observe(expert, &tokens, &gate_up, &down)?;
             let weights = Tensor::from_vec(weights, (tokens.len(), 1), &Device::Cpu)?
                 .to_dtype(self.router.dtype)?;
@@ -229,12 +273,29 @@ impl Block {
         Ok(output)
     }
 
-    fn shared(&self, input: &Tensor) -> Result<(Tensor, Tensor)> {
+    fn shared(&self, input: &Tensor) -> Result<(Tensor, Tensor, NativeQ8Execution)> {
         let gate = silu(&linear(input, &self.shared_gate_t)?)?;
         let up = linear(input, &self.shared_up_t)?;
-        let shared = linear(&gate.mul(&up)?, &self.shared_down_t)?;
+        let activated = gate.mul(&up)?;
+        let (shared, execution) = match &self.shared_down {
+            SharedDown::Dense(weight) => {
+                (linear(&activated, weight)?, NativeQ8Execution::default())
+            }
+            SharedDown::Packed(weight) => {
+                if activated.track_op() {
+                    bail!("qwen4 MoE: packed shared down requires inference inputs")
+                }
+                let inputs = activated.to_dtype(DType::F32)?;
+                let (output, execution) = with_native_q8_0(|| weight.forward(&inputs));
+                let output = output?;
+                if execution.cpu_matmuls != 1 {
+                    bail!("qwen4 MoE: packed shared down requires one native CPU matmul")
+                }
+                (output.to_dtype(activated.dtype())?, execution)
+            }
+        };
         let gate = sigmoid(&linear(input, &self.shared_router_t)?)?;
-        Ok((shared, gate))
+        Ok((shared, gate, execution))
     }
 }
 

@@ -241,7 +241,7 @@ fn qwen4_moe_branches_and_merged_output_match_with_expert_id_accumulation() {
                 }
             }
 
-            let (shared, gate) = block.shared(&input).unwrap();
+            let (shared, gate, _) = block.shared(&input).unwrap();
             compare("shared output", &shared, &expected["shared"]);
             compare("shared sigmoid gate", &gate, &expected["shared_gate"]);
             compare(
@@ -260,6 +260,44 @@ fn qwen4_moe_branches_and_merged_output_match_with_expert_id_accumulation() {
         distinguished_order,
         "the BF16 fixture must distinguish expert order from score order"
     );
+}
+
+#[test]
+fn qwen4_moe_direct_down_matches_default_cpu_projection() -> Result<()> {
+    let matrix = |rows: usize, columns: usize, seed: usize| {
+        let values = (0..rows * columns)
+            .map(|i| bf16::from_f32(((i * seed % 1021) as f32 - 510.) / 512.))
+            .collect::<Vec<_>>();
+        Tensor::from_vec(values, (rows, columns), &Device::Cpu)
+    };
+    let bits = |value: &Tensor| -> Result<Vec<u16>> {
+        Ok(value
+            .flatten_all()?
+            .to_vec1::<bf16>()?
+            .into_iter()
+            .map(bf16::to_bits)
+            .collect())
+    };
+    for width in [64, 512] {
+        // Use a nonzero weight storage offset and an incomplete output tile.
+        let weight = matrix(258, width, 31)?.narrow(0, 1, 257)?;
+        let strided = weight.t()?.contiguous()?.t()?;
+        for rows in [1, 2, 5] {
+            let input = matrix(rows, width, 67)?;
+            let actual = bf16_projection::down(&input, &weight)?;
+            assert_eq!(actual.is_some(), bf16_projection::down_eligible(&weight));
+            if let Some(actual) = actual {
+                assert_eq!(
+                    bits(&actual)?,
+                    bits(&linear(&input, &transpose_f32(&weight)?)?)?
+                );
+            }
+            assert!(bf16_projection::down(&input, &strided)?.is_none());
+            let tracked = candle::Var::from_tensor(&input)?;
+            assert!(bf16_projection::down(tracked.as_tensor(), &weight)?.is_none());
+        }
+    }
+    Ok(())
 }
 
 #[test]

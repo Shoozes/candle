@@ -38,15 +38,38 @@ matched selected IDs, outputs and both caches across prefill, cached decode
 and reset. The released-budget short prefix and eight-token selection
 diagnostic have distinct recorded results.
 
-**Next:** Measure the remaining active down-projection conversion in an
-optimized CPU build against the authenticated layer-39 MoE packet. Replay
-cold, warm and changed-expert cases. Done when exact routing and the
-qualified BF16 output bounds hold, and separate conversion time, bytes and
-peak Job memory show whether a bounded cache or packed kernel is justified.
+**Done:** The [optimized layer-39 down profile](STATUS.md#optimized-layer-39-moe-down-projection-profile)
+passed the frozen routing and BF16 checks for cold, warm and changed-expert
+prefill and warm decode. Conversion remained about one quarter of routed
+time, including 144 MiB of repeated FP32 materialization in warm prefill.
 
-**Then:** Build a complete CPU quantized loader (Q8 before Q6/Q4 experiments). Record
-dequantization and scale rules per tensor role. Compare full logits and named
-intermediates, chunk/reset behavior and tokenizer IDs against pinned references.
+**Done:** The [direct BF16 layer-39 down projection](STATUS.md#direct-bf16-layer-39-moe-down-projection)
+preserved exact routing and bit-exact routed and merged output. It eliminated
+FP32 down-weight conversion and improved routed latency across all four cases.
+Peak Job memory stayed near the baseline.
+
+**Done:** The [bounded Q8 CPU loader slice](STATUS.md#bounded-q8-cpu-loader-slice)
+covers the full text role policy and one packed projection fixture with
+exact I64, a validated BF16 router and dequantized-reference parity.
+
+**Done:** The [released layer-39 shared down replay](STATUS.md#released-layer-39-shared-expert-q8-cpu-replay)
+reopened the packed Q8_0 weight and retained tensors byte-for-byte on two CPU
+runs. Packed-versus-dense Q8 parity passed and the BF16 error was measured
+on the same F32 activations.
+
+**Done:** The [connected Q8 shared branch](STATUS.md#connected-layer-39-q8-shared-expert-cpu-branch)
+kept routed IDs, routed outputs and the shared gate exact. The released
+prefill and decode each used native packed CPU execution and recorded
+gated and merged error against the BF16 route.
+
+**Next:** Connect one opted-in packed shared branch to the bounded CPU text
+session. Done when a synthetic checkpoint proves native packed dispatch
+through model forward, measures logits against the BF16 model, and validates
+chunked prefill, cached decode and reset.
+
+**Then:** Complete the Q8 CPU loader and compare full logits, named
+intermediates, chunk/reset behavior and tokenizer IDs. Evaluate Q6 and Q4
+after the Q8 CPU baseline.
 Then port device operations and replay the same fixtures on CUDA. Use llama.cpp
 indexer/attention kernels and tests as references where their shape contracts
 match. Identify host operations and transfers explicitly; a hybrid profile is
@@ -93,4 +116,4 @@ result is never labeled one-bit storage without accounting for three states,
 scales, rotations, retained higher-precision tensors and container overhead.
 
 ---
-AI-edited: 2026-12-04T06:08:31-05:00 | agent=Codex/root | task=docs | change=close released attention and select the optimized MoE follow-up
+AI-edited: 2026-12-04T07:02:15-05:00 | agent=Codex/root | task=docs | change=close packed shared branch and queue the bounded session proof

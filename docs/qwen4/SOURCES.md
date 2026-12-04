@@ -102,6 +102,27 @@ records prefill and single-row decode conversion separately from logical
 resident weights and measured Windows Job peak memory. FP32 uses the 2e-6
 absolute plus 1e-5 relative bound, and BF16 uses 2e-4 absolute or two ULP.
 
+For the optimized layer-39 profile, build with Cargo's release profile and
+keep two Rayon threads. Set the `CANDLE_QWEN4_MOE_PROFILE` environment
+variable to `cold`, `warm`, `changed`, or `decode` and run:
+
+```text
+cargo test --release --locked --offline -j 2 -p candle-transformers qwen4_moe_released_sparse_probe --lib -- --ignored --nocapture
+```
+
+Use a fresh test process for each cold sample. The other modes verify a
+primer before each of seven measured calls. The changed primer is the pinned
+decode row, with the same measured prefill as cold and warm. To capture peak
+Job memory, run the test executable through the pinned Windows Job runner
+with the [retained profile commands](D:/Compact_Evidence/candle/runs/qwen4-moe-direct-down-20261204/run-profiles.ps1).
+
+The direct down path uses the locked default x64 FP32 backend's eight-lane
+GEMV reduction for single-row experts and depth-ordered FMA for multi-row
+experts. It admits contiguous BF16 weights, AVX2/FMA, wide outputs and one
+short K panel. Strided weights, gradient tracking and alternate BLAS paths
+use the existing projection. Recheck the rounding fixture after a GEMM
+dependency or backend dispatch change.
+
 ## CPU Gated DeltaNet fixture
 
 The exporter verifies the pinned Transformers model and
@@ -175,6 +196,46 @@ separately. Source spans use absolute half-open file offsets. The probe
 records the original full-file hash declarations and only the nine
 required weight ranges. An actual run still requires verified real
 weight bytes and a same-weight reference runner.
+
+## Q8 CPU loader slice
+
+Add `--q8-layout-output <fresh-q8-layout.json>` to the role inventory command.
+The policy uses native GGUF Q8_0 for shared-expert down weights, exact I64
+SafeTensors for PLE constants, BF16 row shards for the PLE table, and BF16
+SafeTensors for all other text roles. Q8_0 uses a finite nonnegative F16
+scale and 32 signed bytes per block. The CPU projection accepts F32 rows.
+Vision and MTP have their own profiles.
+
+The loader accepts one shared down matrix plus a sidecar with the BF16
+expert router and three I64 buffers in publisher tensor names. Supply
+the expected matrix geometry and exact constants from the pin. The
+fixture uses synthetic projection and router weights with the pinned
+released constants.
+
+```text
+cargo test --locked --offline -j 2 -p candle-transformers qwen4_q8 --lib
+```
+
+For the released layer-39 replay, point `CANDLE_QWEN4_MOE_PROBE` at the
+authenticated MoE packet and `CANDLE_QWEN4_Q8_REPLAY` at a fresh output
+directory. The test checks the packet and source ranges, writes and
+reopens the GGUF and SafeTensors pair, and requires native Q8 dispatch
+with F32 activations. Use a second fresh directory for byte replay.
+
+```text
+cargo test --locked --offline -j 2 -p candle-transformers qwen4_q8_replays_released_layer39_shared_down --lib -- --ignored --nocapture
+```
+
+To exercise the connected mixed branch, set `CANDLE_QWEN4_Q8_SHARED_PACKAGE`
+to the verified released replay output directory and keep
+`CANDLE_QWEN4_MOE_PROBE` pointed to the original authenticated packet:
+
+```text
+cargo test --locked --offline -j 2 -p candle-transformers qwen4_moe_released_q8_shared_branch --lib -- --ignored --nocapture
+```
+
+The test grades full-router IDs and routed output, asserts native packed
+dispatch and compares the shared gate, gated branch and merge with BF16.
 
 ## Released layer-0 Gated DeltaNet probe
 
@@ -275,4 +336,4 @@ variables enable the Rust test that checks all ten frozen prompt sequences,
 including the 36-ID publisher witness.
 
 ---
-AI-edited: 2026-12-04T06:08:31-05:00 | agent=Codex/root | task=docs | change=document the authenticated layer-39 attention replay
+AI-edited: 2026-12-04T07:02:15-05:00 | agent=Codex/root | task=docs | change=document connected mixed MoE CPU replay

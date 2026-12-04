@@ -2,7 +2,7 @@
 
 import unittest
 
-from inventory import TEXT, describe_tensors, first_probe, gdn_shapes, text_roles
+from inventory import TEXT, describe_tensors, first_probe, gdn_shapes, q8_cpu_layout, text_roles
 
 
 def tensor(shape, offset=24):
@@ -16,6 +16,30 @@ def tensor(shape, offset=24):
 
 
 class RoleTests(unittest.TestCase):
+    def test_q8_cpu_storage_policy_keeps_precision_sensitive_roles(self):
+        prefix = TEXT + "layers.0.mlp."
+        down = prefix + "shared_expert.down_proj.weight"
+        router = prefix + "gate.weight"
+        constant = TEXT + "layers.1.ple.ple_embedding.layer_multipliers"
+        current = {
+            down: {"component": "text", "role": "shared_expert", "dtype": "BF16", "shape": [2, 32]},
+            router: {"component": "text", "role": "expert_router", "dtype": "BF16", "shape": [3, 2]},
+            constant: {"component": "text", "role": "ple_constants", "dtype": "I64", "shape": [3]},
+            "mtp.foo": {"component": "mtp", "role": "multi_token_prediction", "dtype": "BF16", "shape": [1]},
+        }
+        report = dict(tensors=current, components={"text": {"tensors": 3}}, model_revision="fixture",
+                      source_lock_sha256="fixture", index_sha256="fixture")
+        result = q8_cpu_layout(report)
+        self.assertEqual({name: row["storage"] for name, row in result["text_tensors"].items()},
+                         {down: "gguf_q8_0", router: "safetensors_bf16", constant: "safetensors_i64"})
+        for name, changes, error in (
+            (down, {"shape": [2, 31]}, "32-aligned"),
+            (router, {"role": "unknown"}, "unadmitted"),
+            (constant, {"dtype": "BF16"}, "retained as I64"),
+        ):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, error):
+                q8_cpu_layout({**report, "tensors": {**current, name: {**current[name], **changes}}})
+
     def test_components_keep_distinct_roles_and_absolute_half_open_spans(self):
         rows, totals = describe_tensors({
             "model.visual.fixture": tensor([1]),
