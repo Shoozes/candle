@@ -1,19 +1,38 @@
-"""Admit the 350M snapshots and compare the QAD conversion to its release."""
+"""Verify the 350M QAD conversion and score the frozen Windows CPU study."""
 
 import argparse
 from hashlib import sha1, sha256
+import json
+import math
 from pathlib import Path
+import re
 
 from tools.lfm2_vl.reference.inspect_gguf_header import inspect_gguf_header
 
-from .compression import make_study, tokenizer
-from .preservation import identity, require, write
+from .compression import (
+    EOS, checked_job, decode_study_response, grade, grade_counts, make_study, paired_outcomes, tokenizer,
+)
+from .preservation import identity, read, require, write
 
 CONVERTER = "74ade52741203e5c8f81eaf06a96cb1cfe15f2a3"
 RELEASE = "9969000761ce34de907bf20017cbfc3d52d6eaf9"
 RELEASE_BYTES = 219_312_832
 RELEASE_SHA = "3d10b6ab8fc91a919534b9558e266255aca0bbc7f6d015963599aa9e74e05b1d"
 TEMPLATE_SHA = "ba551d58630afa3190b1be3602e28301f3d2e9bbac978dfc49d6d825171648b6"
+TOKENIZER_ENTRIES = 64_402
+VOCAB_SIZE = 65_536
+CASES = (
+    ("350m-invoice", "extraction", "Write just the invoice code from 'Invoice N48 was paid Friday'.", "N48"),
+    ("350m-count", "arithmetic", "Six birds sit on a wire and two leave. Reply with just the number remaining.", "4"),
+    ("350m-delivery", "classification", "Choose exactly 'delivery' or 'payment': My shipment arrived late.", "delivery"),
+    ("350m-order", "reasoning", "Rui arrived before Mae. Write just the name of the person who arrived first.", "Rui"),
+)
+TEXT_FORMATS = {
+    "350m-invoice": r"[A-Z][0-9]{2}",
+    "350m-count": r"[0-9]+",
+    "350m-delivery": r"delivery|payment",
+    "350m-order": r"Rui|Mae",
+}
 PROFILES = {
     "teacher": {
         "repo": "LiquidAI/LFM2.5-350M", "revision": "9921cd4d82c0e3986887aa4b376f9446729ef8a3",
@@ -130,33 +149,127 @@ def compare(candidate, released, output):
     require(passed, "candidate tensors or reconstructed release digest differ")
 
 
-def prepare_study(teacher, released, output):
-    source = admit(teacher, "teacher")
-    reference, header = admit_release(released)
+def study_for(teacher, metadata, tokens):
     template = (teacher / "chat_template.jinja").read_text(encoding="utf-8")
-    metadata = header["metadata"]
-    tokens = tokenizer(teacher)
     require(template == metadata["tokenizer.chat_template"] and sha256(template.encode()).hexdigest() == TEMPLATE_SHA,
             "350M teacher and QAD release chat templates differ")
     vocab = tokens.get_vocab()
     stored, kinds = metadata["tokenizer.ggml.tokens"], metadata["tokenizer.ggml.token_type"]
-    require(tokens.eos_token_id == metadata["tokenizer.ggml.eos_token_id"] == 7
-            and len(stored) == len(kinds) == 65_536 and len(vocab) == 64_402
+    require(tokens.eos_token_id == metadata["tokenizer.ggml.eos_token_id"] == EOS
+            and len(stored) == len(kinds) == VOCAB_SIZE and len(vocab) == TOKENIZER_ENTRIES
             and set(vocab.values()) == set(range(len(vocab))), "350M tokenizer IDs or dimensions differ")
     require(all(stored[index] == token for token, index in vocab.items()), "350M tokenizer entries differ at a shared ID")
     require(all(stored[index] == f"[PAD{index}]" and kinds[index] == 5 for index in range(len(vocab), len(stored))),
             "350M QAD release has unexpected padded tokenizer entries")
-    study = make_study(tokens, template, [
-        ("350m-invoice", "extraction", "Write just the invoice code from 'Invoice N48 was paid Friday'.", "N48"),
-        ("350m-count", "arithmetic", "Six birds sit on a wire and two leave. Reply with just the number remaining.", "4"),
-        ("350m-delivery", "classification", "Choose exactly 'delivery' or 'payment': My shipment arrived late.", "delivery"),
-        ("350m-order", "reasoning", "Rui arrived before Mae. Write just the name of the person who arrived first.", "Rui"),
-    ])
+    return make_study(tokens, template, CASES)
+
+
+def prepare_study(teacher, released, output):
+    source = admit(teacher, "teacher")
+    reference, header = admit_release(released)
     path = output / "study.json"
-    write(path, study)
+    write(path, study_for(teacher, header["metadata"], tokenizer(teacher)))
     write(output / "study-inputs.json", {"teacher": source, "released_qad": reference,
-                                       "tokenizer": {"matched_ids": len(vocab), "unused_padding_ids": len(stored) - len(vocab)},
+                                       "tokenizer": {"matched_ids": TOKENIZER_ENTRIES,
+                                                     "unused_padding_ids": VOCAB_SIZE - TOKENIZER_ENTRIES},
                                        "template_sha256": TEMPLATE_SHA, "study": identity(path)})
+
+
+def nonnegative(value):
+    return type(value) in (int, float) and 0 <= value < math.inf
+
+
+def score_study(tokens, study, report):
+    require(nonnegative(report["load_seconds"]), "invalid model load timing")
+    require(len(report["cases"]) == len(CASES), "expected all four 350M cases")
+    rows = []
+    for spec, case, result in zip(CASES, study["cases"], report["cases"], strict=True):
+        name, task, _, expected = spec
+        require(name == case["id"] == result["id"] and result["prompt_tokens"] == len(case["prompt_ids"]),
+                f"{name}: case order or prompt count differs")
+        losses, forced = result["target_nll"], result["forced_top_ids"]
+        require(len(forced) == len(losses) == len(case["target_ids"])
+                and all(nonnegative(loss) for loss in losses)
+                and all(type(item) is int and 0 <= item < VOCAB_SIZE for item in forced),
+                f"{name}: invalid forced target IDs, count or loss")
+        generated = result["generated_ids"]
+        require(all(type(item) is int and 0 <= item < TOKENIZER_ENTRIES for item in generated),
+                f"{name}: generated token outside the shared tokenizer")
+        response, complete = decode_study_response(tokens, generated, study["max_new_tokens"])
+        value = response.strip()
+        prefill, decode = result["prefill_seconds"], result["decode_seconds"]
+        cached_steps = len(generated) - 1
+        require(nonnegative(prefill) and nonnegative(decode) and (cached_steps > 0 or decode == 0),
+                f"{name}: invalid prefill or cached decode timing")
+        rows.append({
+            "id": name, "task": task, "response": response, "expected": expected, "generated_ids": generated,
+            "completed_at_eos": complete, **grade(bool(re.fullmatch(TEXT_FORMATS[name], value)), value == expected, complete),
+            "forced_top_ids": forced, "target_nll": losses, "prompt_tokens": result["prompt_tokens"],
+            "prefill_seconds": prefill, "decode_steps": cached_steps, "decode_seconds": decode,
+        })
+    target_tokens = sum(len(row["target_nll"]) for row in rows)
+    prompt_tokens = sum(row["prompt_tokens"] for row in rows)
+    decode_steps = sum(row["decode_steps"] for row in rows)
+    prefill = math.fsum(row["prefill_seconds"] for row in rows)
+    decode = math.fsum(row["decode_seconds"] for row in rows)
+    return {
+        "cases": rows, **grade_counts(rows), "target_tokens": target_tokens,
+        "mean_target_nll": math.fsum(loss for row in rows for loss in row["target_nll"]) / target_tokens,
+        "load_seconds": report["load_seconds"], "embedding_storage": report["embedding_storage"],
+        "prefill_seconds": prefill, "prompt_tokens": prompt_tokens,
+        "prefill_tokens_per_second": prompt_tokens / prefill if prefill > 0 else None,
+        "decode_seconds": decode, "decode_steps": decode_steps,
+        "decode_steps_per_second": decode_steps / decode if decode > 0 else None,
+    }
+
+
+def study_execution(root, candle):
+    inputs = root / "study-inputs.json"
+    frozen, study_path = read(inputs), root / "study.json"
+    teacher_dir = Path(frozen["teacher"]["files"]["config.json"]["path"]).parent
+    teacher = admit(teacher_dir, "teacher")
+    reference, header = admit_release(Path(frozen["released_qad"]["path"]))
+    require(teacher == frozen["teacher"] and reference == frozen["released_qad"],
+            "350M study model identities differ")
+    require(frozen["study"] == identity(study_path) and frozen["template_sha256"] == TEMPLATE_SHA
+            and frozen["tokenizer"] == {"matched_ids": TOKENIZER_ENTRIES, "unused_padding_ids": VOCAB_SIZE - TOKENIZER_ENTRIES},
+            "350M study input receipt differs")
+    tokens, study = tokenizer(teacher_dir), read(study_path)
+    require(study == study_for(teacher_dir, header["metadata"], tokens), "350M canonical study tokens or targets differ")
+    dense = teacher["files"]
+    args = ["--study", frozen["study"]["path"]]
+    commands = {
+        "bf16": {"mode": "safetensors", "arguments": [
+            *args, "--config", dense["config.json"]["path"], "--weights", dense["model.safetensors"]["path"],
+        ], "model_bytes": dense["model.safetensors"]["bytes"]},
+        "qad": {"mode": "gguf", "arguments": [
+            *args, "--gguf", reference["path"], "--embedding-mode", "dense-f32",
+        ], "model_bytes": reference["bytes"]},
+    }
+    return {"inputs": identity(inputs), "study": frozen["study"], "executable": identity(candle),
+            "commands": commands}, tokens, study
+
+
+def compare_study(root, candle, output, *, jobs=None):
+    execution, tokens, study = study_execution(root, candle)
+    jobs = root if jobs is None else jobs
+    executable = execution["executable"]
+    lanes = {}
+    for name, command in execution["commands"].items():
+        report, proof = checked_job(jobs / f"{name}.job.json", command["arguments"])
+        require(report["mode"] == command["mode"] and proof["executable_sha256"] == executable["sha256"],
+                f"350M {name} mode or executable differs")
+        peak = proof["peak_bytes"]
+        require(type(peak) is int and peak > 0, f"350M {name} lacks peak Job memory")
+        lanes[name] = {**score_study(tokens, study, report), "model_bytes": command["model_bytes"],
+                       "peak_job_bytes": peak, "proof": proof}
+    teacher_result, qad_result = lanes["bf16"], lanes["qad"]
+    write(output, {
+        "grading": "lfm25-350m-qad-study.v1", "inputs": execution["inputs"], "study": execution["study"],
+        "executable": executable, "lanes": lanes,
+        "paired_vs_bf16": paired_outcomes(teacher_result["cases"], qad_result["cases"]),
+        "mean_target_nll_delta": qad_result["mean_target_nll"] - teacher_result["mean_target_nll"],
+    })
 
 
 def main():
@@ -174,13 +287,26 @@ def main():
     study.add_argument("teacher", type=Path)
     study.add_argument("released", type=Path)
     study.add_argument("output", type=Path)
+    verification = commands.add_parser("verify-study", help="verify inputs and print the two CPU commands as JSON")
+    study_comparison = commands.add_parser("compare-study", help="score bf16.job.json and qad.job.json offline")
+    for command in (verification, study_comparison):
+        command.add_argument("root", type=Path, help="directory containing the frozen study inputs")
+        command.add_argument("candle", type=Path, help="reviewed lfm2-preservation executable used by both Jobs")
+    study_comparison.add_argument("output", type=Path, help="new comparison JSON path")
+    study_comparison.add_argument("--jobs", type=Path, help="directory containing both Job receipts (defaults to root)")
     args = parser.parse_args()
     if args.command == "admit":
         write(args.output, admit(args.snapshot, args.role))
     elif args.command == "compare":
         compare(args.candidate, args.released, args.output)
-    else:
+    elif args.command == "prepare-study":
         prepare_study(args.teacher, args.released, args.output)
+    elif args.command == "verify-study":
+        execution, _, frozen_study = study_execution(args.root, args.candle)
+        print(json.dumps({"status": "inputs-verified", "model_jobs": 0, "cases": len(frozen_study["cases"]),
+                          **execution}))
+    else:
+        compare_study(args.root, args.candle, args.output, jobs=args.jobs)
 
 
 if __name__ == "__main__":

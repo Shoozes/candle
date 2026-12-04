@@ -70,19 +70,13 @@ were verified. Completed release proof is in
    [independent GenUni checkpoint/reload proof](../lfm3-audio/TODO.md#lfm3-single-w3-follow-ups).
    Score the reloaded export on the same evaluation inputs. Improvement,
    no improvement, and regression are all valid measured outcomes.
-3. Run the separate [350M Windows CPU evaluation](LFM2_230M.md#windows-conversion-result)
-   after its own host admission. Use the pinned BF16 teacher and exact
-   published QAD Q4_0 on the same four rendered cases. Done when both owned
-   Jobs release and the same targets yield paired content, EOS, loss and
-   resource measurements. The conversion proof covers all 148 payloads
-   and the reconstructed whole-file digest with release metadata.
-4. Decide the optional BF16 and QAD output profile on the eight frozen and
+3. Decide the optional BF16 and QAD output profile on the eight frozen and
    unrun final cases. Bind both original-prompt runs to the CPU binary and
    artifacts, then apply the same [offline rubric and normalizer](LFM2_230M.md#offline-output-normalization).
    Record content, form, EOS, abstention, memory and latency. Close with a
    bounded profile or a measured unsuccessful control. Claims spanning all
    four task types require semantic correctness on all eight cases.
-5. If resident memory becomes the next priority, evaluate distinct packed
+4. If resident memory becomes the next priority, evaluate distinct packed
    Q6_K lookup for the published QAD vocabulary table. Done when the packed
    rows agree with dense lookup, tied output storage is accounted for,
    unsupported layouts are refused, and measured peak memory and latency

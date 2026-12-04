@@ -40,6 +40,177 @@ class Qad350ConversionTests(unittest.TestCase):
             self.assertNotEqual(digest, hashlib.sha256(released.read_bytes()).hexdigest())
 
 
+class Qad350StudyTests(unittest.TestCase):
+    def setUp(self):
+        self.scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = self.scratch / "inputs"
+        self.root.mkdir()
+        self.candle = self.root / "lfm2-preservation.exe"
+        self.candle.write_bytes(b"fixture executable")
+        dense = self.root / "teacher"
+        dense.mkdir()
+        for name in ("config.json", "model.safetensors", "chat_template.jinja"):
+            (dense / name).write_bytes(b"fixture")
+        self.teacher = {"files": {path.name: preservation.identity(path) for path in dense.iterdir()}}
+        released = self.root / "released.gguf"
+        released.write_bytes(b"fixture QAD")
+        self.reference = preservation.identity(released)
+        tokens = ByteTokens()
+        tokens.eos_token_id = compression.EOS
+        tokens.get_vocab = lambda: {str(index): index for index in range(256)}
+        header = {"metadata": {
+            "tokenizer.chat_template": "fixture", "tokenizer.ggml.eos_token_id": compression.EOS,
+            "tokenizer.ggml.tokens": [*tokens.get_vocab(), "[PAD256]"],
+            "tokenizer.ggml.token_type": [1] * 256 + [5],
+        }}
+        self.enterContext(patch.multiple(qad350, TOKENIZER_ENTRIES=256, VOCAB_SIZE=257,
+                                         TEMPLATE_SHA=hashlib.sha256(b"fixture").hexdigest()))
+        self.enterContext(patch.object(qad350, "admit", return_value=self.teacher))
+        self.enterContext(patch.object(qad350, "admit_release", return_value=(self.reference, header)))
+        self.enterContext(patch.object(qad350, "tokenizer", return_value=tokens))
+        qad350.prepare_study(dense, released, self.root)
+        self.study_path = self.root / "study.json"
+        self.study = preservation.read(self.study_path)
+        self.output = self.root / "comparison.json"
+
+    def write_lane(self, lane, *, jobs=None, change_report=None, **job_fields):
+        jobs = self.root if jobs is None else jobs
+        rows = []
+        for (name, _, _, answer), case in zip(qad350.CASES, self.study["cases"], strict=True):
+            generated = [*answer.encode(), compression.EOS]
+            if lane == "qad" and name == "350m-delivery":
+                generated = [*b"payment", compression.EOS]
+            if lane == "qad" and name == "350m-count":
+                generated = list(b"4".ljust(self.study["max_new_tokens"]))
+            rows.append({"id": name, "generated_ids": generated, "forced_top_ids": case["target_ids"],
+                         "target_nll": [0.25 if lane == "bf16" else 0.5] * len(case["target_ids"]),
+                         "prompt_tokens": len(case["prompt_ids"]), "prefill_seconds": 0.5,
+                         "decode_seconds": (len(generated) - 1) * 0.125})
+        report = {"mode": "safetensors" if lane == "bf16" else "gguf",
+                  "embedding_storage": {"bytes": 32}, "load_seconds": 1, "cases": rows}
+        if change_report:
+            change_report(report)
+        log = jobs / f"{lane}.log"
+        log.write_text(json.dumps(report) + "\n", encoding="utf-8")
+        binding = preservation.identity(log)
+        files = self.teacher["files"]
+        flags = (["--config", files["config.json"]["path"], "--weights", files["model.safetensors"]["path"]]
+                 if lane == "bf16" else ["--gguf", self.reference["path"], "--embedding-mode", "dense-f32"])
+        receipt = {
+            "child_exit_code": 0, "termination_reason": "exited",
+            "assigned_before_resume": True, "pid_absent_after_cleanup": True,
+            "combined_log_path": binding["path"], "combined_log_sha256": binding["sha256"],
+            "combined_log_bytes": binding["bytes"], "arguments_redacted": False,
+            "arguments": ["--study", str(self.study_path.resolve()), *flags], "peak_job_memory_bytes": 64,
+            "executable_sha256": preservation.identity(self.candle)["sha256"], **job_fields,
+        }
+        (jobs / f"{lane}.job.json").write_text(json.dumps(receipt), encoding="utf-8")
+
+    def test_compare_study_replays_owned_logs_and_scores_pairing(self):
+        for lane in ("bf16", "qad"):
+            self.write_lane(lane)
+        with patch("sys.argv", ["qad350", "compare-study", str(self.root), str(self.candle), str(self.output)]):
+            qad350.main()
+        result = preservation.read(self.output)
+        base, qad = (result["lanes"][lane] for lane in ("bf16", "qad"))
+        self.assertEqual((base["strict_pass"], qad["answer_correct"], qad["strict_pass"], qad["truncated"]), (4, 3, 2, 1))
+        self.assertEqual(result["paired_vs_bf16"]["strict_pass"]["teacher_only"]["case_ids"],
+                         ["350m-count", "350m-delivery"])
+        self.assertEqual((base["mean_target_nll"], qad["mean_target_nll"], result["mean_target_nll_delta"]),
+                         (0.25, 0.5, 0.25))
+        self.assertEqual(qad["peak_job_bytes"], 64)
+        self.assertEqual(qad["prompt_tokens"], sum(len(case["prompt_ids"]) for case in self.study["cases"]))
+        self.assertEqual(qad["decode_steps"], 3 + 31 + 7 + 3)
+        self.assertEqual(qad["decode_steps_per_second"], 8)
+        again = self.root / "replay.json"
+        qad350.compare_study(self.root, self.candle, again)
+        self.assertEqual(self.output.read_bytes(), again.read_bytes())
+
+    def test_verify_study_prints_bound_commands_without_job_outputs(self):
+        before = {path.name: path.read_bytes() for path in self.root.iterdir() if path.is_file()}
+        with (patch("sys.argv", ["qad350", "verify-study", str(self.root), str(self.candle)]),
+              patch("builtins.print") as stdout, patch.object(qad350, "checked_job") as job):
+            qad350.main()
+        job.assert_not_called()
+        report = json.loads(stdout.call_args.args[0])
+        self.assertEqual((report["status"], report["cases"], report["model_jobs"]), ("inputs-verified", 4, 0))
+        self.assertEqual(report["executable"], preservation.identity(self.candle))
+        study_flag = ["--study", str(self.study_path.resolve())]
+        dense = self.teacher["files"]
+        self.assertEqual(report["commands"]["bf16"]["arguments"], [
+            *study_flag, "--config", dense["config.json"]["path"], "--weights", dense["model.safetensors"]["path"],
+        ])
+        self.assertEqual(report["commands"]["qad"]["arguments"], [
+            *study_flag, "--gguf", self.reference["path"], "--embedding-mode", "dense-f32",
+        ])
+        self.assertEqual({path.name: path.read_bytes() for path in self.root.iterdir() if path.is_file()}, before)
+
+    def test_compare_study_refuses_resealed_changed_target_before_jobs(self):
+        self.study["cases"][0]["target_ids"] = [ord("X"), compression.EOS]
+        self.study_path.write_text(json.dumps(self.study), encoding="utf-8")
+        inputs = self.root / "study-inputs.json"
+        packet = preservation.read(inputs)
+        packet["study"] = preservation.identity(self.study_path)
+        inputs.write_text(json.dumps(packet), encoding="utf-8")
+        with patch.object(qad350, "checked_job") as job:
+            with self.assertRaisesRegex(ValueError, "canonical study tokens or targets differ"):
+                qad350.compare_study(self.root, self.candle, self.output)
+            with (patch("sys.argv", ["qad350", "verify-study", str(self.root), str(self.candle)]),
+                  self.assertRaisesRegex(ValueError, "canonical study tokens or targets differ")):
+                qad350.main()
+            job.assert_not_called()
+
+    def test_compare_study_reads_isolated_job_directory_for_frozen_study(self):
+        attempt = self.scratch / "attempt"
+        attempt.mkdir()
+        inputs, study = self.root / "study-inputs.json", self.study_path
+        before = {file.name: file.read_bytes() for file in (inputs, study)}
+        for lane in ("bf16", "qad"):
+            self.write_lane(lane, jobs=attempt)
+        output = attempt / "comparison.json"
+        with patch("sys.argv", ["qad350", "compare-study", str(self.root), str(self.candle), str(output),
+                                "--jobs", str(attempt)]):
+            qad350.main()
+        result = preservation.read(output)
+        for lane in ("bf16", "qad"):
+            self.assertEqual(result["lanes"][lane]["proof"]["job"], preservation.identity(attempt / f"{lane}.job.json"))
+        self.assertEqual({file.name: file.read_bytes() for file in (inputs, study)}, before)
+        self.assertEqual(list(self.root.glob("*.job.json")), [])
+
+        # A byte-identical copy at another path was not the sealed Job input.
+        copied_study = attempt / "study.json"
+        copied_study.write_bytes(study.read_bytes())
+        job_path = attempt / "qad.job.json"
+        job = preservation.read(job_path)
+        job["arguments"][1] = str(copied_study.resolve())
+        job_path.write_text(json.dumps(job), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "command differs"):
+            qad350.compare_study(self.root, self.candle, attempt / "rejected.json", jobs=attempt)
+        self.assertFalse((attempt / "rejected.json").exists())
+
+    def test_compare_study_refuses_invalid_job_or_result(self):
+        cases = (
+            ({"child_exit_code": 1}, None, "terminal status"),
+            ({"pid_absent_after_cleanup": False}, None, "terminal status"),
+            ({"combined_log_sha256": "wrong"}, None, "log binding"),
+            ({"arguments": ["--gguf", "wrong"]}, None, "command differs"),
+            ({"executable_sha256": "other"}, None, "mode or executable"),
+            ({"peak_job_memory_bytes": None}, None, "peak Job memory"),
+            ({}, lambda report: report["cases"].reverse(), "case order"),
+            ({}, lambda report: report["cases"][0]["target_nll"].pop(), "invalid forced target"),
+            ({}, lambda report: report["cases"][0]["target_nll"].__setitem__(0, float("nan")), "invalid forced target"),
+            ({}, lambda report: report["cases"][0]["generated_ids"].insert(0, compression.EOS), "invalid generated sequence"),
+            ({}, lambda report: report["cases"][0]["generated_ids"].pop(), "lacks EOS"),
+        )
+        self.write_lane("bf16")
+        for fields, change, message in cases:
+            with self.subTest(expected_error=message, fields=fields):
+                self.write_lane("qad", change_report=change, **fields)
+                with self.assertRaisesRegex(ValueError, message):
+                    qad350.compare_study(self.root, self.candle, self.output)
+                self.assertFalse(self.output.exists())
+
+
 class W3StudyTests(unittest.TestCase):
     def test_reused_lane_requires_frozen_binary_and_reference(self):
         root = Path("study")

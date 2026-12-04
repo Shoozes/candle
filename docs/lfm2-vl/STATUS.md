@@ -43,7 +43,9 @@ output decision stays in its separate queue item.
 The [350M conversion control](LFM2_230M.md#windows-conversion-result) now
 admits the BF16 teacher and FP32 QAD source independently. The pinned Windows
 conversion reproduced all 148 QAD tensor payloads and the whole-file digest
-in the release layout. Four 350M cases are frozen for the separate CPU gate.
+in the release layout. The [paired Windows CPU study](LFM2_230M.md#paired-windows-cpu-result)
+is complete. Both lanes passed the same two of four cases. QAD reduced peak
+Job memory from 1,367 to 509 MiB and raised mean target NLL by 0.09686.
 
 The [context delivery replay](HISTORY.md#2026-12-01---startup-and-publication-context-replay)
 passed at published `9b0cfe17`. The scripted startup and publication packets

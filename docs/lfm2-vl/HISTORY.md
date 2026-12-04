@@ -2,6 +2,12 @@
 
 Dated entries are historical. Current state: `STATUS.md`; active work: `TODO.md`. New maintained-model work: [2026-10-12](MAINTAINED_MODELS.md).
 
+## 2026-12-03 - 350M paired Windows CPU study
+
+Both owned Jobs completed on the four frozen cases and the offline scorer
+reproduced their [paired result](LFM2_230M.md#paired-windows-cpu-result).
+The retry retained the binary, inputs and memory cap after a clean BF16 timeout.
+
 ## 2026-12-01 - Startup and publication context replay
 
 The seven default route files at Candle `9b0cfe17b0b8228fbfb98e3c04b93b0c60dfea1a`
