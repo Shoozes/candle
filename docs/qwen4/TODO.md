@@ -85,15 +85,70 @@ The fixture matched the resident model's named stages, logits and caches
 for 5+1 and 3+2+1. It also covered rollback and shared Q8 reset replay.
 [Native proof](D:/Compact_Evidence/candle/runs/qwen4-serial-executor-20261204/closeout.json).
 
-**Next:** Stage and authenticate the 30 missing pinned shards, bind a
-released-model reference and run the same 5+1, 3+2+1 and reset schedules.
-Compare tokenizer IDs, named intermediates, complete logits and caches.
-Measure the 5 GiB Job, 3 GiB weight, 512 MiB workspace and 256 MiB cache
-reservations on the released run. Evaluate Q6 and Q4 after the Q8 CPU baseline.
-Then port device operations and replay the same fixtures on CUDA. Use llama.cpp
-indexer/attention kernels and tests as references where their shape contracts
-match. Identify host operations and transfers explicitly; a hybrid profile is
-not a fully device-resident profile. Metal has its own hardware gate.
+**Recorded.** All 33 pinned shards passed SHA-256. At `9acea4ba`, BF16 and
+shared-down Q8 completed `5+1`, `3+2+1` and reset on Windows CPU. Both
+were bit-exact on reset and peaked at 3.04 GiB. BF16 still disagreed with
+the publisher's top token at position 4 in both schedules.
+[Connected CPU receipt](D:/Compact_Evidence/candle/runs/qwen4-released-cpu-trace-20261204/closeout.json).
+
+**Recorded.** The layer-0 matched-input GDN probe isolated reduction
+differences. The recurrence differences stayed within the existing FP32
+component tolerances on its five-token fixture.
+[Layer-0 localization](D:/Compact_Evidence/candle/runs/qwen4-layer0-gdn-recurrence-20261204/closeout.json).
+
+**Recorded.** The BF16 router cross-replay kept the original `5+1` chunk
+sizes at `9acea4ba`. Both routers produced identical 256 BF16 logits on
+each shared target input. The rank-8 ties were 118/238 at layer 1 prefill
+position 0 and 22/100/119/188 at layer 0 decode position 5. On either
+probability vector, Candle's ascending-ID rule chose 118 and 22, while
+the pinned PyTorch top-k chose 238 and 100. Peak Job memory was 2.98 GiB
+with verified process cleanup.
+[Router cross-replay](D:/Compact_Evidence/candle/runs/qwen4-router-cross-replay-20261204/closeout.json).
+
+**Recorded.** Applying Candle's exact-tie rule to the pinned publisher
+matched both cutoff choices and all six top tokens on both schedules.
+Maximum Candle-to-reference logit error fell from 0.8125 to 0.625 on
+`5+1` and from 0.71875 to 0.46875 on `3+2+1`. Reset remained exact.
+The first connected difference above the component tolerance is still
+in layer 0's recurrent cache. Rechecking the same-input GDN fixture kept
+its recurrent error within tolerance.
+[Matched tie-policy replay](D:/Compact_Evidence/candle/runs/qwen4-publisher-ascending-ties-20261204/closeout.json).
+
+**Recorded.** The connected layer-0 cache difference follows one BF16 GDN
+input element at token 2, feature 732. On identical inputs, both GDN
+implementations agree at cache coordinate [2, 121, 60] to within
+5.9e-11. Substituting Candle's FP32 grouped RMSNorm mean of squares at
+token 2, stream 0 into the publisher makes that cache value bit-exact in
+both schedules. The substitution crosses a BF16 rounding midpoint.
+[Connected GDN proof](D:/Compact_Evidence/candle/runs/qwen4-connected-gdn-inputs-20261204/terminal.json).
+
+### Next CPU batch
+
+Prototype the pinned publisher's grouped RMSNorm reduction order within
+Qwen4's Windows CPU path. Use the retained layer-0 attention hyper-connection
+input and the 2,048-element stream witness. Keep the same weight scale,
+cast points, tie rule, 5 GiB Job cap, and CUDA hold.
+
+**Done when** the pre-cast publisher witness and BF16 element at token 2,
+feature 732 match, and the connected recurrent witness is within the
+existing tolerance on both schedules. Preserve exact reset and compare
+complete logits with the publisher using the same tie rule. Measure the
+candidate against the original CPU path before promoting it.
+
+### Follow-on gates
+
+Prove any remaining causal repair on a focused fixture, then compare native
+BF16 with the publisher on each matching schedule and repeat reset. Record
+the 5 GiB Job peak and measure weight staging, workspace and transactional
+cache separately against the planned 3 GiB, 512 MiB and 256 MiB
+reservations. Use the accepted BF16 run for shared-down Q8 comparison and
+prompt-to-answer and practical-context qualification. Evaluate Q6 and Q4
+after the Q8 CPU baseline.
+
+Port the required operations and replay matching fixtures on CUDA after CPU
+qualification. Use llama.cpp indexer and attention references where their
+shape contracts match. Record host work and transfers explicitly for hybrid
+profiles. Metal has its own hardware gate.
 
 Keep PLE table storage, expert residency, KV/recurrent caches and workspace in
 separate memory measurements. Measure cold and warm table access, prefill and
@@ -136,4 +191,4 @@ result is never labeled one-bit storage without accounting for three states,
 scales, rotations, retained higher-precision tensors and container overhead.
 
 ---
-AI-edited: 2026-12-04T12:23:27-05:00 | agent=Codex/root | task=docs | change=close the bounded packed CPU session proof
+AI-edited: 2026-12-04T15:50:32-05:00 | agent=Codex/root | task=docs | change=record causal Qwen4 RMSNorm witness and queue the focused reduction candidate

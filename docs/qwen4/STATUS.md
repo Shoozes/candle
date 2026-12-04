@@ -11,8 +11,9 @@ proof. Local Q4-3 integrates those components into a four-layer text graph
 and qualifies native Rust prompt IDs separately against the released tokenizer.
 Released BF16 CPU qualification covers one Gated DeltaNet layer and one
 layer each of routed/shared MoE and indexed attention. The released layer-39
-shared-expert branch has mixed BF16 and packed Q8_0 CPU proof. Full GGUF
-model loading, connected released-weight inference, generation and CUDA
+shared-expert branch has mixed BF16 and packed Q8_0 CPU proof. The released
+Safetensors checkpoint runs in the six-token Windows CPU profile at
+`9acea4ba`. Connected numeric parity, generation, full GGUF loading and CUDA
 remain open.
 
 ## Implemented
@@ -396,7 +397,16 @@ through a loader that dequantizes or copies the whole embedding by default.
 [Shard admission](D:/Compact_Evidence/candle/runs/qwen4-released-loader-admission-20261204/closeout.json)
 authenticated 77 layer-39 ranges from shards 31–33. The [serial CPU executor](TODO.md#q4-4-released-checkpoint-and-cpugpu-profiles)
 passed the bounded fixture's complete logits, named stages, caches, reset
-and rollback. The connected release trace needs 30 more shards.
+and rollback. All 33 released shards passed SHA-256. The connected BF16 and
+shared-down Q8 traces completed both schedules with exact reset. Matching the
+publisher's exact-tie rule restored top-token agreement at all six positions,
+with remaining logit error. [Connected CPU trace](D:/Compact_Evidence/candle/runs/qwen4-released-cpu-trace-20261204/closeout.json) · [Matched tie-policy replay](D:/Compact_Evidence/candle/runs/qwen4-publisher-ascending-ties-20261204/closeout.json)
+
+The first connected cache mismatch follows one BF16 GDN input element.
+Substituting Candle's grouped RMSNorm mean of squares at token 2, stream 0
+into the publisher makes cache coordinate [2, 121, 60] bit-exact on both
+schedules. The [next CPU batch](TODO.md#next-cpu-batch) qualifies a
+publisher-aligned Qwen4 reduction. [Causal proof](D:/Compact_Evidence/candle/runs/qwen4-connected-gdn-inputs-20261204/terminal.json).
 
 ## Reproduction
 
@@ -435,4 +445,4 @@ reference fixtures exist. This queue does not consume another experiment's
 sealed execution allowance or rewrite earlier LFM/Qwen receipts.
 
 ---
-AI-edited: 2026-12-04T12:23:27-05:00 | agent=Codex/root | task=docs | change=record one packed shared branch through the synthetic CPU session
+AI-edited: 2026-12-04T15:55:40-05:00 | agent=Codex/root | task=docs | change=record connected Qwen4 CPU parity diagnostics
