@@ -11,6 +11,9 @@ const FP32_REL: f32 = 1e-5;
 const BF16_ABS: f32 = 2e-4;
 const BF16_ULP: u16 = 2;
 
+#[path = "q8_routed_probe_tests.rs"]
+mod routed_q8;
+
 fn verified_tensors(root: &Path, name: &str, hash: &Value, limit: u64) -> HashMap<String, Tensor> {
     candle::safetensors::load_buffer(
         &verified_bytes(root, name, hash.as_str().unwrap(), limit),
@@ -277,7 +280,10 @@ fn released_sparse_probe(q8: Option<&Path>) -> Result<()> {
         .collect::<Vec<_>>();
     assert_eq!(input.flatten_all()?.to_vec1::<bf16>()?, deterministic);
 
-    let resident_bf16 = (block.expert_gate_up.elem_count() + block.expert_down.elem_count()) * 2;
+    let RoutedProjection::Dense(expert_down) = &block.expert_down else {
+        unreachable!("the reference block uses dense BF16 weights")
+    };
+    let resident_bf16 = (block.expert_gate_up.elem_count() + expert_down.elem_count()) * 2;
     let resident_f32 = [
         &router.weight_t,
         &block.router.weight_t,
@@ -337,7 +343,7 @@ fn released_sparse_probe(q8: Option<&Path>) -> Result<()> {
         let mut conversion = Conversion::default();
         let begin = Instant::now();
         let mut used = BTreeMap::new();
-        let routed = block.routed_using(
+        let (routed, dense_dispatch) = block.routed_using(
             x,
             &routing,
             |weight| conversion.active(weight),
@@ -346,12 +352,14 @@ fn released_sparse_probe(q8: Option<&Path>) -> Result<()> {
                 Ok(())
             },
         )?;
+        assert_eq!(dense_dispatch, 0);
         let routed_elapsed = begin.elapsed();
         let (shared, gate, _) = block.shared(x)?;
         let gated = shared.broadcast_mul(&gate)?;
         let merged = routed.add(&gated)?;
         if let Some(mixed) = &mixed {
-            let routed_mixed = mixed.routed(x, &routing, |_, _, _, _| Ok(()))?;
+            let (routed_mixed, routed_dispatch) = mixed.routed(x, &routing, |_, _, _, _| Ok(()))?;
+            assert_eq!(routed_dispatch, 0);
             assert_eq!(bf16_bits(&routed_mixed)?, bf16_bits(&routed)?);
             assert_eq!(bf16_bits(&routed_mixed)?, bf16_bits(expected("routed"))?);
             let actual = mixed.merge_shared(x, &routed_mixed, |down, sigmoid, contribution, native| {
@@ -365,7 +373,7 @@ fn released_sparse_probe(q8: Option<&Path>) -> Result<()> {
             q8_error(name, "merged", &actual, &merged)?;
         }
         let ordered_gate = bf16_projection::eligible(&block.expert_gate_up, router.hidden);
-        let down_weight = block.expert_down.get(0)?;
+        let down_weight = expert_down.get(0)?;
         let direct_down = bf16_projection::down_eligible(&down_weight);
         assert_eq!(
             conversion.calls,

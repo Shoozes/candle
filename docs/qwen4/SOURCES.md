@@ -237,6 +237,11 @@ cargo test --locked --offline -j 2 -p candle-transformers qwen4_moe_released_q8_
 The test grades full-router IDs and routed output, asserts native packed
 dispatch and compares the shared gate, gated branch and merge with BF16.
 
+For routed Q8 down, use the authenticated MoE packet and the
+[bounded optimized CPU runner](D:/Compact_Evidence/candle/runs/qwen4-routed-down-q8-20261204/closeout.json). Prefill creates a fresh GGUF and decode
+reopens it. Names carry the original expert IDs. The MoE block uses the full
+BF16 router and refuses a winning expert absent from the compact package.
+
 ## Released layer-0 Gated DeltaNet probe
 
 Use the three files named in the checkpoint-role map from the pinned

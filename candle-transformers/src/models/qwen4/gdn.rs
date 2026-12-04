@@ -64,6 +64,8 @@ pub struct State<'a> {
     recurrent: Tensor,
 }
 
+pub(super) type Cache = (Tensor, Tensor);
+
 impl Layer {
     pub fn new(config: Config, weights: Weights) -> Result<Self> {
         let dtype = weights.qkv.dtype();
@@ -166,6 +168,14 @@ impl Layer {
         })
     }
 
+    pub(super) fn resume(&self, (conv, recurrent): Cache) -> State<'_> {
+        State {
+            layer: self,
+            conv,
+            recurrent,
+        }
+    }
+
     fn grouped_qk(&self, projected: &Tensor, query: bool) -> Result<Tensor> {
         let c = self.config;
         let tokens = projected.dim(0)?;
@@ -219,6 +229,10 @@ impl Layer {
 }
 
 impl State<'_> {
+    pub(super) fn into_cache(self) -> Cache {
+        (self.conv, self.recurrent)
+    }
+
     #[cfg(test)]
     pub(super) fn cache_tensors(&self) -> (&Tensor, &Tensor) {
         (&self.conv, &self.recurrent)

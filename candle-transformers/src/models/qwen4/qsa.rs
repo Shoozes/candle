@@ -42,6 +42,28 @@ pub struct State<'a> {
     tail: Option<Tensor>,
 }
 
+#[derive(Clone)]
+pub(super) struct Cache {
+    tokens: usize,
+    pooled: Option<Tensor>,
+    tail: Option<Tensor>,
+}
+
+impl Cache {
+    pub(super) fn bytes(&self) -> usize {
+        [&self.pooled, &self.tail]
+            .into_iter()
+            .flatten()
+            .map(|t| t.elem_count() * t.dtype().size_in_bytes())
+            .sum()
+    }
+
+    #[cfg(test)]
+    pub(super) fn tensors(&self) -> (usize, Option<&Tensor>, Option<&Tensor>) {
+        (self.tokens, self.pooled.as_ref(), self.tail.as_ref())
+    }
+}
+
 impl Indexer {
     pub fn new(config: Config, weights: Weights) -> Result<Self> {
         let c = config;
@@ -107,9 +129,33 @@ impl Indexer {
             tail: None,
         }
     }
+
+    pub(super) fn resume(
+        &self,
+        Cache {
+            tokens,
+            pooled,
+            tail,
+        }: Cache,
+    ) -> State<'_> {
+        State {
+            indexer: self,
+            tokens,
+            pooled,
+            tail,
+        }
+    }
 }
 
 impl State<'_> {
+    pub(super) fn into_cache(self) -> Cache {
+        Cache {
+            tokens: self.tokens,
+            pooled: self.pooled,
+            tail: self.tail,
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn cache_tensors(&self) -> (usize, Option<&Tensor>, Option<&Tensor>) {
         (self.tokens, self.pooled.as_ref(), self.tail.as_ref())

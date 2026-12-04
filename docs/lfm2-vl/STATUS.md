@@ -18,8 +18,10 @@ Released Gated DeltaNet, routed/shared MoE and indexed attention passed their
 single-layer Windows CPU probes. The [direct BF16 MoE down projection](../qwen4/STATUS.md#direct-bf16-layer-39-moe-down-projection)
 preserved exact parity while improving routed latency. The [bounded Q8 CPU slice](../qwen4/STATUS.md#bounded-q8-cpu-loader-slice)
 passed its packed fixture and released projection replay. The [connected layer-39 branch](../qwen4/STATUS.md#connected-layer-39-q8-shared-expert-cpu-branch)
-passed native packed dispatch and routing parity. The next gate connects
-one opted-in packed branch to the bounded CPU text session.
+passed native packed dispatch and routing parity. The packed session is
+published at `d61ae53e`. Local [numerical refusal](../qwen4/STATUS.md#bounded-cpu-numerical-refusal)
+passed on Windows. [The Qwen4 queue](../qwen4/TODO.md#q4-4-released-checkpoint-and-cpugpu-profiles)
+owns the connected trace after serial fixture parity and shard admission.
 
 The [LFM2.5-230M preservation baseline](LFM2_230M.md) passed on Windows CPU
 for the pinned safetensors and official BF16 GGUF. Each matched its own

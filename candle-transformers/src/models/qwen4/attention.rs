@@ -49,6 +49,31 @@ pub struct State<'a> {
     indexer: qsa::State<'a>,
 }
 
+#[derive(Clone)]
+pub(super) struct Cache {
+    kv: Option<Kv>,
+    indexer: qsa::Cache,
+}
+
+impl Cache {
+    pub(super) fn bytes(&self) -> usize {
+        self.kv.as_ref().map_or(0, |kv| {
+            [&kv.key, &kv.value]
+                .into_iter()
+                .map(|t| t.elem_count() * t.dtype().size_in_bytes())
+                .sum()
+        }) + self.indexer.bytes()
+    }
+
+    #[cfg(test)]
+    pub(super) fn tensors(&self) -> (Option<(&Tensor, &Tensor)>, &qsa::Cache) {
+        (
+            self.kv.as_ref().map(|kv| (&kv.key, &kv.value)),
+            &self.indexer,
+        )
+    }
+}
+
 impl Layer {
     pub fn new(config: Config, weights: Weights) -> Result<Self> {
         let c = config;
@@ -117,9 +142,24 @@ impl Layer {
             indexer: self.indexer.start(),
         }
     }
+
+    pub(super) fn resume(&self, Cache { kv, indexer }: Cache) -> State<'_> {
+        State {
+            layer: self,
+            kv,
+            indexer: self.indexer.resume(indexer),
+        }
+    }
 }
 
 impl State<'_> {
+    pub(super) fn into_cache(self) -> Cache {
+        Cache {
+            kv: self.kv,
+            indexer: self.indexer.into_cache(),
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn cache_tensors(&self) -> (Option<(&Tensor, &Tensor)>, &qsa::State<'_>) {
         (

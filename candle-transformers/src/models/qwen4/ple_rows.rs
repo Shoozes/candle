@@ -192,14 +192,14 @@ fn shard_index(suffix: &str) -> Option<usize> {
 }
 
 #[derive(Debug)]
-struct CheckpointFile {
+pub(super) struct CheckpointFile {
     path: PathBuf,
     handle: File,
     admitted: Metadata,
 }
 
 impl CheckpointFile {
-    fn open(path: &Path) -> Result<Self> {
+    pub(super) fn open(path: &Path) -> Result<Self> {
         let path = at(path, "resolve path", std::path::absolute(path))?;
         let before = at(&path, "inspect file", fs::symlink_metadata(&path))?;
         if !before.is_file() {
@@ -257,7 +257,7 @@ impl CheckpointFile {
         )?)
     }
 
-    fn header(&mut self, limit: usize) -> Result<(u64, BTreeMap<String, TensorInfo>)> {
+    pub(super) fn header(&mut self, limit: usize) -> Result<(u64, BTreeMap<String, TensorInfo>)> {
         let mut prefix = [0; 8];
         at(
             &self.path,
@@ -318,6 +318,62 @@ impl CheckpointFile {
         }
         Ok((data_start, tensors))
     }
+
+    pub(super) fn read_at(&mut self, offset: u64, len: usize) -> Result<Vec<u8>> {
+        if offset
+            .checked_add(len as u64)
+            .is_none_or(|end| end > self.admitted.len())
+        {
+            bail!("qwen4 CPU text: tensor exceeds {}", self.path.display())
+        }
+        self.check_current()?;
+        let mut raw = buffer(len)?;
+        at(
+            &self.path,
+            "seek to tensor",
+            self.handle.seek(SeekFrom::Start(offset)),
+        )?;
+        at(&self.path, "read tensor", self.handle.read_exact(&mut raw))?;
+        self.check_current()?;
+        Ok(raw)
+    }
+
+    pub(super) fn authenticate(&mut self, bytes: u64, expected_hash: &str) -> Result<()> {
+        use sha2::{Digest, Sha256};
+
+        if self.admitted.len() != bytes {
+            bail!(
+                "qwen4 CPU text: wrong pinned shard size: {}",
+                self.path.display()
+            )
+        }
+        let mut digest = Sha256::new();
+        let mut remaining = bytes;
+        let mut block = buffer(1024 * 1024)?;
+        while remaining != 0 {
+            let len = remaining.min(block.len() as u64) as usize;
+            at(
+                &self.path,
+                "read shard for authentication",
+                self.handle.read_exact(&mut block[..len]),
+            )?;
+            digest.update(&block[..len]);
+            remaining -= len as u64;
+        }
+        if format!("{:x}", digest.finalize()) != expected_hash {
+            bail!(
+                "qwen4 CPU text: wrong pinned shard SHA-256: {}",
+                self.path.display()
+            )
+        }
+        self.check_current()?;
+        at(
+            &self.path,
+            "rewind authenticated shard",
+            self.handle.seek(SeekFrom::Start(0)),
+        )?;
+        Ok(())
+    }
 }
 
 #[cfg(unix)]
@@ -340,10 +396,10 @@ fn same_identity(first: &Metadata, second: &Metadata) -> bool {
 }
 
 #[derive(Deserialize)]
-struct TensorInfo {
-    dtype: String,
-    shape: Vec<u64>,
-    data_offsets: [u64; 2],
+pub(super) struct TensorInfo {
+    pub(super) dtype: String,
+    pub(super) shape: Vec<u64>,
+    pub(super) data_offsets: [u64; 2],
 }
 
 struct Header(BTreeMap<String, TensorInfo>);

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 const F32_ABS: f32 = 2e-6;
 const BF16_ABS: f32 = 2e-4;
 
-fn data() -> Value {
+pub(super) fn data() -> Value {
     serde_json::from_str(include_str!(
         "../../../../tests/fixtures/qwen4/model-golden.json"
     ))
@@ -48,14 +48,14 @@ fn weights(data: &Value, dtype: DType) -> BTreeMap<String, Tensor> {
         .collect()
 }
 
-struct FixtureFiles {
+pub(super) struct FixtureFiles {
     directory: PathBuf,
-    checkpoint: PathBuf,
-    ple: PathBuf,
+    pub(super) checkpoint: PathBuf,
+    pub(super) ple: PathBuf,
 }
 
 impl FixtureFiles {
-    fn new(data: &Value, dtype: DType) -> Self {
+    pub(super) fn new(data: &Value, dtype: DType) -> Self {
         static ID: AtomicUsize = AtomicUsize::new(0);
         let directory = std::env::temp_dir().join(format!(
             "candle-qwen4-tiny-{}-{}",
@@ -91,7 +91,7 @@ impl Drop for FixtureFiles {
     }
 }
 
-fn vec(tensor: &Tensor) -> Vec<f32> {
+pub(super) fn vec(tensor: &Tensor) -> Vec<f32> {
     tensor
         .to_dtype(DType::F32)
         .unwrap()
@@ -127,7 +127,7 @@ fn compare(label: &str, got: &[f32], expected: &Value, dtype: DType) {
     }
 }
 
-fn cache_contents(session: &Session<'_>) -> BTreeMap<String, Vec<f32>> {
+pub(super) fn cache_contents(session: &Session<'_>) -> BTreeMap<String, Vec<f32>> {
     let mut values = BTreeMap::new();
     for (i, state) in session.caches.iter().enumerate() {
         match state {
@@ -478,6 +478,114 @@ fn qwen4_tiny_text_packed_shared_prefill_decode_and_reset() -> Result<()> {
         }
     }
     println!("native_cpu_q8_per_forward=1 full_chunked_logits_exact=true recurrent_max_abs={recurrent_max_abs:.9e} reset_replay_exact=true splits={splits:?}");
+    Ok(())
+}
+
+#[test]
+fn qwen4_tiny_text_rejects_nonfinite_lm_head_at_load() -> Result<()> {
+    let fixture = data();
+    let config: Config = parse(&fixture["config"]);
+    for dtype in [DType::F32, DType::BF16] {
+        let files = FixtureFiles::new(&fixture, dtype);
+        let mut checkpoint = safetensors::load(&files.checkpoint, &Device::Cpu)?;
+        let head = &checkpoint["lm_head.weight"];
+        let shape = head.shape().clone();
+        let finite = vec(head);
+        for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut damaged = finite.clone();
+            damaged[0] = value;
+            checkpoint.insert(
+                "lm_head.weight".into(),
+                Tensor::from_vec(damaged, &shape, &Device::Cpu)?.to_dtype(dtype)?,
+            );
+            safetensors::save(&checkpoint, &files.checkpoint)?;
+            let error = Model::load(config.clone(), &files.checkpoint)
+                .err()
+                .unwrap();
+            assert!(error.to_string().contains("non-finite lm_head.weight"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn qwen4_tiny_text_rolls_back_final_projection_overflow() -> Result<()> {
+    let fixture = data();
+    let config: Config = parse(&fixture["config"]);
+    let files = FixtureFiles::new(&fixture, DType::F32);
+    let tokens: Vec<u32> = parse(&fixture["tokens"]);
+    let prefix = &tokens[..1];
+    let model = Model::load(config.clone(), &files.checkpoint)?;
+    let hidden = |session: &mut Session<'_>, ids: &[u32]| -> Result<Vec<Vec<f32>>> {
+        let mut rows = Vec::new();
+        session.forward_observed(ids, None, |_, name, tensor| {
+            if name == "final_mix" {
+                rows = tensor.to_vec2()?;
+            }
+            Ok(())
+        })?;
+        Ok(rows)
+    };
+    let mut capture = model.start(&files.ple, limits(128))?;
+    let safe_rows = [
+        hidden(&mut capture, prefix)?.remove(0),
+        hidden(&mut capture, prefix)?.remove(0),
+    ];
+    let mut capture = model.start(&files.ple, limits(128))?;
+    capture.forward(prefix, None)?;
+    let overflow_rows = hidden(&mut capture, &tokens[1..])?;
+
+    // Choose a finite head row whose dot product overflows on the failing
+    // suffix while the prefix and the single-token retry remain finite.
+    let (direction, threshold) = overflow_rows
+        .iter()
+        .find_map(|row| {
+            let signs: Vec<f32> = row.iter().map(|value| value.signum()).collect();
+            let score = |row: &[f32]| {
+                row.iter()
+                    .zip(&signs)
+                    .map(|(&value, &sign)| f64::from(value) * f64::from(sign))
+                    .sum::<f64>()
+                    .abs()
+            };
+            let peak = score(row);
+            let safe = safe_rows.iter().map(|row| score(row)).fold(1., f64::max);
+            (peak > safe * 1.1).then_some((signs, (peak + safe) * 0.5))
+        })
+        .expect("fixture separates finite and overflowing continuations");
+    let scale = (f64::from(f32::MAX) / threshold) as f32;
+    let mut checkpoint = safetensors::load(&files.checkpoint, &Device::Cpu)?;
+    let head = &checkpoint["lm_head.weight"];
+    let mut values = vec(head);
+    for (value, sign) in values.iter_mut().zip(direction) {
+        *value = scale * sign;
+    }
+    assert!(values.iter().all(|value| value.is_finite()));
+    checkpoint.insert(
+        "lm_head.weight".into(),
+        Tensor::from_vec(values, head.shape(), &Device::Cpu)?,
+    );
+    safetensors::save(&checkpoint, &files.checkpoint)?;
+    let model = Model::load(config, &files.checkpoint)?;
+    let mut candidate = model.start(&files.ple, limits(128))?;
+    let mut control = model.start(&files.ple, limits(128))?;
+    assert_eq!(
+        vec(&candidate.forward(prefix, None)?),
+        vec(&control.forward(prefix, None)?)
+    );
+    let before = cache_contents(&candidate);
+    let error = candidate.forward(&tokens[1..], None).unwrap_err();
+    assert!(
+        error.to_string().contains("non-finite final logits"),
+        "{error}"
+    );
+    assert_eq!(candidate.position(), prefix.len());
+    assert_eq!(cache_contents(&candidate), before);
+    assert_eq!(
+        vec(&candidate.forward(prefix, None)?),
+        vec(&control.forward(prefix, None)?)
+    );
+    assert_eq!(cache_contents(&candidate), cache_contents(&control));
     Ok(())
 }
 

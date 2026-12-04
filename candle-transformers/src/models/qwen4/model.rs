@@ -11,6 +11,22 @@ use std::path::{Path, PathBuf};
 const MAX_CHECKPOINT_BYTES: u64 = 16 * 1024 * 1024;
 pub const PLE_SHARD_PREFIX: &str = "layers.1.ple.ple_embedding.ngram_embedding.";
 
+fn require_finite(tensor: &Tensor, name: &str) -> Result<()> {
+    const CHECK_CHUNK: usize = 1024 * 1024;
+    let values = tensor.flatten_all()?;
+    for start in (0..values.elem_count()).step_by(CHECK_CHUNK) {
+        let len = (values.elem_count() - start).min(CHECK_CHUNK);
+        let chunk = values
+            .narrow(0, start, len)?
+            .to_dtype(DType::F32)?
+            .to_vec1::<f32>()?;
+        if chunk.iter().any(|value| !value.is_finite()) {
+            bail!("qwen4 CPU text: non-finite {name}")
+        }
+    }
+    Ok(())
+}
+
 enum Branch {
     Gdn(Box<gdn::Layer>),
     Indexed(Box<attention::Layer>),
@@ -34,12 +50,15 @@ struct Weights(HashMap<String, Tensor>);
 impl Weights {
     fn take(&mut self, prefix: &str, name: &str) -> Result<Tensor> {
         let key = format!("{prefix}{name}");
-        self.0
+        let tensor = self
+            .0
             .remove(&key)
-            .ok_or_else(|| Error::Msg(format!("qwen4 tiny text: missing tensor {key}")))
+            .ok_or_else(|| Error::Msg(format!("qwen4 tiny text: missing tensor {key}")))?;
+        require_finite(&tensor, &key)?;
+        Ok(tensor)
     }
 
-    fn mix(&mut self, c: &Config, prefix: &str, combine: bool) -> Result<GatedResidual> {
+    fn mix<L>(&mut self, c: &Config<L>, prefix: &str, combine: bool) -> Result<GatedResidual> {
         let norm = self.take(prefix, "hc_norm.weight")?;
         let down = self.take(prefix, "input_mix_weight_down.weight")?;
         let up = self.take(prefix, "input_mix_weight_up.weight")?;
@@ -60,7 +79,7 @@ impl Weights {
         )
     }
 
-    fn gdn(&mut self, prefix: &str, c: &Config) -> Result<gdn::Layer> {
+    fn gdn<L>(&mut self, prefix: &str, c: &Config<L>) -> Result<gdn::Layer> {
         gdn::Layer::new(
             c.gdn(),
             gdn::Weights {
@@ -77,7 +96,7 @@ impl Weights {
         )
     }
 
-    fn selected(&mut self, prefix: &str, c: &Config) -> Result<attention::Layer> {
+    fn selected<L>(&mut self, prefix: &str, c: &Config<L>) -> Result<attention::Layer> {
         attention::Layer::new(
             c.attention(),
             attention::Weights {
@@ -135,7 +154,7 @@ impl Weights {
         })
     }
 
-    fn ple(&mut self, prefix: &str, c: &Config) -> Result<ple::Layer> {
+    fn ple<L>(&mut self, prefix: &str, c: &Config<L>) -> Result<ple::Layer> {
         let conv = self.take(prefix, "conv1d.weight")?;
         check_cpu_tensor(
             &conv,
@@ -434,6 +453,7 @@ impl Session<'_> {
             let hidden = self.model.mixer.mix(&residual)?.mixed;
             observe(self.caches.len(), "final_mix", &hidden)?;
             let logits = linear(&hidden, &self.model.logits)?;
+            require_finite(&logits, "final logits")?;
             observe(self.caches.len(), "logits", &logits)?;
             Ok((logits, cpu_q8_matmuls))
         })();
@@ -450,6 +470,9 @@ impl Session<'_> {
         }
     }
 }
+
+#[path = "serial.rs"]
+pub mod serial;
 
 #[cfg(test)]
 #[path = "model_tests.rs"]

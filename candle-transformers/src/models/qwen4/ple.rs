@@ -9,6 +9,7 @@ use super::{
 };
 use candle::{bail, DType, Device, Result, Tensor};
 use half::bf16;
+use std::borrow::BorrowMut;
 
 pub struct Weights {
     pub key: Tensor,
@@ -34,18 +35,31 @@ pub struct Layer {
 }
 
 /// A session owns one bounded reader and independently resettable decoder state.
-pub struct State<'layer, 'layout> {
+pub struct State<'layer, 'layout, R = RowReader<'layout>> {
     layer: &'layer Layer,
-    reader: RowReader<'layout>,
+    reader: R,
     hash: ngram::State<'layout>,
     conv: Tensor,
     context: usize,
     dilation: usize,
 }
 
+#[derive(Clone)]
 pub(super) struct Snapshot<'layout> {
     hash: ngram::State<'layout>,
     conv: Tensor,
+}
+
+impl Snapshot<'_> {
+    pub(super) fn bytes(&self) -> usize {
+        std::mem::size_of_val(self.hash.history())
+            + self.conv.elem_count() * self.conv.dtype().size_in_bytes()
+    }
+
+    #[cfg(test)]
+    pub(super) fn tensors(&self) -> (&[u32], &Tensor) {
+        (self.hash.history(), &self.conv)
+    }
 }
 
 impl Layer {
@@ -96,7 +110,14 @@ impl Layer {
         &'layer self,
         reader: RowReader<'layout>,
     ) -> Result<State<'layer, 'layout>> {
-        let layout = reader.layout();
+        self.start_with(reader)
+    }
+
+    pub(super) fn start_with<'layer, 'layout, R: BorrowMut<RowReader<'layout>>>(
+        &'layer self,
+        reader: R,
+    ) -> Result<State<'layer, 'layout, R>> {
+        let layout = reader.borrow().layout();
         if layout.head_count().checked_mul(layout.row_width()) != Some(self.embedding_width) {
             bail!("qwen4 PLE: row layout does not match layer embedding width")
         }
@@ -115,7 +136,7 @@ impl Layer {
     }
 }
 
-impl<'layout> State<'_, 'layout> {
+impl<'layout, R: BorrowMut<RowReader<'layout>>> State<'_, 'layout, R> {
     #[cfg(test)]
     pub(super) fn cache_tensors(&self) -> (&[u32], &Tensor) {
         (self.hash.history(), &self.conv)
@@ -134,7 +155,7 @@ impl<'layout> State<'_, 'layout> {
     }
 
     pub(super) fn stats(&self) -> ReadStats {
-        self.reader.stats()
+        self.reader.borrow().stats()
     }
 
     pub fn reset(&mut self) -> Result<()> {
@@ -162,7 +183,7 @@ impl<'layout> State<'_, 'layout> {
         let count = tokens.len();
         g.check(hidden, &[count, g.channels], "PLE hidden input")?;
         let (ids, next_hash) = self.hash.preview_chunk(tokens)?;
-        let bytes = self.reader.read_rows(&ids)?;
+        let bytes = self.reader.borrow_mut().read_rows(&ids)?;
         let rows: Vec<_> = bytes
             .chunks_exact(2)
             .map(|word| bf16::from_bits(u16::from_le_bytes([word[0], word[1]])))

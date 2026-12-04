@@ -189,7 +189,7 @@ fn qwen4_moe_branches_and_merged_output_match_with_expert_id_accumulation() {
                 .unwrap();
             let mut ascending = Vec::new();
             let mut partial = [[[0.0; HIDDEN]; EXPERTS]; TOKENS];
-            let routed = block
+            let (routed, packed) = block
                 .routed(&input, &route, |expert, tokens, fused, down| {
                     ascending.push(expert);
                     let e = &expected["per_expert"][expert];
@@ -213,6 +213,7 @@ fn qwen4_moe_branches_and_merged_output_match_with_expert_id_accumulation() {
                     Ok(())
                 })
                 .unwrap();
+            assert_eq!(packed, 0);
             assert_eq!(ascending, (0..EXPERTS).collect::<Vec<_>>());
             compare("routed output", &routed, &expected["routed"]);
 

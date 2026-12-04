@@ -239,6 +239,27 @@ step and its logits exactly.
 The results cover the bounded synthetic session and one packed projection.
 [Checks and source binding](D:/Compact_Evidence/candle/runs/qwen4-q8-text-session-20261204/closeout.json).
 
+### Released layer-39 routed Q8 down projection
+
+Windows CPU verified the 36 authenticated expert matrices. Packed resident
+weights fell from 72 to 38.25 MiB. Readback was exact. Dequantized F32 parity
+passed, with exact full-router IDs, gate/up and shared outputs. Prefill and
+decode dispatched 36 and 8 packed matmuls. Merged relative L2 versus BF16 was
+0.324% and 0.290%. Warm routed medians were 38.31/40.54 ms for packed/BF16
+prefill and 7.50/7.39 ms for decode. The mixed-reference Jobs peaked at
+496 MiB. The replay covers this sparse layer packet.
+[Timings, hashes and commands](D:/Compact_Evidence/candle/runs/qwen4-routed-down-q8-20261204/closeout.json).
+
+### Bounded CPU numerical refusal
+
+Checkpoint admission rejects non-finite FP32 and BF16 tensor values. The
+session rejects non-finite final logits inside its cache transaction. A
+finite-weight synthetic overflow retained the previous position and all
+logical caches. A valid continuation matched the untouched control exactly.
+Windows MSVC passed 51 Qwen4 tests with six asset-backed probes held, plus
+locked offline CPU crate checks and strict transformer Clippy.
+[Local proof](D:/Compact_Evidence/candle/runs/candle-text-audit-dropin-20261204/closeout.json).
+
 ### Q4-3 tiny CPU text graph and native tokenizer
 
 The Windows x64 MSVC gate passed 43 Qwen4 Rust tests, the locked offline
@@ -370,11 +391,12 @@ justifies a bounded row reader and cache; it does not predict storage latency,
 resident memory or tokens per second. The large table must not be passed
 through a loader that dequantizes or copies the whole embedding by default.
 
-## Next task
+## Released text CPU admission
 
-The next [Q4-4 gate](TODO.md#q4-4-released-checkpoint-and-cpugpu-profiles)
-continues Q8 CPU checkpoint loading with pinned tensor roles and bounded
-residency before released-model session qualification.
+[Shard admission](D:/Compact_Evidence/candle/runs/qwen4-released-loader-admission-20261204/closeout.json)
+authenticated 77 layer-39 ranges from shards 31–33. The [serial CPU executor](TODO.md#q4-4-released-checkpoint-and-cpugpu-profiles)
+passed the bounded fixture's complete logits, named stages, caches, reset
+and rollback. The connected release trace needs 30 more shards.
 
 ## Reproduction
 

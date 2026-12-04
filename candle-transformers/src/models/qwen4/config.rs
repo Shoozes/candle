@@ -21,8 +21,8 @@ pub enum Gate {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct Config {
-    pub layer_types: [LayerKind; 4],
+pub struct Config<L = [LayerKind; 4]> {
+    pub layer_types: L,
     pub hidden_size: usize,
     pub vocab_size: u32,
     pub eos_token_id: u32,
@@ -132,7 +132,9 @@ impl Config {
         }
         Ok(())
     }
+}
 
+impl<L> Config<L> {
     pub(super) fn attention(&self) -> attention::Config {
         attention::Config {
             query_heads: self.num_attention_heads,
@@ -168,6 +170,10 @@ impl Config {
     }
 
     pub(super) fn ple_layout(&self) -> Result<ngram::Layout> {
+        self.ple_layout_for(1)
+    }
+
+    pub(super) fn ple_layout_for(&self, shard_count: usize) -> Result<ngram::Layout> {
         ngram::Layout::new(
             ngram::Config {
                 vocab_size: self.vocab_size,
@@ -176,7 +182,7 @@ impl Config {
                 heads_per_ngram: self.ple.heads_per_ngram,
                 row_width: self.ple.row_width,
                 padded_rows: self.ple.padded_rows,
-                shard_count: 1,
+                shard_count,
             },
             ngram::Constants {
                 multipliers: self.ple.multipliers.clone(),
@@ -186,7 +192,7 @@ impl Config {
             ngram::Limits {
                 max_ngram_size: 8,
                 max_heads: 32,
-                max_shards: 1,
+                max_shards: 128,
                 max_row_width: 512,
                 max_chunk_tokens: self.max_position_embeddings,
                 max_output_ids: self.max_position_embeddings * 32,

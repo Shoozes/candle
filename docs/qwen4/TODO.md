@@ -66,9 +66,30 @@ gated and merged error against the BF16 route.
 proved one native dispatch per forward, measured logits against BF16, and
 matched full and chunked logits and final caches. Reset reproduced all chunks.
 
-**Next:** Complete the Q8 CPU loader and compare full logits, named
-intermediates, chunk/reset behavior and tokenizer IDs. Evaluate Q6 and Q4
-after the Q8 CPU baseline.
+**Done locally:** The [bounded FP32/BF16 numerical refusal](STATUS.md#bounded-cpu-numerical-refusal)
+covers non-finite checkpoint values, final projection overflow, rollback
+and a valid continuation. Dense and packed CPU fixtures passed.
+
+**Done locally:** The [routed Q8 down family](STATUS.md#released-layer-39-routed-q8-down-projection)
+passed native CPU replay for the 36 authenticated layer-39 experts. Full
+routing, gate/up and the shared path retained their BF16 baseline. The proof
+records packed readback, dequantized parity, BF16 error, timings and residency.
+
+**Done locally:** The [released text admission](STATUS.md#released-text-cpu-admission)
+binds all 33 shard pins and a serial six-token memory plan. It authenticated
+the three local shards and all 77 retained layer-39 MoE ranges.
+
+**Done locally:** The serial CPU executor opens the pinned shard set, reads
+one weight stage at a time and gathers routed expert rows by full-router ID.
+The fixture matched the resident model's named stages, logits and caches
+for 5+1 and 3+2+1. It also covered rollback and shared Q8 reset replay.
+[Native proof](D:/Compact_Evidence/candle/runs/qwen4-serial-executor-20261204/closeout.json).
+
+**Next:** Stage and authenticate the 30 missing pinned shards, bind a
+released-model reference and run the same 5+1, 3+2+1 and reset schedules.
+Compare tokenizer IDs, named intermediates, complete logits and caches.
+Measure the 5 GiB Job, 3 GiB weight, 512 MiB workspace and 256 MiB cache
+reservations on the released run. Evaluate Q6 and Q4 after the Q8 CPU baseline.
 Then port device operations and replay the same fixtures on CUDA. Use llama.cpp
 indexer/attention kernels and tests as references where their shape contracts
 match. Identify host operations and transfers explicitly; a hybrid profile is

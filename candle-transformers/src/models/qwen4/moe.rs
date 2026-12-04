@@ -2,8 +2,8 @@
 
 use super::bf16_projection;
 use super::layer_math::{check_cpu_tensor, linear, sigmoid, silu};
-use super::q8::CpuSlice;
-use candle::quantized::{with_native_q8_0, NativeQ8Execution, QMatMul};
+use super::q8::{CpuSlice, RoutedDown};
+use candle::quantized::{with_native_q8_0, GgmlDType, NativeQ8Execution, QMatMul, QTensor};
 use candle::{bail, DType, Device, Error, Module, Result, Tensor};
 
 #[derive(Debug)]
@@ -93,11 +93,11 @@ impl Router {
     }
 }
 
-pub struct Weights<D = Tensor> {
+pub struct Weights<D = Tensor, R = Tensor> {
     pub router: Tensor,
     /// Checkpoint-native `[experts, 2 * intermediate, hidden]`, gate before up.
     pub expert_gate_up: Tensor,
-    pub expert_down: Tensor,
+    pub expert_down: R,
     pub shared_gate: Tensor,
     pub shared_up: Tensor,
     pub shared_down: D,
@@ -111,10 +111,27 @@ enum SharedDown {
 }
 
 #[derive(Debug)]
+enum RoutedProjection {
+    Dense(Tensor),
+    Selected { weights: Tensor, ids: Vec<u32> },
+    Packed(RoutedDown),
+}
+
+impl RoutedProjection {
+    fn ids(&self) -> Option<&[u32]> {
+        match self {
+            Self::Dense(_) => None,
+            Self::Selected { ids, .. } => Some(ids),
+            Self::Packed(weights) => Some(weights.experts()),
+        }
+    }
+}
+
+#[derive(Debug)]
 pub struct Block {
     router: Router,
     expert_gate_up: Tensor,
-    expert_down: Tensor,
+    expert_down: RoutedProjection,
     intermediate: usize,
     shared_gate_t: Tensor,
     shared_up_t: Tensor,
@@ -124,32 +141,123 @@ pub struct Block {
 
 impl Block {
     pub fn new(weights: Weights, top_k: usize, renormalize: bool) -> Result<Self> {
-        Self::build(weights, top_k, renormalize, |weight, dims, dtype| {
-            check_cpu_tensor(&weight, &dims, dtype, "shared down")?;
-            Ok(SharedDown::Dense(transpose_f32(&weight)?))
-        })
+        Self::build(
+            weights,
+            top_k,
+            renormalize,
+            RoutedProjection::Dense,
+            dense_shared_down,
+        )
     }
 
     /// Use an admitted packed shared down projection with the BF16 expert weights.
     pub fn new_q8(weights: Weights<&CpuSlice>, top_k: usize, renormalize: bool) -> Result<Self> {
-        Self::build(weights, top_k, renormalize, |slice, dims, dtype| {
-            if dtype != DType::BF16 || slice.packed_down().shape().dims() != dims {
-                bail!(
+        Self::build(
+            weights,
+            top_k,
+            renormalize,
+            RoutedProjection::Dense,
+            |slice, dims, dtype| {
+                if dtype != DType::BF16 || slice.packed_down().shape().dims() != dims {
+                    bail!(
                     "qwen4 MoE: packed shared down requires BF16 expert weights and shape {dims:?}"
                 )
-            }
-            Ok(SharedDown::Packed(slice.packed_matmul()))
-        })
+                }
+                Ok(SharedDown::Packed(slice.packed_matmul()))
+            },
+        )
     }
 
-    fn build<D>(
-        weights: Weights<D>,
+    /// Replace only the routed down matrices. Use the full BF16 router and
+    /// compact gate/up matrices in packet order. Refuse a missing routed expert.
+    pub fn new_q8_routed(
+        weights: Weights<Tensor, RoutedDown>,
         top_k: usize,
         renormalize: bool,
+    ) -> Result<Self> {
+        Self::build(
+            weights,
+            top_k,
+            renormalize,
+            RoutedProjection::Packed,
+            dense_shared_down,
+        )
+    }
+
+    pub(super) fn new_serial(
+        weights: Weights,
+        ids: Vec<u32>,
+        top_k: usize,
+        renormalize: bool,
+        q8_shared: bool,
+    ) -> Result<Self> {
+        Self::build(
+            weights,
+            top_k,
+            renormalize,
+            |weights| RoutedProjection::Selected { weights, ids },
+            |weight, dims, dtype| {
+                if !q8_shared {
+                    return dense_shared_down(weight, dims, dtype);
+                }
+                check_cpu_tensor(&weight, &dims, DType::BF16, "serial Q8 shared down")?;
+                let packed = QTensor::quantize(&weight, GgmlDType::Q8_0)?;
+                Ok(SharedDown::Packed(QMatMul::QTensor(packed.into())))
+            },
+        )
+    }
+
+    fn build<D, R>(
+        weights: Weights<D, R>,
+        top_k: usize,
+        renormalize: bool,
+        routed_down: impl FnOnce(R) -> RoutedProjection,
         shared_down: impl FnOnce(D, [usize; 2], DType) -> Result<SharedDown>,
     ) -> Result<Self> {
         let router = Router::new(&weights.router, top_k, renormalize)?;
-        let (_, _, intermediate) = weights.expert_down.dims3()?;
+        let (hidden, dtype) = (router.hidden, router.dtype);
+        let expert_down = routed_down(weights.expert_down);
+        let (experts, intermediate) = match &expert_down {
+            RoutedProjection::Dense(down) => {
+                let (_, _, intermediate) = down.dims3()?;
+                check_cpu_tensor(
+                    down,
+                    &[router.experts, hidden, intermediate],
+                    dtype,
+                    "expert down",
+                )?;
+                (router.experts, intermediate)
+            }
+            RoutedProjection::Selected { weights, ids } => {
+                let (_, _, intermediate) = weights.dims3()?;
+                if ids.is_empty()
+                    || !ids.windows(2).all(|pair| pair[0] < pair[1])
+                    || ids.iter().any(|&id| id as usize >= router.experts)
+                {
+                    bail!("qwen4 MoE: invalid ordered expert selection")
+                }
+                check_cpu_tensor(
+                    weights,
+                    &[ids.len(), hidden, intermediate],
+                    dtype,
+                    "selected expert down",
+                )?;
+                (ids.len(), intermediate)
+            }
+            RoutedProjection::Packed(down) => {
+                let [packed_experts, packed_hidden, intermediate] = down.shape();
+                if dtype != DType::BF16
+                    || packed_hidden != hidden
+                    || down
+                        .experts()
+                        .iter()
+                        .any(|&id| id as usize >= router.experts)
+                {
+                    bail!("qwen4 MoE: packed routed down requires a compatible full BF16 router")
+                }
+                (packed_experts, intermediate)
+            }
+        };
         let (shared, _) = weights.shared_gate.dims2()?;
         let fused = intermediate
             .checked_mul(2)
@@ -157,17 +265,11 @@ impl Block {
         if intermediate == 0 || shared == 0 {
             bail!("qwen4 MoE: routed and shared intermediate widths must be positive")
         }
-        let (experts, hidden, dtype) = (router.experts, router.hidden, router.dtype);
         for (tensor, dims, name) in [
             (
                 &weights.expert_gate_up,
                 &[experts, fused, hidden][..],
                 "fused gate/up",
-            ),
-            (
-                &weights.expert_down,
-                &[experts, hidden, intermediate],
-                "expert down",
             ),
             (&weights.shared_gate, &[shared, hidden], "shared gate"),
             (&weights.shared_up, &[shared, hidden], "shared up"),
@@ -178,7 +280,7 @@ impl Block {
         Ok(Self {
             router,
             expert_gate_up: weights.expert_gate_up,
-            expert_down: weights.expert_down,
+            expert_down,
             intermediate,
             shared_gate_t: transpose_f32(&weights.shared_gate)?,
             shared_up_t: transpose_f32(&weights.shared_up)?,
@@ -199,13 +301,7 @@ impl Block {
     ) -> Result<(Tensor, u64)> {
         let routing = self.router.forward(input)?;
         observe(&routing)?;
-        let routed = self.routed(input, &routing, |_, _, _, _| Ok(()))?;
-        let mut cpu_matmuls = 0;
-        let output = self.merge_shared(input, &routed, |_, _, _, execution| {
-            cpu_matmuls = execution.cpu_matmuls;
-            Ok(())
-        })?;
-        Ok((output, cpu_matmuls))
+        self.forward_routed(input, &routing)
     }
 
     fn merge_shared(
@@ -220,12 +316,12 @@ impl Block {
         routed.add(&gated)
     }
 
-    fn routed(
+    pub(super) fn routed(
         &self,
         input: &Tensor,
         routing: &Routing,
         observe: impl FnMut(usize, &[u32], &Tensor, &Tensor) -> Result<()>,
-    ) -> Result<Tensor> {
+    ) -> Result<(Tensor, u64)> {
         self.routed_using(input, routing, transpose_f32, observe)
     }
 
@@ -235,18 +331,30 @@ impl Block {
         routing: &Routing,
         mut convert: impl FnMut(&Tensor) -> Result<Tensor>,
         mut observe: impl FnMut(usize, &[u32], &Tensor, &Tensor) -> Result<()>,
-    ) -> Result<Tensor> {
-        let mut assignments = vec![(Vec::new(), Vec::new()); self.router.experts];
+    ) -> Result<(Tensor, u64)> {
+        let selected = self.expert_down.ids();
+        let experts = selected.map_or(self.router.experts, <[u32]>::len);
+        let mut assignments = vec![(Vec::new(), Vec::new()); experts];
         let ids = routing.expert_ids.to_vec2::<u32>()?;
         let weights = routing.weights.to_dtype(DType::F32)?.to_vec2::<f32>()?;
         for (token, (ids, weights)) in ids.iter().zip(&weights).enumerate() {
             for (&expert, &weight) in ids.iter().zip(weights) {
-                let (tokens, scores) = &mut assignments[expert as usize];
+                let row = match selected {
+                    None => expert as usize,
+                    Some(ids) => {
+                        let Ok(row) = ids.binary_search(&expert) else {
+                            bail!("qwen4 MoE: selected expert {expert} is absent from the packed packet")
+                        };
+                        row
+                    }
+                };
+                let (tokens, scores) = &mut assignments[row];
                 tokens.push(token as u32);
                 scores.push(weight);
             }
         }
         let mut output = input.zeros_like()?;
+        let mut cpu_matmuls = 0;
         // Accumulate in expert ID order. Each index_add rounds in model dtype.
         for (expert, (tokens, weights)) in assignments.into_iter().enumerate() {
             if tokens.is_empty() {
@@ -266,17 +374,26 @@ impl Block {
             let gate = gate_up.narrow(1, 0, self.intermediate)?;
             let up = gate_up.narrow(1, self.intermediate, self.intermediate)?;
             let activated = silu(&gate)?.mul(&up)?;
-            let down_weight = self.expert_down.get(expert)?;
-            let down = match bf16_projection::down(&activated, &down_weight)? {
-                Some(output) => output,
-                None => linear(&activated, &convert(&down_weight)?)?,
+            let down = match &self.expert_down {
+                RoutedProjection::Dense(weights) | RoutedProjection::Selected { weights, .. } => {
+                    let weight = weights.get(expert)?;
+                    match bf16_projection::down(&activated, &weight)? {
+                        Some(output) => output,
+                        None => linear(&activated, &convert(&weight)?)?,
+                    }
+                }
+                RoutedProjection::Packed(weights) => {
+                    let (output, execution) = packed_down(&activated, &weights.matmul(expert)?)?;
+                    cpu_matmuls += execution.cpu_matmuls;
+                    output
+                }
             };
             observe(expert, &tokens, &gate_up, &down)?;
             let weights = Tensor::from_vec(weights, (tokens.len(), 1), &Device::Cpu)?
                 .to_dtype(self.router.dtype)?;
             output = output.index_add(&ids, &down.broadcast_mul(&weights)?, 0)?;
         }
-        Ok(output)
+        Ok((output, cpu_matmuls))
     }
 
     fn shared(&self, input: &Tensor) -> Result<(Tensor, Tensor, NativeQ8Execution)> {
@@ -287,22 +404,42 @@ impl Block {
             SharedDown::Dense(weight) => {
                 (linear(&activated, weight)?, NativeQ8Execution::default())
             }
-            SharedDown::Packed(weight) => {
-                if activated.track_op() {
-                    bail!("qwen4 MoE: packed shared down requires inference inputs")
-                }
-                let inputs = activated.to_dtype(DType::F32)?;
-                let (output, execution) = with_native_q8_0(|| weight.forward(&inputs));
-                let output = output?;
-                if execution.cpu_matmuls != 1 {
-                    bail!("qwen4 MoE: packed shared down requires one native CPU matmul")
-                }
-                (output.to_dtype(activated.dtype())?, execution)
-            }
+            SharedDown::Packed(weight) => packed_down(&activated, weight)?,
         };
         let gate = sigmoid(&linear(input, &self.shared_router_t)?)?;
         Ok((shared, gate, execution))
     }
+
+    pub(super) fn forward_routed(
+        &self,
+        input: &Tensor,
+        routing: &Routing,
+    ) -> Result<(Tensor, u64)> {
+        let (routed, mut packed) = self.routed(input, routing, |_, _, _, _| Ok(()))?;
+        let output = self.merge_shared(input, &routed, |_, _, _, execution| {
+            packed += execution.cpu_matmuls;
+            Ok(())
+        })?;
+        Ok((output, packed))
+    }
+}
+
+fn dense_shared_down(weight: Tensor, dims: [usize; 2], dtype: DType) -> Result<SharedDown> {
+    check_cpu_tensor(&weight, &dims, dtype, "shared down")?;
+    Ok(SharedDown::Dense(transpose_f32(&weight)?))
+}
+
+fn packed_down(activated: &Tensor, weight: &QMatMul) -> Result<(Tensor, NativeQ8Execution)> {
+    if activated.track_op() {
+        bail!("qwen4 MoE: packed down requires inference inputs")
+    }
+    let inputs = activated.to_dtype(DType::F32)?;
+    let (output, execution) = with_native_q8_0(|| weight.forward(&inputs));
+    let output = output?;
+    if execution.cpu_matmuls != 1 {
+        bail!("qwen4 MoE: packed down requires one native CPU matmul")
+    }
+    Ok((output.to_dtype(activated.dtype())?, execution))
 }
 
 fn transpose_f32(weight: &Tensor) -> Result<Tensor> {

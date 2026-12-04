@@ -1,4 +1,4 @@
-//! Bounded CPU loader for a Qwen4 shared-expert Q8_0 projection and its retained inputs.
+//! Bounded CPU loaders for Qwen4 shared and routed Q8_0 down projections.
 
 use super::layer_math::check_cpu_tensor;
 use candle::quantized::{gguf_file, GgmlDType, QMatMul, QTensor};
@@ -9,6 +9,8 @@ use std::sync::Arc;
 
 const MAX_PACKED_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_RETAINED_BYTES: usize = 8 * 1024 * 1024;
+const MAX_ROUTED_EXPERTS: usize = 48;
+const MAX_ROUTED_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Expected geometry and exact PLE constants from a caller's pinned text configuration.
 /// Layer indices are zero-based tensor indices.
@@ -82,12 +84,7 @@ impl CpuSlice {
         }
         let down = info.read(packed, gguf.tensor_data_offset, &Device::Cpu)?;
         let data = down.data()?;
-        if data.chunks_exact(dtype.type_size()).any(|block| {
-            let scale = half::f16::from_le_bytes([block[0], block[1]]);
-            !scale.is_finite() || scale.to_f32() < 0.0
-        }) {
-            bail!("qwen4 Q8 CPU slice: {name} has an invalid block scale")
-        }
+        check_scales(&data, &name)?;
         drop(data);
 
         let mut retained = safetensors::load_buffer(retained, &Device::Cpu)?;
@@ -165,6 +162,120 @@ impl CpuSlice {
         }
         self.packed_matmul().forward(input)
     }
+}
+
+/// Packed down matrices for a compact BF16 expert packet, in publisher ID order.
+#[derive(Debug)]
+pub struct RoutedDown {
+    shape: [usize; 3],
+    experts: Vec<u32>,
+    weights: Vec<Arc<QTensor>>,
+}
+
+impl RoutedDown {
+    /// Read exact Q8_0 matrices for ascending publisher IDs. Compact gate/up
+    /// rows supplied to the MoE block must have the same ordering.
+    pub fn load<R: Read + Seek>(
+        packed: &mut R,
+        layer: usize,
+        experts: &[u32],
+        hidden: usize,
+        intermediate: usize,
+    ) -> Result<Self> {
+        let dtype = GgmlDType::Q8_0;
+        if experts.is_empty()
+            || experts.len() > MAX_ROUTED_EXPERTS
+            || !experts.windows(2).all(|pair| pair[0] < pair[1])
+            || hidden == 0
+            || intermediate == 0
+            || !intermediate.is_multiple_of(dtype.block_size())
+        {
+            bail!("qwen4 Q8 routed down: expected sorted unique expert IDs and valid Q8 geometry")
+        }
+        let payload = (intermediate / dtype.block_size())
+            .checked_mul(dtype.type_size())
+            .and_then(|row| row.checked_mul(hidden))
+            .and_then(|matrix| matrix.checked_mul(experts.len()));
+        if payload.is_none_or(|bytes| bytes as u64 > MAX_ROUTED_BYTES) {
+            bail!("qwen4 Q8 routed down: resident weights exceed the byte limit")
+        }
+        if packed.seek(SeekFrom::End(0))? > MAX_ROUTED_BYTES {
+            bail!("qwen4 Q8 routed down: packed input exceeds the byte limit")
+        }
+        packed.rewind()?;
+        let mut gguf = gguf_file::Content::read_with_limits(
+            packed,
+            gguf_file::ContentReadLimits {
+                max_tensor_count: MAX_ROUTED_EXPERTS as u64,
+                max_metadata_count: 4,
+                max_string_length: 256,
+                max_array_elements: 0,
+                max_header_bytes: 16 * 1024,
+            },
+        )?;
+        if gguf.tensor_infos.len() != experts.len() {
+            bail!("qwen4 Q8 routed down: GGUF must contain exactly the selected expert matrices")
+        }
+        let mut weights = Vec::with_capacity(experts.len());
+        for expert in experts {
+            let name =
+                format!("model.language_model.layers.{layer}.mlp.experts.down_proj.{expert}");
+            let info = gguf
+                .tensor_infos
+                .remove(&name)
+                .ok_or_else(|| missing(&name))?;
+            if info.ggml_dtype != dtype || info.shape.dims() != [hidden, intermediate] {
+                bail!("qwen4 Q8 routed down: {name} requires Q8_0 and shape [{hidden}, {intermediate}]")
+            }
+            let down = info.read(packed, gguf.tensor_data_offset, &Device::Cpu)?;
+            check_scales(&down.data()?, &name)?;
+            weights.push(Arc::new(down));
+        }
+        Ok(Self {
+            shape: [experts.len(), hidden, intermediate],
+            experts: experts.to_vec(),
+            weights,
+        })
+    }
+
+    pub fn packed_bytes(&self) -> usize {
+        self.weights
+            .iter()
+            .map(|matrix| matrix.storage_size_in_bytes())
+            .sum()
+    }
+
+    pub(super) fn shape(&self) -> [usize; 3] {
+        self.shape
+    }
+
+    pub(super) fn experts(&self) -> &[u32] {
+        &self.experts
+    }
+
+    pub(super) fn matmul(&self, expert: usize) -> Result<QMatMul> {
+        let weight = self.weights.get(expert).ok_or_else(|| {
+            Error::Msg(format!(
+                "qwen4 Q8 routed down: expert row {expert} is outside the packet"
+            ))
+        })?;
+        Ok(QMatMul::QTensor(weight.clone()))
+    }
+
+    #[cfg(test)]
+    pub(super) fn weight(&self, expert: usize) -> &QTensor {
+        &self.weights[expert]
+    }
+}
+
+fn check_scales(data: &[u8], name: &str) -> Result<()> {
+    if data.chunks_exact(GgmlDType::Q8_0.type_size()).any(|block| {
+        let scale = half::f16::from_le_bytes([block[0], block[1]]);
+        !scale.is_finite() || scale.to_f32() < 0.0
+    }) {
+        bail!("qwen4 Q8 CPU slice: {name} has an invalid block scale")
+    }
+    Ok(())
 }
 
 fn missing(name: &str) -> Error {
