@@ -121,6 +121,7 @@ pub mod qwen3;
 pub mod qwen35;
 pub mod qwen3_moe;
 pub mod qwen3_vl;
+pub mod qwen4;
 pub mod recurrent_gemma;
 pub mod repvgg;
 pub mod resnet;

@@ -1,8 +1,10 @@
-# Qwen3.5 GGUF Compatibility Overlay
+# Qwen Model Compatibility Overlay
 
 This overlay owns Candle-side Qwen3.5-family GGUF text and the pinned
 Qwen3.8 image path. The maintained Q8 product default and EdgeSymbio adoption
-are tracked separately.
+are tracked separately. It also owns the selected Qwen4 CPU components and
+their tiny fixtures. See
+[Qwen4 status](../qwen4/STATUS.md).
 
 It owns the Bonsai 2/2.5 transform-aware CPU text path and the tied-head
 PTQ1_0 CUDA text path. See [the Bonsai CPU contract](../fork-compat/BONSAI_CPU.md)
@@ -56,6 +58,40 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 - `tests/fixtures/qwen35_codename_b/inspection.json`
 - `tests/fixtures/qwen35_codename_b/reference.json`
 
+## Qwen4 additions
+
+- `candle-transformers/src/models/qwen4/mod.rs`
+- `candle-transformers/src/models/qwen4/ngram.rs`
+- `candle-transformers/src/models/qwen4/ngram_tests.rs`
+- `candle-transformers/src/models/qwen4/ple_rows.rs`
+- `candle-transformers/src/models/qwen4/ple_rows_tests.rs`
+- `candle-transformers/src/models/qwen4/layer_math.rs`
+- `candle-transformers/src/models/qwen4/ple.rs`
+- `candle-transformers/src/models/qwen4/ple_tests.rs`
+- `candle-transformers/src/models/qwen4/moe.rs`
+- `candle-transformers/src/models/qwen4/moe_tests.rs`
+- `candle-transformers/src/models/qwen4/gdn.rs`
+- `candle-transformers/src/models/qwen4/gdn_tests.rs`
+- `docs/qwen4/DISCOVERIES.md`
+- `docs/qwen4/SOURCES.md`
+- `docs/qwen4/STATUS.md`
+- `docs/qwen4/TODO.md`
+- `docs/qwen4/sources.lock.json`
+- `docs/qwen4/upstream-reuse.json`
+- `tests/fixtures/qwen4/README.md`
+- `tests/fixtures/qwen4/checkpoint-config.json`
+- `tests/fixtures/qwen4/checkpoint-ple-constants.json`
+- `tests/fixtures/qwen4/ngram-golden.json`
+- `tools/qwen4/intake.py`
+- `tools/qwen4/ngram_oracle.py`
+- `tools/qwen4/ple_oracle.py`
+- `tests/fixtures/qwen4/ple-layer-golden.json`
+- `tests/fixtures/qwen4/moe-golden.json`
+- `tools/qwen4/moe_oracle.py`
+- `tests/fixtures/qwen4/gdn-golden.json`
+- `tools/qwen4/gdn_oracle.py`
+- `tools/qwen4/test_intake.py`
+
 ## Shared paths
 
 - `.gitattributes`
@@ -75,3 +111,4 @@ The Qwen example uses the Pillow RGB resizer from `candle-vlm::image`.
 ---
 AI-edited: 2026-10-12 | agent=Codex/root | model=unknown | effort=unknown | task=maintained-models | change=implemented and verified scoped model improvements
 AI-edited: 2026-11-29 | agent=Codex/root | task=bonsai2-2b-cuda | change=register the packed CUDA text proof
+AI-edited: 2026-12-04 | agent=Codex/root | task=qwen4-ple-foundation | change=own Qwen4 integer component, fixtures and tooling

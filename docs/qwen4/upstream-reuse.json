@@ -1,0 +1,491 @@
+{
+  "schema_version": 1,
+  "review_boundary": "Pinned source and test inspection only. No upstream runtime tests or model benchmarks executed.",
+  "inference_repositories": {
+    "schema_version": 1,
+    "purpose": "Pinned inference-repository implementation and regression-test map for Candle Qwen4 work. Source review only; no upstream tests or model inference executed.",
+    "repositories": [
+      {
+        "repository": "vllm-project/vllm",
+        "commit": "a3c49484e71c8ade419e2a202c09ee28c04a00a1",
+        "commit_date_utc": "2026-12-04T04:58:12Z",
+        "scope": "Qwen4-Exp core and reference tests. Inspected native registry names are Qwen4Exp classes; official Qwen4 recipe recommends a dedicated image.",
+        "sources": [
+          {
+            "path": "vllm/models/qwen4_exp/common/hyperconnection.py",
+            "git_blob_sha": "a6a5bb3be46b12dba95270a4f6c07e9119a72fca",
+            "url": "https://github.com/vllm-project/vllm/blob/a3c49484e71c8ade419e2a202c09ee28c04a00a1/vllm/models/qwen4_exp/common/hyperconnection.py",
+            "notes": [
+              "Pure PyTorch GroupedGemmaRMSNorm and GatedResidual mix/combine are directly useful scalar/CPU algebra oracles.",
+              "Preserve FP32 normalization and (1 + weight.float()) before cast, per-stream grouping, division before SiLU, gated mean, and 2*sigmoid injection."
+            ]
+          },
+          {
+            "path": "tests/models/qwen4_exp/test_hc_ops.py",
+            "git_blob_sha": "824c8afa56ca0c89517c2d76891001cdc8438784",
+            "url": "https://github.com/vllm-project/vllm/blob/a3c49484e71c8ade419e2a202c09ee28c04a00a1/tests/models/qwen4_exp/test_hc_ops.py",
+            "notes": [
+              "Reference tests for grouped norm, gate mix, combine, combined norm, unit injection and fused kernels."
+            ]
+          },
+          {
+            "path": "tests/models/qwen4_exp/test_ple.py",
+            "git_blob_sha": "956fd311f69a172caab044aec190082c9b458064",
+            "url": "https://github.com/vllm-project/vllm/blob/a3c49484e71c8ade419e2a202c09ee28c04a00a1/tests/models/qwen4_exp/test_ple.py",
+            "notes": [
+              "_reference_ngram_ids is an independent packed-request EOS-aware hash oracle.",
+              "Candidate regressions: complete unique local row loading; shard overlap; truncated/reloaded disk table rejection; missing quant scale; dilated PLE speculative-state rollback; prefill state-window export.",
+              "These tests were inspected, not executed."
+            ]
+          },
+          {
+            "path": "tests/models/qwen4_exp/test_qsa_reference.py",
+            "git_blob_sha": "e00ed705f4134652c44de971a4bf52e0e1a3bde0",
+            "url": "https://github.com/vllm-project/vllm/blob/a3c49484e71c8ade419e2a202c09ee28c04a00a1/tests/models/qwen4_exp/test_qsa_reference.py",
+            "notes": [
+              "_qsa_mqa_paged_reference, _expand_qsa_indices_reference, _qsa_sparse_paged_attention_reference provide portable plain PyTorch semantics.",
+              "Tests cover no complete blocks, streaming compression across chunks, inert graph padding, ring capacity, rejected speculative writes, and selected sparse rows.",
+              "Existing GPU attention cases include prerelease GQA ratios; add exact target16 query/2 KV heads."
+            ]
+          },
+          {
+            "path": "vllm/models/qwen4_exp/common/ngram_embedding.py",
+            "git_blob_sha": "4ae45d6a9e62ad49360d8929802a1d23b5aa17e5",
+            "url": "https://github.com/vllm-project/vllm/blob/a3c49484e71c8ade419e2a202c09ee28c04a00a1/vllm/models/qwen4_exp/common/ngram_embedding.py",
+            "notes": [
+              "Separate embedding storage/lookup from PLE math; explicit BF16, FP8, NVFP4 row paths and host staging offer design references after baseline parity."
+            ]
+          },
+          {
+            "path": "recipes/models/Qwen/Qwen4-35B-A3B.yaml",
+            "git_blob_sha": "d476306134f366a9055715aaa498e74ca4958e25",
+            "url": "https://github.com/vllm-project/vllm/blob/a3c49484e71c8ade419e2a202c09ee28c04a00a1/recipes/models/Qwen/Qwen4-35B-A3B.yaml",
+            "notes": [
+              "Official model recipe names dedicated qwen4 NVIDIA/ROCm images; do not equate main-branch Exp registration with tested direct loading of the new checkpoint."
+            ]
+          }
+        ]
+      },
+      {
+        "repository": "sgl-project/sglang",
+        "commit": "8026581a2bae38f8dbc0fde8212a82b8f7944060",
+        "commit_date_utc": "2026-12-04T05:29:43Z",
+        "scope": "Qwen4-Exp graph, PLE host storage, QSA indexer and recent state-corruption regression fixes.",
+        "sources": [
+          {
+            "path": "python/sglang/srt/models/qwen4_exp.py",
+            "git_blob_sha": "d92771bbabdc80e27ee7e1ea73a288c491cca9a0",
+            "url": "https://github.com/sgl-project/sglang/blob/8026581a2bae38f8dbc0fde8212a82b8f7944060/python/sglang/srt/models/qwen4_exp.py",
+            "notes": [
+              "PLE request/batch state preparation and commit; uses existing Qwen3.5 primitives with explicit QSA and gated-residual extensions."
+            ]
+          },
+          {
+            "path": "python/sglang/srt/models/qwen4_exp_ple_table.py",
+            "git_blob_sha": "19664c01f2fb1543d8b6757e63d8cde6580de192",
+            "url": "https://github.com/sgl-project/sglang/blob/8026581a2bae38f8dbc0fde8212a82b8f7944060/python/sglang/srt/models/qwen4_exp_ple_table.py",
+            "notes": [
+              "CPU-testable pinned/file-backed host allocator, page prefetch and RSS trimming.",
+              "Pinned memory does not reduce total resident memory on shared-memory machines. Direct device access to pageable mappings is capability-specific; Candle should retain a checked host-row gather/stage path.",
+              "Performance comments concern a different prerelease checkpoint/hardware; not a Candle benchmark."
+            ]
+          },
+          {
+            "path": "python/sglang/srt/layers/attention/qsa/qsa_indexer.py",
+            "git_blob_sha": "c5905b7c9d6d26de509b1b89d13b3ece83bf07a5",
+            "url": "https://github.com/sgl-project/sglang/blob/8026581a2bae38f8dbc0fde8212a82b8f7944060/python/sglang/srt/layers/attention/qsa/qsa_indexer.py",
+            "notes": [
+              "Portable eager chain: FP32 mean of raw grouped keys, dtype boundary, grouped Gemma RMSNorm, RoPE from the first token's positions, then compressed-cache storage.",
+              "Keep raw incomplete-group state separate from compressed key state and full attention KV state."
+            ]
+          },
+          {
+            "path": "test/registered/kernels/ops/attention/qsa/test_qsa_indexer.py",
+            "git_blob_sha": "d62c976c5d679311ed65b54be2d04d7aa6912b25",
+            "url": "https://github.com/sgl-project/sglang/blob/8026581a2bae38f8dbc0fde8212a82b8f7944060/test/registered/kernels/ops/attention/qsa/test_qsa_indexer.py",
+            "notes": [
+              "_eager_compress_reference and fused comparison tests cover BF16/FP8 and interleaved/noninterleaved MRoPE.",
+              "Non-deterministic top-k comparisons use selected-score multisets to handle ties. Do not confuse these with exact-ID determinism."
+            ]
+          },
+          {
+            "path": "test/registered/kernels/ops/attention/qsa/test_qsa_determinism.py",
+            "git_blob_sha": "b572a2cf60125c2ae785a1549bc7a3303a958686",
+            "url": "https://github.com/sgl-project/sglang/blob/8026581a2bae38f8dbc0fde8212a82b8f7944060/test/registered/kernels/ops/attention/qsa/test_qsa_determinism.py",
+            "notes": [
+              "Deterministic mode tests stable tie handling over ragged lengths0,1,31,511,512,513,2047,2048,2049; graph replay; repeat decode; and batch-invariant sparse attention."
+            ]
+          },
+          {
+            "path": "test/registered/unit/models/test_qwen4_ple_verify.py",
+            "git_blob_sha": "e0ebb1e1d71aab940b279558c88bc9ded08ca9af",
+            "url": "https://github.com/sgl-project/sglang/blob/8026581a2bae38f8dbc0fde8212a82b8f7944060/test/registered/unit/models/test_qwen4_ple_verify.py",
+            "notes": [
+              "CPU regression fixture: padded verify/decode rows must not overwrite live n-gram or short-convolution state; highest valid request row remains live."
+            ]
+          }
+        ]
+      },
+      {
+        "repository": "ml-explore/mlx-lm",
+        "commit": "3c5fda5c25b7a0822fbd5db7d4b9223a6f9a18ca",
+        "commit_date_utc": "2026-12-01T07:50:14Z",
+        "scope": "Compact text-only qwen4_exp implementation; utils.py at this pin has no qwen4_moe alias, so this is reuse evidence rather than proof the exact new checkpoint auto-loads unchanged.",
+        "sources": [
+          {
+            "path": "mlx_lm/models/qwen4_exp/layers.py",
+            "git_blob_sha": "6b0a6c4435ef2be456da4303ef39bccc6156cdec",
+            "url": "https://github.com/ml-explore/mlx-lm/blob/3c5fda5c25b7a0822fbd5db7d4b9223a6f9a18ca/mlx_lm/models/qwen4_exp/layers.py",
+            "notes": [
+              "Compact QSAIndexer, Attention, NGramEmbedding, PLELayer, GatedResidual and DecoderLayer structure suitable as a Rust design cross-check.",
+              "N-gram history XORs EOS when stored so zero-initialized newly batched rows decode as EOS; optional optimization, not required for correctness.",
+              "QSA uses actual selected-row attention or masked dense attention on the same selected set. Below token budget, all visible keys are selected.",
+              "Beware numerical differences: grouped RMSNorm multiplies folded weights after the fast norm result, whereas HF preserves FP32 normalization and affine work before final cast."
+            ]
+          },
+          {
+            "path": "mlx_lm/models/qwen4_exp/checkpoint.py",
+            "git_blob_sha": "e13ac2f32d638d8ad4a708f986c0c1b2b3fce72c",
+            "url": "https://github.com/ml-explore/mlx-lm/blob/3c5fda5c25b7a0822fbd5db7d4b9223a6f9a18ca/mlx_lm/models/qwen4_exp/checkpoint.py",
+            "notes": [
+              "Validate rebuilt n-gram constants against checkpoint buffers; fail on mismatch.",
+              "Split fused gate_up experts as(E,2I,H), transpose conv(C,1,K)\u2192(C,K,1), handle one-plus norms separately from GDN direct-weight norm.",
+              "Repartition equal checkpoint row shards into head tables, including quantized row scales/biases. Excludes vision and MTP explicitly.",
+              "Do not copy silent skipping into a strict Candle full-support claim; use an explicit text-only admission scope."
+            ]
+          },
+          {
+            "path": "mlx_lm/models/qwen4_exp/model.py",
+            "git_blob_sha": "2cb86324a92dbb6e6652d27a4d0c17c4125eba60",
+            "url": "https://github.com/ml-explore/mlx-lm/blob/3c5fda5c25b7a0822fbd5db7d4b9223a6f9a18ca/mlx_lm/models/qwen4_exp/model.py",
+            "notes": [
+              "No extra final norm after the final gated mixer; separate attention and indexer caches;4 state slots for a PLE-bearing GDN layer.",
+              "Router excluded from quantization by model.quant_predicate."
+            ]
+          },
+          {
+            "path": "tests/test_models.py",
+            "git_blob_sha": "036245a8d75d581224248ef0c5e23de717b178be",
+            "url": "https://github.com/ml-explore/mlx-lm/blob/3c5fda5c25b7a0822fbd5db7d4b9223a6f9a18ca/tests/test_models.py",
+            "notes": [
+              "test_qwen4_exp builds a tiny4-layer model with an8-token indexer budget; compares full prefill versus cached decode beyond budget, fresh+cached batch merge, and right-padding.",
+              "Also verifies several checkpoint layouts and rejects corrupted n-gram constants."
+            ]
+          },
+          {
+            "path": "tests/models/test_qsa_sparse.py",
+            "git_blob_sha": "79df579d6b2f93c065844615567707b741675576",
+            "url": "https://github.com/ml-explore/mlx-lm/blob/3c5fda5c25b7a0822fbd5db7d4b9223a6f9a18ca/tests/models/test_qsa_sparse.py",
+            "notes": [
+              "Sparse selected attention versus masked dense oracle, selected indices versus stock indexer, fused versus gather, padding, prompt-cache save/load, and dispatch tests."
+            ]
+          }
+        ]
+      }
+    ],
+    "recent_commits": [
+      {
+        "repository": "vllm-project/vllm",
+        "commit": "44693d5111dff8a720b76311e4d81f28cb56be1d",
+        "url": "https://github.com/vllm-project/vllm/commit/44693d5111dff8a720b76311e4d81f28cb56be1d",
+        "finding": "QSA raw-key ring must hold compression ratio plus speculative tokens, rounded to a power of two, and divide the shared attention block alignment. Otherwise rejected drafts can overwrite committed keys needed to close a group."
+      },
+      {
+        "repository": "sgl-project/sglang",
+        "commit": "faa190e24a93f49150750fdb0bd3bc270f4ab254",
+        "url": "https://github.com/sgl-project/sglang/commit/faa190e24a93f49150750fdb0bd3bc270f4ab254",
+        "finding": "Separate resolved state slots from intermediate verification request rows; preserve valid maximum row and prevent padded rows from modifying live state."
+      },
+      {
+        "repository": "ml-explore/mlx-lm",
+        "commit": "d723a797ef7e2f1e4f3e47c13093914e6b56a742",
+        "url": "https://github.com/ml-explore/mlx-lm/commit/d723a797ef7e2f1e4f3e47c13093914e6b56a742",
+        "finding": "Added selected-row QSA sparse prefill and GQA support, bounded prefill score workspace, cache-aware compression, and gather/fused correctness tests."
+      }
+    ],
+    "recommendations": [
+      "Keep HF pinned modeling semantics authoritative; use inference repositories as independent algebra/cache test sources and later kernel sources.",
+      "After integer PLE core, implement small FP32 grouped RMSNorm+gated residual+PLE projection/dilated-convolution oracle; use nonzero PLE convolution weights.",
+      "Then add QSA complete-group selection, partial tail, GQA8 and chunked state equivalence with tiny budgets before full checkpoint execution.",
+      "Distinguish exact integer/token-ID proofs, numerical tensor tolerances, and generation/quality metrics.",
+      "Freeze quantization of router/indexer/norm/gates until baseline parity and per-component sensitivity measurements exist."
+    ]
+  },
+  "llama_cpp": {
+    "checked_date": "2026-12-04",
+    "model_repo": "Qwen/Qwen4-35B-A3B",
+    "model_revision": "849378c8db0d4537b7c6731738147378729d8920",
+    "llama_cpp_revision": "59b716523f1ba73be12a9f0f51eb4c072b7fa523",
+    "files": [
+      {
+        "path": "conversion/qwen4exp.py",
+        "url": "https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/conversion/qwen4exp.py",
+        "blob_sha": "409fe405c4c070f4c2f96c093e291ef4230f9aae",
+        "role": "Converter and artifact contract",
+        "symbols": [
+          "Qwen4ExpTextModel",
+          "_read_hash_constants",
+          "set_gguf_parameters",
+          "modify_tensors"
+        ],
+        "contract": "Registers Qwen4Moe/Qwen4 class names as QWEN4EXP; reads hash constants as I64; converts PLE layer IDs from one-based to zero-based; streams numerically sorted PLE shards; handles tokenizer-compat input and mandatory tensor scales.",
+        "limits": "HF EOS list selection differs from pinned Transformers; actual checkpoint EOS is scalar 248044. The selected BF16 checkpoint does not need FP8 scale paths."
+      },
+      {
+        "path": "gguf-py/gguf/tensor_mapping.py",
+        "url": "https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/gguf-py/gguf/tensor_mapping.py",
+        "blob_sha": "3fe84b7d1f338f6e092f698909c2f314316a3720",
+        "role": "Tensor names",
+        "symbols": [
+          "MODEL_ARCH.QWEN4EXP mappings"
+        ],
+        "contract": "Maps HC attention/FFN/head low-rank weights, QSA indexer norms, PLE key/value/norm/conv tensors.",
+        "limits": "Use actual checkpoint model.language_model prefix and converter normalization; do not infer mapping from Qwen3.5 names alone."
+      },
+      {
+        "path": "src/models/qwen4exp.cpp",
+        "url": "https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/src/models/qwen4exp.cpp",
+        "blob_sha": "e88a12ee933bbf379c0812b8584ff7463475718b",
+        "role": "Reference inference graph",
+        "symbols": [
+          "load_arch_hparams",
+          "load_arch_tensors",
+          "build_qsa_sel",
+          "build_ple",
+          "PLE graph input set_input"
+        ],
+        "contract": "Contains metadata validation, four-stream HC graph, hybrid GDN/QSA, PLE I64 hashing/history, learned PLE conv, expert routing, image placeholder handling and lazy-row prefetch.",
+        "limits": "Current QSA fallback builds an O(context*batch) mask and has a TODO about large compute buffer. PLE host input rejects shared tokens belonging to more than one sequence."
+      },
+      {
+        "path": "src/llama-model-loader.cpp",
+        "url": "https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/src/llama-model-loader.cpp",
+        "blob_sha": "ca75d5830c3c51d3a2145ea0ace9770abb5e698a",
+        "role": "Lazy tensor admission",
+        "symbols": [
+          "llama_model_loader::lazy_read::buft",
+          "llama_model_loader::lazy_read::add",
+          "create_tensor"
+        ],
+        "contract": "TENSOR_READ_LAZY routes large PLE tables to a CPU buffer; AUTO applies above 4 GiB; lazy byte ranges are excluded from ordinary residency.",
+        "limits": "No mmap support falls back to full load; Candle should explicitly budget/fail rather than unexpectedly allocate whole PLE table."
+      },
+      {
+        "path": "src/llama-model.cpp",
+        "url": "https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/src/llama-model.cpp",
+        "blob_sha": "4de6e71c11be00abc6d262ed5df9308ce87eb614",
+        "role": "Backend buffer and prefetch registration",
+        "symbols": [
+          "load_tensors",
+          "can_prefetch"
+        ],
+        "contract": "Registers lazy per_layer_tok_embd for prefetch; keeps lazy contexts separately mapped and handles mmap capability checks.",
+        "limits": "This is host-mapped table handling, not evidence of a GPU-resident PLE row cache."
+      },
+      {
+        "path": "src/llama-mmap.cpp",
+        "url": "https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/src/llama-mmap.cpp",
+        "blob_sha": "02e4ede7c4d69c5792fc945b96c33e499b49c7ea",
+        "role": "Platform lazy mappings",
+        "symbols": [
+          "llama_mmap::impl"
+        ],
+        "contract": "Linux excludes lazy ranges from MAP_POPULATE/prefetch and marks them random; Windows prefetches complement ranges.",
+        "limits": "Map/cold-cache/warm-cache behavior and resident memory must be measured independently on operator hardware."
+      },
+      {
+        "path": "src/llama-impl.cpp",
+        "url": "https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/src/llama-impl.cpp",
+        "blob_sha": "9c39c921c00c28821f25f1fbea75fa25e6f86169",
+        "role": "Row prefetch",
+        "symbols": [
+          "llama_prefetch_rows"
+        ],
+        "contract": "Computes packed row byte length and schedules exact selected host-memory ranges.",
+        "limits": "Use quantized row stride, not dtype-size*columns for block formats."
+      },
+      {
+        "path": "src/llama-memory-hybrid-idx.cpp",
+        "url": "https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/src/llama-memory-hybrid-idx.cpp",
+        "blob_sha": "3866d5980f37caf7cd07eeba6ff755e9a2b23580",
+        "role": "Persistent pooled key state",
+        "symbols": [
+          "kpool_layout_update",
+          "mem_idx_stale_set",
+          "kpool_rank",
+          "llama_memory_hybrid_idx_context"
+        ],
+        "contract": "Caches raw and pooled indexer keys; updates only completed or regrouped pools; invalidates pool layout after sequence copy/remove/shift/load and uses rank ordering for repeated image positions.",
+        "limits": "Port cache semantics and negative tests, not only the attention equations."
+      },
+      {
+        "path": "ggml/src/ggml-cpu/ops.cpp",
+        "url": "https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-cpu/ops.cpp",
+        "blob_sha": "d960e94c47f35158e9ce823a16446600c35ad986",
+        "role": "CPU QSA score reference",
+        "symbols": [
+          "ggml_compute_forward_lightning_indexer"
+        ],
+        "contract": "Per-head dot product, ReLU, head weight and mask; converts quantized K row on demand.",
+        "limits": "Q, weights, and output are F32; mask is F16; the K type must have a dequantizer or already be F32."
+      },
+      {
+        "path": "ggml/src/ggml-cuda/lightning-indexer.cu",
+        "url": "https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-cuda/lightning-indexer.cu",
+        "blob_sha": "b5a5b14911d1f4a410843f8ff1d05359895fe4e5",
+        "role": "CUDA QSA indexer",
+        "symbols": [
+          "ggml_cuda_lightning_indexer",
+          "ggml_cuda_lightning_indexer_supported"
+        ],
+        "contract": "Has an explicit 128-dimension, 4-head vector kernel matching the target indexer; supports F16, BF16, F32, Q4_0, Q4_1, Q5_0, Q5_1, and Q8_0 K.",
+        "limits": "Requires contiguous rows, aligned strides, 128 dimensions, and 4/16/32/64 query heads. Unsupported shapes must not be labelled accelerated."
+      },
+      {
+        "path": "ggml/src/ggml-cuda/fattn.cu",
+        "url": "https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-cuda/fattn.cu",
+        "blob_sha": "f19ed620357af4fbc2be4e3ecb2ba8d9c8d143f2",
+        "role": "CUDA sparse attention dispatch",
+        "symbols": [
+          "flash_attn_mask_to_sparse_indices",
+          "ggml_cuda_flash_attn_ext_tile_shall_use_sparse",
+          "ggml_cuda_flash_attn_ext_mma_f16_shall_use_sparse"
+        ],
+        "contract": "Compacts mask-selected keys; chooses sparse versus dense based on compute capability, dimensions, batch and KV budget.",
+        "limits": "Sparse support depends on shape, metadata, and hardware. Do not infer that every CUDA flash-attention call uses the sparse fast path. The target GQA ratio is 8; older Qwen4exp fixtures often use 12."
+      },
+      {
+        "path": "tests/test-backend-ops.cpp",
+        "url": "https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/tests/test-backend-ops.cpp",
+        "blob_sha": "520f3147080ef4358fe879f66d7e3e9cb0080613",
+        "role": "Kernel regression cases",
+        "symbols": [
+          "test_topk_qsa",
+          "test_lightning_indexer",
+          "test_flash_attn_ext",
+          "HC post gating cases"
+        ],
+        "contract": "Includes QSA selection with tied scores, incomplete KV tiles, multiple streams, quantized caches, and indexer cases with 4 heads of width 128.",
+        "limits": "Several Qwen-labelled flash-attention cases use prerelease GQA 12; add actual 16-query-head/2-KV-head GQA 8 with a 2048-token budget."
+      },
+      {
+        "path": "tests/test-llama-archs.cpp",
+        "url": "https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/tests/test-llama-archs.cpp",
+        "blob_sha": "479b5d2842dddd4ea8930033996548c6c0960da8",
+        "role": "Model/state regression patterns",
+        "symbols": [
+          "QWEN4EXP metadata fixture",
+          "check_draft_rollback",
+          "check_causal_attn_toggle"
+        ],
+        "contract": "Provides tiny PLE/hash fixtures, chunked and mixed batches, causal-attention toggling, draft rollback, serialization, and reference NMSE checks.",
+        "limits": "The generic model fixture intentionally uses top_k = 131072, selecting every key; passing it does not prove real 2048-budget selection. Tensor-split rollback coverage is explicitly excluded."
+      }
+    ],
+    "recent_merged_changes": [
+      {
+        "pr": 33626,
+        "sha": "74e7f44650e264c311e777cd894e24f9847dc050",
+        "date": "2026-12-03",
+        "purpose": "Official Qwen4 class/shape/tokenizer/chat-template admission on existing QWEN4EXP graph.",
+        "url": "https://github.com/ggml-org/llama.cpp/pull/33626",
+        "commit_url": "https://github.com/ggml-org/llama.cpp/commit/74e7f44650e264c311e777cd894e24f9847dc050"
+      },
+      {
+        "pr": 33380,
+        "sha": "7dca4a8daa01d1c040332dddd2cd236eab494e86",
+        "date": "2026-12-01",
+        "purpose": "PLE convolution layout removes unnecessary transpose, copy, and cast operations; loads the kernel as a 3D tensor.",
+        "url": "https://github.com/ggml-org/llama.cpp/pull/33380",
+        "commit_url": "https://github.com/ggml-org/llama.cpp/commit/7dca4a8daa01d1c040332dddd2cd236eab494e86"
+      },
+      {
+        "pr": 32476,
+        "sha": "d3064fddce83046ef66eded524cf00947d5166f3",
+        "date": "2026-11-17",
+        "purpose": "FP8 PLE global and block scale conversion fix; retain if FP8 artifact support added.",
+        "url": "https://github.com/ggml-org/llama.cpp/pull/32476",
+        "commit_url": "https://github.com/ggml-org/llama.cpp/commit/d3064fddce83046ef66eded524cf00947d5166f3"
+      },
+      {
+        "pr": 32483,
+        "sha": "ad9d9e8f50e6ff9a6bfbbdd3aef6d74a8428cf4e",
+        "date": "2026-11-17",
+        "purpose": "PLE table scale graph lifetime/reallocation correction.",
+        "url": "https://github.com/ggml-org/llama.cpp/pull/32483",
+        "commit_url": "https://github.com/ggml-org/llama.cpp/commit/ad9d9e8f50e6ff9a6bfbbdd3aef6d74a8428cf4e"
+      },
+      {
+        "pr": 31185,
+        "sha": "5f490d7bfe78844e6390c869454c149fd7e003a8",
+        "purpose": "Optional external PLE GGUF; converter can produce PLE-only or PLE-less outputs; --ple/--shard aliases.",
+        "url": "https://github.com/ggml-org/llama.cpp/pull/31185",
+        "commit_url": "https://github.com/ggml-org/llama.cpp/commit/5f490d7bfe78844e6390c869454c149fd7e003a8"
+      },
+      {
+        "pr": 29887,
+        "sha": "d6cf9acb25e6c657d6c6a4645ab7b69fce119995",
+        "purpose": "GPU LRU cache for host-offloaded MoE experts. Original implementation targets batches of at most 32 tokens; larger batches use normal offload. Candidate optimization after correctness.",
+        "url": "https://github.com/ggml-org/llama.cpp/pull/29887",
+        "commit_url": "https://github.com/ggml-org/llama.cpp/commit/d6cf9acb25e6c657d6c6a4645ab7b69fce119995"
+      },
+      {
+        "pr": 28770,
+        "sha": "3cf03257f219afbe7334045ff7c6a06ac68c627d",
+        "purpose": "Qwen4 sparse CUDA flash attention; original performance claims do not establish performance for the released 35B model.",
+        "url": "https://github.com/ggml-org/llama.cpp/pull/28770",
+        "commit_url": "https://github.com/ggml-org/llama.cpp/commit/3cf03257f219afbe7334045ff7c6a06ac68c627d"
+      },
+      {
+        "pr": 27941,
+        "sha": "36b10154383b60eb15baac2c7a40d2a5f784faa7",
+        "purpose": "Fixes indexer-cache sequence copies, pooled-block sequence identity, image tokens with equal positions, metadata rejection, and long-context CUDA launches.",
+        "url": "https://github.com/ggml-org/llama.cpp/pull/27941",
+        "commit_url": "https://github.com/ggml-org/llama.cpp/commit/36b10154383b60eb15baac2c7a40d2a5f784faa7"
+      }
+    ],
+    "upstream_candle": {
+      "head": "27c71477232e245c413d7f8d8ce8d466d97fe5a5",
+      "checked": "Current model directory (125 entries), code search for qwen4, PR search for qwen4, and issue search for qwen4",
+      "found_qwen4": 0,
+      "branch_listing_scope": "First 100 branches only; none named qwen4. This is not exhaustive proof about all branches."
+    },
+    "priority_tests": [
+      "Compare the 35 checkpoint I64 buffer elements with the independent pinned Transformers oracle.",
+      "Verify lazy PLE row bytes across shard boundaries; repeated rows and output order; reject padding and out-of-range IDs; bound resident memory.",
+      "Test actual QSA dimensions: 16 query heads, 2 KV heads, width 256; indexer 4 query heads, 1 KV head, width 128; compression 4; budget 2048; partial tails, ties, and multiple sequences.",
+      "Check cache copy/remove/shift/reset/save-load and draft rollback; compare prefill with incremental logits.",
+      "Use nonzero PLE convolution weights in fixtures, because zero initialization can hide a missing convolution."
+    ],
+    "benchmarks_performed": false,
+    "production_float_weight_downloaded": false,
+    "prism_codec_reference": {
+      "revision": "9470eb93d407b2f6457b18b5910e84c95a0bb041",
+      "files": [
+        {
+          "path": "ggml/src/ggml-common.h",
+          "blob_sha": "a9f22ca9e12b11181bfb17baf82f754856deb942",
+          "url": "https://github.com/PrismML-Eng/llama.cpp/blob/9470eb93d407b2f6457b18b5910e84c95a0bb041/ggml/src/ggml-common.h"
+        },
+        {
+          "path": "ggml/src/ggml-quants.c",
+          "blob_sha": "62badbae0d3ee04b4bc532090480d061c0ae00d7",
+          "url": "https://github.com/PrismML-Eng/llama.cpp/blob/9470eb93d407b2f6457b18b5910e84c95a0bb041/ggml/src/ggml-quants.c"
+        }
+      ],
+      "contracts": [
+        "PTQ1_0: 128 weights per block, 24 qs bytes, 2 qh bytes, then one FP16 scale; 28 bytes per block and 1.75 bits per weight.",
+        "PTQ1_0 is not naive consecutive base-3 packing. The qs stage interleaves 16 then 8 columns; stored bytes use ceil(base3_value * 256 / 243). Tail qh bytes represent four trits each.",
+        "PQ2_0: one FP16 scale followed by 32 bytes of 2-bit codes, 128 weights per block; code 0/1/2/3 decodes to -scale/0/scale/2*scale.",
+        "Q2_0 uses 64-weight blocks (18 bytes) and cannot be confused with PQ2_0 group 128. PTQ1_0 group 128 cannot be replaced with TQ1_0 group 256 without changing differing group scales.",
+        "Packing fidelity and the required activation Hadamard/sign-flip/model-graph transformations are distinct gates. Public runtime code does not prove a turnkey quality-preserving conversion recipe for arbitrary dense Qwen4 weights."
+      ],
+      "tests": [
+        "Use authoritative C codec byte fixtures for all 128 impulse positions, all-zero blocks, mixed signs, and adjacent blocks with unequal FP16 scales.",
+        "Exhaust all 243 canonical five-trit values and all 81 four-trit tails; test canonical byte identity and complete decode ordering.",
+        "Test FP16 scale placement and endian representation, truncated blocks, row-stride calculations, row boundaries, CPU/CUDA parity, and explicit rejection of incompatible format/group identifiers.",
+        "Test complete rotated linear operators against a high-precision reference, including activation transforms and sign flips, before testing quantization quality."
+      ]
+    }
+  }
+}

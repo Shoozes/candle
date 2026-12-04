@@ -33,3 +33,8 @@
 
 /tests/fixtures/qwen35_codename_b/*.json text eol=lf
 /tests/fixtures/qwen35_codename_b/*.md text eol=lf
+
+# Qwen4 source/fixture hashes must also survive native Windows checkout.
+/tools/qwen4/*.py text eol=lf
+/tests/fixtures/qwen4/*.json text eol=lf
+/docs/qwen4/*.json text eol=lf

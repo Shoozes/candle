@@ -11,6 +11,10 @@ No native verification or model execution is claimed by this record.
 
 ## Current phase and baseline
 
+The [Qwen4 CPU components](../qwen4/STATUS.md) passed tiny FP32 and BF16 Windows
+fixtures for the PLE layer, gated residual, routed/shared MoE and Gated
+DeltaNet. The next gate is the [CPU QSA indexer](../qwen4/TODO.md#q4-3-tiny-complete-cpu-model-and-tokenizer).
+
 The [LFM2.5-230M preservation baseline](LFM2_230M.md) passed on Windows CPU
 for the pinned safetensors and official BF16 GGUF. Each matched its own
 same-weight Transformers reference across 131,072 logits, with exact token

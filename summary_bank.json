@@ -319,15 +319,14 @@
       ]
     },
     "project_start": {
-      "description": "Small first load for project policy, product contract, current execution, status, backlog, and context routing. Load workflow__publication_provenance for publication manifests. Load workflow__fork_overlays for shared paths and cross-overlay ownership.",
+      "description": "Small first load for project policy, product contract, current execution, status, and backlog. Load workflow__context_integrity for the route index. Load workflow__publication_provenance for publication manifests. Load workflow__fork_overlays for shared paths and cross-overlay ownership.",
       "status": "active",
       "paths": [
         "AGENTS.md",
         "docs/lfm2-vl/SPEC.md",
         "docs/lfm2-vl/START_HERE.md",
         "docs/lfm2-vl/STATUS.md",
-        "docs/lfm2-vl/TODO.md",
-        "summary_bank.json"
+        "docs/lfm2-vl/TODO.md"
       ]
     },
     "feature__lfm2_text": {
@@ -1212,6 +1211,83 @@
         "tools/lfm2_moe/q2_cpu.py",
         "tools/lfm2_moe/test_prepare_packet.py",
         "tools/lfm2_moe/test_q2_cpu.py"
+      ]
+    },
+    "feature__qwen4": {
+      "description": "Qwen4-35B-A3B PLE integer foundation, pinned metadata tooling, independent fixtures and CPU implementation queue.",
+      "status": "active",
+      "paths": [
+        "candle-transformers/src/models/qwen4/mod.rs",
+        "candle-transformers/src/models/qwen4/ngram.rs",
+        "candle-transformers/src/models/qwen4/ngram_tests.rs",
+        "candle-transformers/src/models/qwen4/ple_rows.rs",
+        "candle-transformers/src/models/qwen4/ple_rows_tests.rs",
+        "docs/qwen4/DISCOVERIES.md",
+        "docs/qwen4/SOURCES.md",
+        "docs/qwen4/STATUS.md",
+        "docs/qwen4/TODO.md",
+        "docs/qwen4/sources.lock.json",
+        "docs/qwen4/upstream-reuse.json",
+        "tests/fixtures/qwen4/README.md",
+        "tests/fixtures/qwen4/checkpoint-config.json",
+        "tests/fixtures/qwen4/checkpoint-ple-constants.json",
+        "tests/fixtures/qwen4/ngram-golden.json",
+        "tools/qwen4/intake.py",
+        "tools/qwen4/ngram_oracle.py",
+        "tools/qwen4/test_intake.py"
+      ]
+    },
+    "feature__qwen4_ple_layer": {
+      "description": "Qwen4 CPU grouped RMSNorm, gated residual, PLE projection and convolution, exact reference fixtures and transactional state.",
+      "status": "active",
+      "paths": [
+        "candle-transformers/src/models/qwen4/mod.rs",
+        "candle-transformers/src/models/qwen4/layer_math.rs",
+        "candle-transformers/src/models/qwen4/ple.rs",
+        "candle-transformers/src/models/qwen4/ple_tests.rs",
+        "candle-transformers/src/models/qwen4/ngram.rs",
+        "candle-transformers/src/models/qwen4/ple_rows.rs",
+        "docs/qwen4/STATUS.md",
+        "docs/qwen4/TODO.md",
+        "docs/qwen4/SOURCES.md",
+        "tests/fixtures/qwen4/README.md",
+        "tests/fixtures/qwen4/ple-layer-golden.json",
+        "tools/qwen4/ngram_oracle.py",
+        "tools/qwen4/ple_oracle.py"
+      ]
+    },
+    "feature__qwen4_moe": {
+      "description": "Qwen4 CPU routed and shared MoE, precision and cutoff tie policy, fused checkpoint tensors, and pinned reference fixture.",
+      "status": "active",
+      "paths": [
+        "candle-transformers/src/models/qwen4/mod.rs",
+        "candle-transformers/src/models/qwen4/layer_math.rs",
+        "candle-transformers/src/models/qwen4/moe.rs",
+        "candle-transformers/src/models/qwen4/moe_tests.rs",
+        "docs/qwen4/STATUS.md",
+        "docs/qwen4/TODO.md",
+        "docs/qwen4/SOURCES.md",
+        "tests/fixtures/qwen4/README.md",
+        "tests/fixtures/qwen4/moe-golden.json",
+        "tools/qwen4/moe_oracle.py"
+      ]
+    },
+    "feature__qwen4_gdn": {
+      "description": "Qwen4 CPU Gated DeltaNet, causal QKV convolution, grouped recurrence, output gate, bounded independent caches and pinned reference traces.",
+      "status": "active",
+      "paths": [
+        "candle-transformers/src/models/qwen4/mod.rs",
+        "candle-transformers/src/models/qwen4/gdn.rs",
+        "candle-transformers/src/models/qwen4/gdn_tests.rs",
+        "candle-transformers/src/models/qwen4/layer_math.rs",
+        "docs/qwen4/STATUS.md",
+        "docs/qwen4/TODO.md",
+        "docs/qwen4/SOURCES.md",
+        "tests/fixtures/qwen4/README.md",
+        "tests/fixtures/qwen4/gdn-golden.json",
+        "tools/qwen4/gdn_oracle.py",
+        "tools/qwen4/moe_oracle.py",
+        "tools/qwen4/ngram_oracle.py"
       ]
     }
   },

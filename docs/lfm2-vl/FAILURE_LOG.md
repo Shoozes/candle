@@ -1428,6 +1428,14 @@ only its named staging file/directory, and publishes the final report only after
 retained-handle/path rechecks. Keep these controls in the native gate when adding
 writers; see the dated `HISTORY.md` record for current source and evidence.
 
+The Qwen4 intake review at `4ceed120` found a second failure mode. A file
+created after preflight made the writer return success without reading it.
+The fix uses an exclusive link for metadata, headers and reports, then
+accepts a competing file only if its bytes match. The test
+`test_audit_output_that_appears_at_publication_is_checked` covers matching
+and conflicting outputs. The offline replay also rejected competing
+metadata and header files. [Replay](D:/Compact_Evidence/candle/runs/qwen4-ple-review-20261204/replay-intake.log).
+
 **Decision rationale:** These primitives keep final evidence invisible until
 complete, make collision refusal part of the committing operation, add no
 dependency, and preserve every competing owner path. Replacement remains

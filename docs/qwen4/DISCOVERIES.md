@@ -1,0 +1,44 @@
+# Qwen4 discoveries and regression obligations
+
+Load this file before repeating architecture or compression experiments.
+Each entry distinguishes local proof from inspected external implementation.
+The [source map](upstream-reuse.json) identifies exact upstream files/commits;
+the [status](STATUS.md) states which Candle behavior is actually qualified.
+
+| Finding | Context and evidence | Consequence / retained test |
+| --- | --- | --- |
+| Hash constants require exact I64 | All 35 values were read from the pinned checkpoint; derived helper values match | Never route them through F32. Fixture includes a deliberately wrong F32-cast control |
+| PLE EOS differs from generation-stop inventory | Text config hash EOS is 248044; generation may also stop on 248046 | Current EOS sees preceding history; only later tokens reset. Test both IDs, consecutive EOS, split chunks and explicit reset |
+| PLE layer IDs are one-indexed | Checkpoint `[2]` maps to decoder index1, PLE ordinal0 | Ordinal affects constants; retain hypothetical ordinal1 negative control |
+| Padding rows are not legal lookup results | 160003086 logical rows versus160003584 physical rows | Reject all498 padded rows, including the first; test u64 overflow and every shard boundary |
+| Tensor order is not numeric shard order | Real shard2's data start differs from `2 * shard_bytes` because lexical names interleave10/11 | Use numeric shard IDs with actual header offsets; never reconstruct physical offsets from name order |
+| Huge table does not imply huge per-token payload | PLE holds40,960,917,504 BF16 bytes;16 selected rows total4096 bytes | Add bounded lazy row access and explicit cache metrics. No speed/RSS claim until measured |
+| Qwen4 normalization is not one uniform RMSNorm | Pinned HF: grouped norms use FP32 `(1+w)`; GDN gated norm uses direct weight | Keep distinct APIs/fixtures and preserve cast order; MLX folding may change low-precision rounding |
+| QSA must select keys in the test | llama.cpp's model fixture deliberately uses top_k131072; some backend tests use prerelease GQA12 | Tiny selection budget plus actualGQA8 fixtures must exceed budget and compare selected attention |
+| Compression needs raw unrotated indexer keys | Pinned HF/SGLang eager reference averages complete groups in FP32 before cast/norm/group-start RoPE | Do not pool already-rotated keys. Keep unfinished tail and raw cache independently testable |
+| Zero PLE convolution can hide a missing implementation | Inspected official reference test randomizes convolution weights | Use nonzero convolution fixtures before claiming full PLE parity |
+| Cache bugs are model errors | vLLM44693d51 fixes speculative raw-key ring overwrite; SGLangfaa190e2 fixes padded verify-row state corruption | Preserve rejected-draft rollback and padded-row isolation tests when adding MTP/batching |
+| A compatibility chat template is not token-ID parity | Official tokenizer README and source distinguish literal protocol-looking user text | Preserve exact tokenizer IDs, not only rendered prompt text |
+| Existing Exp graph does not prove official auto-loading | Pinned MLX lacks the new model-type alias; vLLM recipe names dedicated images | Adapt architecture deliberately and verify actual config/tensor prefixes; do not copy release claims |
+| Cross-platform text conversion can invalidate proof hashes | Source review caught Python newline output and Git autocrlf effects | Scoped LF attributes, byte writes and exact output-digest replay are required |
+| Reproduction must preserve earlier evidence | Review caught unconditional constants/output replacement | Complete cached fetch uses no network; mismatched cache/output fails and leaves prior bytes intact |
+
+## Rejected assumptions
+
+Do not alias this checkpoint to the dense Qwen3.5 graph. Do not claim CUDA
+qualification from moving projection tensors to a GPU while unmeasured state
+operations remain on the host. Do not treat short below-budget attention tests
+as sparse-selection proof. Do not equate top-k active parameters with resident
+storage. Do not treat an arbitrary PTQ1/PQ2 export as a quality-preserving Bonsai
+conversion. None of those assumptions has local supporting model evidence.
+
+## Recording the next result
+
+Add findings with the source/model revision, backend/dtype, input/context shape,
+command or fixture, observed outcome, failure condition, and the next test that
+would change the conclusion. Negative results remain searchable. Keep raw run
+artifacts out of the source tree and link their exact receipts from status.
+Do not replace a historical receipt with a later source label.
+
+---
+AI-edited: 2026-12-04 | agent=Codex/root | task=qwen4-ple-foundation | change=retain context-bound findings and failure controls

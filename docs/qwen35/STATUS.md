@@ -2,6 +2,14 @@
 
 ## Scope and current state
 
+### Qwen4 source work (2026-12-04)
+
+[Qwen4-35B-A3B](../qwen4/STATUS.md) is selected under this overlay with its own
+model namespace and source pins. Tiny Windows CPU fixtures cover PLE hashing,
+bounded BF16 row reads, the PLE layer, gated residual, routed/shared MoE
+and Gated DeltaNet. The [focused queue](../qwen4/TODO.md) starts with the CPU QSA indexer.
+Full-model CPU and GPU qualification remain open.
+
 ### Bonsai 2 2B PTQ1_0 CUDA
 
 The pinned Bonsai 2 checkpoint passed the Windows CPU comparison before the

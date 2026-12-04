@@ -133,7 +133,13 @@ is qualified for 512 positions and 256 image rows on this Windows CPU and RTX
 4090. [Completed work](../qwen35/HISTORY.md#2026-11-29-qwen38-practical-context-and-image-profile).
 
 Multi-image, image append, CUDA-resident projection, broader host support and
-additional checkpoints or formats follow separate scope decisions. Qwen4 stays parked.
+additional checkpoints or formats follow separate scope decisions.
+
+### Separate batch — Qwen4 CPU QSA indexer
+
+The CPU Gated DeltaNet passed tiny FP32 and BF16 fixtures.
+The [next gate](../qwen4/TODO.md#q4-3-tiny-complete-cpu-model-and-tokenizer)
+covers pooled raw keys, group-start RoPE, incomplete tails and token selection.
 
 The selected implementation is [LFM2-MoE](../lfm2-moe/TODO.md): native and GGUF
 support, CPU/CUDA fixture proof and an opt-in Edge adapter. Its independent queue
