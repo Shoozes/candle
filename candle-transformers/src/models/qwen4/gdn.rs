@@ -1,6 +1,9 @@
 //! Qwen4 CPU Gated DeltaNet for one unpadded sequence.
 
-use super::layer_math::{check_cpu_tensor, cpu_zeros, linear, ordered_inverse_l2, sigmoid, silu};
+use super::layer_math::{
+    check_cpu_tensor, cpu_zeros, grouped_variance, linear, ordered_inverse_l2, sigmoid, silu,
+    Geometry,
+};
 use candle::{bail, DType, Device, Error, Result, Tensor};
 
 use super::bf16_projection::Projection;
@@ -57,6 +60,8 @@ pub struct Layer {
     norm: Tensor,
     out: Projection,
     released_bf16: bool,
+    ordered_prefill_norm: bool,
+    ordered_cached_query: bool,
 }
 
 /// Inference state uses a fixed ShortConv tail and an independent FP32 matrix
@@ -66,6 +71,7 @@ pub struct State<'a> {
     layer: &'a Layer,
     conv: Tensor,
     recurrent: Tensor,
+    has_history: bool,
 }
 
 pub(super) type Cache = (Tensor, Tensor);
@@ -172,7 +178,14 @@ impl Layer {
                 Projection::matmul(&weights.out)?
             },
             released_bf16,
+            ordered_prefill_norm: false,
+            ordered_cached_query: false,
         })
+    }
+
+    pub(super) fn with_ordered_prefill_norm(mut self, enabled: bool) -> Self {
+        self.ordered_prefill_norm = self.released_bf16 && enabled;
+        self
     }
 
     pub fn start(&self) -> Result<State<'_>> {
@@ -185,6 +198,7 @@ impl Layer {
                 DType::F32,
                 &Device::Cpu,
             )?,
+            has_history: false,
         })
     }
 
@@ -193,23 +207,34 @@ impl Layer {
             layer: self,
             conv,
             recurrent,
+            has_history: true,
         }
     }
 
-    fn grouped_qk(&self, projected: &Tensor, query: bool) -> Result<Tensor> {
+    // The pinned CPU cached query uses a rounded FP32 norm and true division.
+    pub(super) fn with_ordered_cached_query(mut self, enabled: bool) -> Self {
+        self.ordered_cached_query = self.released_bf16 && enabled;
+        self
+    }
+
+    fn grouped_qk(&self, projected: &Tensor, query: bool, cached_decode: bool) -> Result<Tensor> {
         let c = self.config;
         let tokens = projected.dim(0)?;
         let rows = projected
             .to_dtype(DType::F32)?
             .reshape((tokens, c.key_heads, c.key_width))?;
         // The prefill query norm affects reads, while the key norm also updates the cache.
+        let ordered_query = query && cached_decode && self.ordered_cached_query;
         let norm = ordered_inverse_l2(
             &rows,
             c.key_width,
-            self.released_bf16 && query && tokens > 1,
+            self.released_bf16 && (tokens > 1 || (!query && cached_decode) || ordered_query),
         )?;
         let rows = rows.broadcast_mul(&norm)?;
-        let rows = if query {
+        let rows = if ordered_query {
+            let scale = Tensor::new((c.key_width as f64).sqrt() as f32, &Device::Cpu)?;
+            rows.broadcast_div(&scale)?
+        } else if query {
             (rows / (c.key_width as f64).sqrt())?
         } else {
             rows
@@ -240,7 +265,18 @@ impl Layer {
         let c = self.config;
         let input = attention.reshape(((), c.value_width))?;
         // The reference casts the normalized vector before applying the direct weight.
-        let weighted = candle_nn::ops::rms_norm_slow(&input, &self.norm, c.rms_epsilon)?;
+        let weighted = if self.ordered_prefill_norm && attention.dim(0)? > 1 {
+            let promoted = input.to_dtype(DType::F32)?;
+            let geometry = Geometry::new(1, c.value_width, input.dtype())?;
+            let variance = grouped_variance(&promoted.unsqueeze(1)?, geometry, true)?.squeeze(1)?;
+            let sigma = (variance + c.rms_epsilon as f64)?.sqrt()?;
+            promoted
+                .broadcast_div(&sigma)?
+                .to_dtype(input.dtype())?
+                .broadcast_mul(&self.norm)?
+        } else {
+            candle_nn::ops::rms_norm_slow(&input, &self.norm, c.rms_epsilon)?
+        };
         let z = z.reshape(((), c.value_width))?.to_dtype(DType::F32)?;
         let gate = match c.output_gate {
             OutputGate::Sigmoid => sigmoid(&z)?,
@@ -311,10 +347,12 @@ impl State<'_> {
         let conv = silu(&conv)?.squeeze(0)?.t()?;
         observe("shortconv", &conv);
 
-        let q = layer.grouped_qk(&conv.narrow(1, 0, layer.key_features)?, true)?;
+        let cached_decode = layer.released_bf16 && self.has_history && tokens == 1;
+        let q = layer.grouped_qk(&conv.narrow(1, 0, layer.key_features)?, true, cached_decode)?;
         let k = layer.grouped_qk(
             &conv.narrow(1, layer.key_features, layer.key_features)?,
             false,
+            cached_decode,
         )?;
         let v = conv
             .narrow(1, 2 * layer.key_features, layer.value_features)?
@@ -326,7 +364,15 @@ impl State<'_> {
         let (attention, recurrent) = if layer.released_bf16 && tokens > 1 {
             prefill::scan(&self.recurrent, &q, &k, &v, &beta, &log_decay)?
         } else {
-            scan(&self.recurrent, &q, &k, &v, &beta, &log_decay.exp()?)?
+            scan(
+                &self.recurrent,
+                &q,
+                &k,
+                &v,
+                &beta,
+                &log_decay.exp()?,
+                cached_decode,
+            )?
         };
         let attention = attention.to_dtype(layer.dtype)?;
         observe("attention", &attention);
@@ -342,6 +388,7 @@ impl State<'_> {
             .force_contiguous()?;
         self.conv = next_conv;
         self.recurrent = recurrent.detach();
+        self.has_history = true;
         Ok(output)
     }
 }
@@ -356,22 +403,66 @@ fn scan(
     value: &Tensor,
     beta: &Tensor,
     decay: &Tensor,
+    cached_decode: bool,
 ) -> Result<(Tensor, Tensor)> {
     let tokens = query.dim(0)?;
     let mut state = initial.clone();
     let mut outputs = Vec::new();
+    let reduce = |tensor: Tensor| {
+        if cached_decode {
+            decode_sum(&tensor)
+        } else {
+            tensor.sum(1)
+        }
+    };
     outputs.try_reserve_exact(tokens).map_err(Error::wrap)?;
     for token in 0..tokens {
         let k = key.get(token)?.unsqueeze(2)?;
         let q = query.get(token)?.unsqueeze(2)?;
         state = state.broadcast_mul(&decay.get(token)?.unsqueeze(1)?.unsqueeze(2)?)?;
-        let prediction = state.broadcast_mul(&k)?.sum(1)?;
+        let prediction = reduce(state.broadcast_mul(&k)?)?;
         let delta =
             (value.get(token)? - prediction)?.broadcast_mul(&beta.get(token)?.unsqueeze(1)?)?;
         state = state.add(&k.broadcast_mul(&delta.unsqueeze(1)?)?)?;
-        outputs.push(state.broadcast_mul(&q)?.sum(1)?);
+        outputs.push(reduce(state.broadcast_mul(&q)?)?);
     }
     Ok((Tensor::stack(&outputs, 0)?, state))
+}
+
+// The pinned PyTorch CPU outer reduction sums contiguous output columns in
+// panels of 16 key rows before adding panel totals. Use this first cascade
+// level for complete vector groups and up to 16 panels.
+fn decode_sum(input: &Tensor) -> Result<Tensor> {
+    const PANEL: usize = 16;
+    let (heads, keys, columns) = input.dims3()?;
+    if !(PANEL..=PANEL * PANEL).contains(&keys)
+        || !keys.is_multiple_of(PANEL)
+        || columns == 0
+        || !columns.is_multiple_of(64)
+        || input.track_op()
+    {
+        return input.sum(1);
+    }
+    let values = input.flatten_all()?.to_vec1::<f32>()?;
+    let mut output = vec![0f32; heads * columns];
+    let mut partial = vec![0f32; columns];
+    for (matrix, row) in values
+        .chunks_exact(keys * columns)
+        .zip(output.chunks_exact_mut(columns))
+    {
+        for panel in matrix.chunks_exact(PANEL * columns) {
+            partial.fill(0.0);
+            for terms in panel.chunks_exact(columns) {
+                for (acc, &term) in partial.iter_mut().zip(terms) {
+                    *acc += term;
+                }
+            }
+            for (total, &part) in row.iter_mut().zip(&partial) {
+                *total += part;
+            }
+        }
+    }
+    Tensor::from_vec(output, (heads, columns), input.device())
 }
 
 fn shape_overflow() -> Error {

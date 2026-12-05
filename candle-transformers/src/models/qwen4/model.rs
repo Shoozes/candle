@@ -64,6 +64,7 @@ impl Weights {
         prefix: &str,
         combine: bool,
         released: bool,
+        ordered_prefill_down: bool,
     ) -> Result<GatedResidual> {
         let norm = self.take(prefix, "hc_norm.weight")?;
         let down = self.take(prefix, "input_mix_weight_down.weight")?;
@@ -79,7 +80,7 @@ impl Weights {
             .transpose()?;
         let norm = GroupedRmsNorm::new(c.hc_count, c.hidden_size, &norm, c.rms_norm_eps)?;
         if released {
-            GatedResidual::new_released(norm, &down, &up, inject.as_ref())
+            GatedResidual::new_released(norm, &down, &up, inject.as_ref(), ordered_prefill_down)
         } else {
             GatedResidual::new(norm, &down, &up, inject.as_ref())
         }
@@ -104,23 +105,31 @@ impl Weights {
         }
     }
 
-    fn selected<L>(&mut self, prefix: &str, c: &Config<L>) -> Result<attention::Layer> {
-        attention::Layer::new(
-            c.attention(),
-            attention::Weights {
-                query_gate: self.take(prefix, "q_proj.weight")?,
-                key: self.take(prefix, "k_proj.weight")?,
-                value: self.take(prefix, "v_proj.weight")?,
-                output: self.take(prefix, "o_proj.weight")?,
-                query_norm: self.take(prefix, "q_norm.weight")?,
-                key_norm: self.take(prefix, "k_norm.weight")?,
-                indexer: qsa::Weights {
-                    query_key: self.take(prefix, "indexer.index_qk_proj.weight")?,
-                    query_norm: self.take(prefix, "indexer.q_layernorm.weight")?,
-                    key_norm: self.take(prefix, "indexer.k_layernorm.weight")?,
-                },
+    fn selected<L>(
+        &mut self,
+        prefix: &str,
+        c: &Config<L>,
+        released_bf16: bool,
+        ordered_input: bool,
+    ) -> Result<attention::Layer> {
+        let weights = attention::Weights {
+            query_gate: self.take(prefix, "q_proj.weight")?,
+            key: self.take(prefix, "k_proj.weight")?,
+            value: self.take(prefix, "v_proj.weight")?,
+            output: self.take(prefix, "o_proj.weight")?,
+            query_norm: self.take(prefix, "q_norm.weight")?,
+            key_norm: self.take(prefix, "k_norm.weight")?,
+            indexer: qsa::Weights {
+                query_key: self.take(prefix, "indexer.index_qk_proj.weight")?,
+                query_norm: self.take(prefix, "indexer.q_layernorm.weight")?,
+                key_norm: self.take(prefix, "indexer.k_layernorm.weight")?,
             },
-        )
+        };
+        if released_bf16 {
+            attention::Layer::new_released(c.attention(), weights, ordered_input)
+        } else {
+            attention::Layer::new(c.attention(), weights)
+        }
     }
 
     fn expert_weights<D>(
@@ -289,9 +298,12 @@ impl Model {
                     &config,
                     false,
                 )?)),
-                LayerKind::IndexedAttention => Branch::Indexed(Box::new(
-                    weights.selected(&format!("{prefix}self_attn."), &config)?,
-                )),
+                LayerKind::IndexedAttention => Branch::Indexed(Box::new(weights.selected(
+                    &format!("{prefix}self_attn."),
+                    &config,
+                    false,
+                    false,
+                )?)),
             };
             let mlp = format!("{prefix}mlp.");
             let (top_k, renormalize) = (config.num_experts_per_tok, config.norm_topk_prob);
@@ -311,6 +323,7 @@ impl Model {
                     &format!("{prefix}attn_hyper_connection."),
                     true,
                     false,
+                    false,
                 )?,
                 experts,
                 expert_mix: weights.mix(
@@ -318,11 +331,12 @@ impl Model {
                     &format!("{prefix}mlp_hyper_connection."),
                     true,
                     false,
+                    false,
                 )?,
             });
         }
         let ple = weights.ple("layers.1.ple.", &config, false)?;
-        let mixer = weights.mix(&config, "hyper_connection_mixer.", false, false)?;
+        let mixer = weights.mix(&config, "hyper_connection_mixer.", false, false, false)?;
         if let Some(name) = weights.0.keys().min() {
             bail!("qwen4 tiny text: unexpected tensor {name}")
         }

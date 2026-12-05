@@ -1,6 +1,7 @@
 //! CPU grouped-query attention over the tokens selected by the QSA indexer.
 
-use super::layer_math::{check_cpu_tensor, linear, sigmoid, GroupedRmsNorm};
+use super::bf16_projection::Projection;
+use super::layer_math::{check_cpu_tensor, sigmoid, GroupedRmsNorm};
 use super::qsa;
 use candle::{bail, DType, Device, Error, Result, Tensor};
 
@@ -27,10 +28,10 @@ pub struct Layer {
     config: Config,
     dtype: DType,
     query_width: usize,
-    query_gate: Tensor,
-    key: Tensor,
-    value: Tensor,
-    output: Tensor,
+    query_gate: Projection,
+    key: Projection,
+    value: Projection,
+    output: Projection,
     query_norm: GroupedRmsNorm,
     key_norm: GroupedRmsNorm,
     indexer: qsa::Indexer,
@@ -76,6 +77,28 @@ impl Cache {
 
 impl Layer {
     pub fn new(config: Config, weights: Weights) -> Result<Self> {
+        Self::build(config, weights, false, false)
+    }
+
+    pub(super) fn new_released(
+        config: Config,
+        weights: Weights,
+        ordered_input: bool,
+    ) -> Result<Self> {
+        Self::build(
+            config,
+            weights,
+            cfg!(all(target_os = "windows", target_arch = "x86_64")),
+            ordered_input,
+        )
+    }
+
+    fn build(
+        config: Config,
+        weights: Weights,
+        ordered_output: bool,
+        ordered_input: bool,
+    ) -> Result<Self> {
         let c = config;
         let h = c.indexer.hidden;
         let dtype = weights.query_gate.dtype();
@@ -119,16 +142,17 @@ impl Layer {
         if weights.indexer.query_key.dtype() != dtype {
             bail!("qwen4 attention: indexer and attention dtypes differ")
         }
-        let projection = |weight: Tensor| weight.to_dtype(DType::F32)?.t();
+        let projection =
+            |weight: &Tensor| Projection::ordered(weight, ordered_output && ordered_input);
         let norm = |weight| GroupedRmsNorm::new(1, c.head_width, weight, c.indexer.rms_epsilon);
         Ok(Self {
             config,
             dtype,
             query_width,
-            query_gate: projection(weights.query_gate)?,
-            key: projection(weights.key)?,
-            value: projection(weights.value)?,
-            output: projection(weights.output)?,
+            query_gate: projection(&weights.query_gate)?,
+            key: projection(&weights.key)?,
+            value: projection(&weights.value)?,
+            output: Projection::ordered(&weights.output, ordered_output)?,
             query_norm: norm(&weights.query_norm)?,
             key_norm: norm(&weights.key_norm)?,
             indexer: qsa::Indexer::new(c.indexer, weights.indexer)?,
@@ -192,8 +216,10 @@ impl State<'_> {
         let mut next_indexer = self.indexer.clone();
         let ids = next_indexer.forward(hidden, cos, sin)?;
         observe("selected_ids", &ids)?;
-        let qg =
-            linear(hidden, &layer.query_gate)?.reshape((n, c.query_heads, c.head_width * 2))?;
+        let qg = layer
+            .query_gate
+            .forward(hidden)?
+            .reshape((n, c.query_heads, c.head_width * 2))?;
         let query = qg.narrow(2, 0, c.head_width)?.reshape(((), c.head_width))?;
         let gate = qg
             .narrow(2, c.head_width, c.head_width)?
@@ -202,7 +228,7 @@ impl State<'_> {
             .query_norm
             .forward(&query)?
             .reshape((n, c.query_heads, c.head_width))?;
-        let key = linear(hidden, &layer.key)?.reshape(((), c.head_width))?;
+        let key = layer.key.forward(hidden)?.reshape(((), c.head_width))?;
         let key = layer
             .key_norm
             .forward(&key)?
@@ -213,7 +239,10 @@ impl State<'_> {
         let sin = sin.unsqueeze(1)?;
         let query = qsa::rotate(&query, &cos, &sin, c.indexer.rotary_width)?;
         let key = qsa::rotate(&key, &cos, &sin, c.indexer.rotary_width)?;
-        let value = linear(hidden, &layer.value)?.reshape((n, c.kv_heads, c.head_width))?;
+        let value = layer
+            .value
+            .forward(hidden)?
+            .reshape((n, c.kv_heads, c.head_width))?;
         let append = |new: Tensor, old: Option<&Tensor>| -> Result<Tensor> {
             let all = match old {
                 Some(old) => Tensor::cat(&[old, &new], 0)?,
@@ -238,7 +267,7 @@ impl State<'_> {
         observe("context", &context)?;
         let context = context.mul(&sigmoid(&gate)?)?;
         observe("gated", &context)?;
-        let output = linear(&context, &layer.output)?;
+        let output = layer.output.forward(&context)?;
         self.kv = Some(next_kv);
         self.indexer = next_indexer;
         Ok(output)

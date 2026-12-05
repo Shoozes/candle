@@ -5,7 +5,7 @@ use fancy_regex::Regex;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{BinaryHeap, HashMap};
 use std::io::Read;
 use std::path::Path;
 
@@ -28,6 +28,7 @@ const PATTERN: &str = concat!(
 
 pub struct Tokenizer {
     ranks: HashMap<Vec<u8>, u32>,
+    token_bytes: Vec<Vec<u8>>,
     specials: HashMap<String, u32>,
     regex: Regex,
 }
@@ -54,6 +55,7 @@ impl Tokenizer {
             .as_object()
             .ok_or_else(|| invalid("missing special tokens"))?;
         let mut specials = HashMap::new();
+        let mut token_bytes = vec![Vec::new(); VOCAB as usize];
         for id in BASE..VOCAB {
             let entry = defined.get(&id.to_string());
             let content = match entry {
@@ -63,13 +65,13 @@ impl Tokenizer {
                     .to_owned(),
                 None => format!("<|reserved_token_{id}|>"),
             };
-            if content.is_empty() || specials.insert(content, id).is_some() {
+            if content.is_empty() || specials.insert(content.clone(), id).is_some() {
                 bail!("qwen4 tokenizer: empty or duplicate special token")
             }
+            token_bytes[id as usize] = content.into_bytes();
         }
         let regex = Regex::new(PATTERN).map_err(Error::wrap)?;
         let mut table = HashMap::with_capacity(BASE as usize);
-        let mut ids = HashSet::with_capacity(BASE as usize);
         for line in std::str::from_utf8(&ranks).map_err(Error::wrap)?.lines() {
             let (encoded, rank) = line
                 .split_once(' ')
@@ -78,17 +80,19 @@ impl Tokenizer {
             let bytes = base64(encoded)?;
             if rank >= BASE
                 || bytes.is_empty()
-                || !ids.insert(rank)
-                || table.insert(bytes, rank).is_some()
+                || !token_bytes[rank as usize].is_empty()
+                || table.insert(bytes.clone(), rank).is_some()
             {
                 bail!("qwen4 tokenizer: invalid or duplicate BPE rank")
             }
+            token_bytes[rank as usize] = bytes;
         }
         if table.len() != BASE as usize || (0..=255).any(|byte| !table.contains_key(&[byte][..])) {
             bail!("qwen4 tokenizer: incomplete byte vocabulary")
         }
         Ok(Self {
             ranks: table,
+            token_bytes,
             specials,
             regex,
         })
@@ -105,6 +109,20 @@ impl Tokenizer {
             self.encode_segment(&text, control, &mut output)?;
         }
         Ok(output)
+    }
+
+    /// Decode after concatenating token bytes so split UTF-8 sequences survive.
+    /// Like the publisher tokenizer, replace incomplete UTF-8 with U+FFFD.
+    pub fn decode(&self, tokens: &[u32]) -> Result<String> {
+        let mut bytes = Vec::new();
+        for &token in tokens {
+            let value = self
+                .token_bytes
+                .get(token as usize)
+                .ok_or_else(|| invalid("token to decode is outside the vocabulary"))?;
+            bytes.extend_from_slice(value);
+        }
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
     fn encode_segment(&self, mut text: &str, control: bool, output: &mut Vec<u32>) -> Result<()> {

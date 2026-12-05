@@ -299,7 +299,7 @@ fn released_sparse_probe(q8: Option<&Path>) -> Result<()> {
         + matmul_storage(&block.shared_router)
         + match &block.shared_down {
             SharedDown::Dense(down) => down.elem_count() * 4,
-            SharedDown::Packed(_) | SharedDown::AccurateBf16(_) => {
+            SharedDown::Packed(_) | SharedDown::OrderedBf16(_) => {
                 unreachable!("the reference probe uses FP32 shared projection storage")
             }
         };

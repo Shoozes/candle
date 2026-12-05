@@ -13,8 +13,9 @@ Released BF16 CPU qualification covers one Gated DeltaNet layer and one
 layer each of routed/shared MoE and indexed attention. The released layer-39
 shared-expert branch has mixed BF16 and packed Q8_0 CPU proof. The released
 Safetensors checkpoint matches all six publisher top tokens on Windows
-BF16 CPU for both `5+1` and `3+2+1`. Full-logit parity, generation, full GGUF
-loading and CUDA remain open.
+BF16 CPU for both `5+1` and `3+2+1`. The bounded Windows CPU prompt example is qualified in BF16 and with one
+persisted layer-39 Q8_0 shared-down projection. Full GGUF loading, wider CPU
+profiles and CUDA remain open.
 
 ## Implemented
 
@@ -434,6 +435,137 @@ The layer-14-only control returned `5+1` peak 0.5625, fifth token 198. `3+2+1` p
 Both experiments preserved the layer-0 witness and exact reset.
 The experimental runtime patches stay in scratch while the frozen CPU gate is open.
 
+### Released CPU arithmetic and shared-down storage
+
+Qwen4 selects released arithmetic from the admitted checkpoint profile.
+The independent shared-down storage choice dispatches the packed Q8_0
+matmul while leaving routed and other BF16 operations on the released
+arithmetic path. The six-token diagnostic packs the shared weights from authenticated BF16
+weights on every forward. Prompt generation can instead load the pinned
+persisted layer-39 weight described below.
+
+A clean Windows x64 replay at the published `17b1df7a` base plus the local
+repair authenticated all 33 shards. Each BF16 forward dispatched zero packed
+matmuls and reproduced the accepted whole logits, logical cache hashes and
+layer-0 witness exactly. Each Q8 forward dispatched 40 native shared-down
+matmuls. Both modes reproduced their own logits and caches on reset.
+Matched initial layer-0 attention input, attention residual and expert IDs
+were bit-exact between modes.
+
+| Schedule | BF16 max error vs tie-normalized publisher | Q8 max error vs tie-normalized publisher | Q8 max error vs BF16 |
+| --- | ---: | ---: | ---: |
+| `5+1` | 0.625 | 0.625 | 0.5625 |
+| `3+2+1` | 0.451171875 | 0.59375 | 0.484375 |
+
+Both produced `[25, 271, 6065, 3296, 198, 198]`. The Q8 `5+1` fifth
+position chose 198 on a logit tie with 3296. The Q8 split error exceeds
+the BF16 ceiling. The original publisher without tie normalization is
+retained separately in the receipt. Peak Job memory was 3.02 GiB in both
+modes with verified cleanup. Peak booked weight staging was 3,076,571,136
+bytes and peak transactional cache was 130,301,968 bytes. Workspace used
+the existing 512 MiB reservation and known-buffer accounting. The Job peak
+includes allocator scratch, for which the run did not measure a separate
+peak. [Windows arithmetic and dispatch receipt](D:/Compact_Evidence/candle/runs/qwen4-q8-arithmetic-20261205/closeout.json).
+
+The accepted BF16 profile, layer-14-only experiment and layer-22/23
+experiment have separate replay identities. Reconstructing both experimental
+patches reproduced their exact trees. The layer-22 probe reproduced all 48
+retained tensors and matched the publisher mixer at position 1 for both
+schedules. The first connected layer-22/23 diagnostic selected 3296 fifth on
+`3+2+1`. [Source and replay lineage](D:/Compact_Evidence/candle/runs/qwen4-q8-arithmetic-20261205/lineage.json).
+
+### Bounded BF16 CPU parity
+
+The sealed Windows candidate at tree
+`7fe933c65b14b84888e545c6ffab17cc00602794` passed the six-token CPU gate.
+The ordered attention mix-down fixed the layer-29 input on the first split
+chunk. Ordered Q/gate, key and value projections fixed the separate
+layer-15 split tail. The layer-17 routed down projection and layer-13
+cached query scale fixed the next reproduced boundaries. The latter now
+matches the publisher's normalization order and FP32 division.
+
+| Schedule | Maximum logit error | Ceiling | Fifth token |
+| --- | ---: | ---: | ---: |
+| `5+1` | 0.25 | 0.625 | 198 |
+| `3+2+1` | 0.375 | 0.451171875 | 198 |
+
+All six IDs and the layer-0 witness matched. Split token 198 wins an exact
+logit tie with 3296. Reset reproduced the candidate's logits and cache
+digests byte-for-byte on both schedules. Booked weight staging peaked at
+3,076,571,136 bytes and transactional cache at 130,301,968 bytes. Workspace
+retains the 512 MiB reservation. The overall peak and verified Job cleanup
+are recorded separately. This evidence covers the authenticated BF16 six-token Windows CPU profile.
+The local working candidate composes the earlier Q8 dispatch and GGUF PLE
+changes and reproduced both sealed runs byte-for-byte, including reset.
+The focused suite covers Q8 dispatch and GGUF admission. A released Q8
+model run on this composed source remains a separate gate.
+[Sealed BF16 receipt](D:/Compact_Evidence/candle/runs/qwen4-layer29-split-tail-20261205/closeout-b.json) ·
+[Local integration receipt](D:/Compact_Evidence/candle/runs/qwen4-layer29-split-tail-20261205/composed-closeout.json).
+
+### Bounded BF16 prompt-to-answer
+
+The `qwen4` example runs one text prompt with the pinned publisher template
+and thinking disabled. The profile allows up to 32 positions across the
+encoded prompt and requested answer. The chat template counts toward this
+limit. Prefill uses chunks of at most five tokens. Greedy decode stops on
+the configured budget or on token 248046 (`<|im_end|>`) or 248044
+(`<|endoftext|>`). EOS is reported separately from the decoded answer.
+The existing six-token numerical diagnostic remains a separate profile.
+
+Set `$inputs` to the pinned intake directory, `$vocab` to the pinned
+`tiktoken.model`, and `$shards` to the directory with all 33 pinned shards.
+Run from the Candle checkout.
+
+```powershell
+cargo run --release --locked --offline -p candle-examples --example qwen4 -- --inputs $inputs --vocab $vocab --shards $shards --prompt "Say OK." --max-new-tokens 5 --verify-reset
+```
+
+The example emits JSON with the answer, token IDs, stop reason, stage
+timings, and the SHA-256 of each next-token logit row. With `--verify-reset`,
+it runs the same request again after resetting the same session and checks
+exact logits and answer equality. Oversized requests fail before shard
+authentication.
+
+The native Windows BF16 run used a 26-token encoded
+prompt and returned `OK.` before EOS 248046. Reset reproduced
+all 3 decision rows and the answer exactly. The publisher
+tokenizer decoded the same returned IDs to the same text. A 31-token
+prompt with one requested token filled the bound. The same prompt with
+two requested tokens failed before shard authentication. Peak Job memory
+was 3.05 GiB under 5 GiB with verified cleanup. In the short measured
+run, shard authentication took 48.6 s
+and prefill took 101.2 s. These timings are for the
+locally measured BF16 CPU profile.
+[Generation receipt](D:/Compact_Evidence/candle/runs/qwen4-prompt-cpu-20261205/closeout.json).
+
+### Persisted layer-39 Q8_0 shared down on Windows CPU
+
+Use `--q8-shared-down-dir $package` with the bounded `qwen4` example above.
+The directory contains the exact `shared-down.gguf` and
+`retained.safetensors` from the
+[layer-39 packet](#released-layer-39-shared-expert-q8-cpu-replay).
+Admission verifies both files and the 1,114,112-byte payload read back from
+the resident Q8_0 tensor. The publisher's one-based PLE layer 2 corresponds
+to zero-based tensor layer 1 in the sidecar. The prompt path still uses the
+pinned BF16 router, PLE tables, routed experts and remaining projections from
+the original shards. Require one native packed CPU matmul per forward.
+
+For a decision-row comparison, give each run a distinct
+`--record-logits <new-file>` path. The file contains little-endian F32 rows in
+decision order, including the row whose argmax is EOS. The example emits
+the number of native packed shared-down matmuls and row hashes in its JSON.
+
+For `Say OK.`, both profiles produced IDs 3793 and 13, decoded as `OK.`,
+then stopped at EOS 248046. The BF16 control reproduced all three pinned
+logit rows byte-for-byte. The persisted run issued eight native matmuls
+across six prefill chunks and two cached decode steps. The maximum
+absolute logit difference was 0.125 across the three 248,320-entry rows.
+The Q8 process peaked at 3.05 GiB under the 5 GiB Job cap and released
+all owned processes. A same-length one-byte GGUF edit failed before shard
+access. This qualifies one persisted layer on the 32-position Windows CPU
+prompt path. CUDA and wider packed profiles remain held.
+[Windows proof](D:/Compact_Evidence/candle/runs/qwen4-persisted-shared-down-20261205/closeout.json).
+
 ## Reproduction
 
 From the repository root, with an explicitly chosen input directory:
@@ -471,4 +603,4 @@ reference fixtures exist. This queue does not consume another experiment's
 sealed execution allowance or rewrite earlier LFM/Qwen receipts.
 
 ---
-AI-edited: 2026-12-05T02:20:59-05:00 | agent=Codex/root | task=qwen4-layer15-prefill | change=record focused arithmetic and frozen CPU results
+AI-edited: 2026-12-05T04:48:29-05:00 | agent=Codex/root | task=qwen4-prompt-cpu | change=record bounded BF16 generation and native results

@@ -118,6 +118,7 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 - `candle-transformers/src/models/qwen4/config.rs`
 - `candle-transformers/src/models/qwen4/model.rs`
 - `candle-transformers/src/models/qwen4/model_tests.rs`
+- `candle-examples/examples/qwen4/main.rs`
 - `candle-transformers/src/models/qwen4/serial.rs`
 - `candle-transformers/src/models/qwen4/serial_files.rs`
 - `candle-transformers/src/models/qwen4/serial_tests.rs`

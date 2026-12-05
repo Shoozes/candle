@@ -248,3 +248,18 @@ fn qwen4_gdn_keeps_compact_detached_state_and_rejects_bad_chunks() {
     assert!(!actual.track_op());
     assert_eq!(contents(&actual), contents(&unchanged));
 }
+
+#[test]
+fn qwen4_cached_decode_sum_uses_publisher_panel_order() -> Result<()> {
+    let small = f32::EPSILON / 2.0;
+    let mut data = vec![0.0f32; 32 * 64];
+    data[..64].fill(1.0);
+    data[16 * 64..17 * 64].fill(small);
+    data[17 * 64..18 * 64].fill(-1.0);
+    let input = Tensor::from_vec(data, (1, 32, 64), &Device::Cpu)?;
+    assert_eq!(
+        super::decode_sum(&input)?.to_vec2::<f32>()?,
+        vec![vec![small; 64]]
+    );
+    Ok(())
+}

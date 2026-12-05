@@ -4,13 +4,15 @@ use super::layer_math::check_cpu_tensor;
 use candle::quantized::{gguf_file, GgmlDType, QMatMul, QTensor};
 use candle::{bail, safetensors, DType, Device, Error, Module, Result, Tensor};
 use half::bf16;
-use std::io::{Read, Seek, SeekFrom};
+use sha2::{Digest, Sha256};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::sync::Arc;
 
 const MAX_PACKED_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_RETAINED_BYTES: usize = 8 * 1024 * 1024;
 const MAX_ROUTED_EXPERTS: usize = 48;
 const MAX_ROUTED_BYTES: u64 = 64 * 1024 * 1024;
+pub(super) const RELEASED_SHARED_DOWN_LAYER: usize = 39;
 
 /// Expected geometry and exact PLE constants from a caller's pinned text configuration.
 /// Layer indices are zero-based tensor indices.
@@ -36,6 +38,32 @@ pub struct CpuSlice {
 }
 
 impl CpuSlice {
+    pub(super) fn load_released_shared_down(
+        packed: &[u8],
+        retained: &[u8],
+        spec: &SliceSpec<'_>,
+    ) -> Result<Self> {
+        const PACKED: &str = "0899843e40b8012052f86c233837ca9bc61fe2366721c7794122b32d4d07a23f";
+        const RETAINED: &str = "fc245ca3a0e7b55eeec22e9c1505be7dce08a29161bb4aac72a9f9ac6622f913";
+        const PAYLOAD: &str = "84e50fa93bbf1dab5562ce533018c66826822a13819bddf12e66cdb8ac5ed38e";
+        if spec.layer != RELEASED_SHARED_DOWN_LAYER {
+            bail!("qwen4 generation: released Q8_0 shared down is pinned to layer 39")
+        }
+        if packed.len() != 1_114_272 || format!("{:x}", Sha256::digest(packed)) != PACKED {
+            bail!("qwen4 generation: shared-down.gguf differs from the pinned Q8_0 file")
+        }
+        if retained.len() != 1_049_352 || format!("{:x}", Sha256::digest(retained)) != RETAINED {
+            bail!("qwen4 generation: retained.safetensors differs from the pinned sidecar")
+        }
+        let slice = Self::load(&mut Cursor::new(packed), retained, spec)?;
+        let readback = slice.packed_down().data()?;
+        if readback.len() != 1_114_112 || format!("{:x}", Sha256::digest(&readback)) != PAYLOAD {
+            bail!("qwen4 generation: shared-down packed readback differs from the pinned Q8_0 payload")
+        }
+        drop(readback);
+        Ok(slice)
+    }
+
     /// Open a one-projection GGUF and a SafeTensors sidecar in publisher tensor names.
     pub fn load<R: Read + Seek>(
         packed: &mut R,

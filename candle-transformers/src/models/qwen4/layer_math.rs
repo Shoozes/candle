@@ -78,7 +78,7 @@ impl GroupedRmsNorm {
         let grouped = input
             .to_dtype(DType::F32)?
             .reshape((rows, g.streams, g.hidden))?;
-        let variance = grouped_variance(&grouped, g)?;
+        let variance = grouped_variance(&grouped, g, false)?;
         let inverse = ((variance + self.epsilon)?.sqrt()?).recip()?;
         let output = grouped
             .broadcast_mul(&inverse)?
@@ -87,7 +87,11 @@ impl GroupedRmsNorm {
     }
 }
 
-fn grouped_variance(grouped: &Tensor, geometry: Geometry) -> Result<Tensor> {
+pub(super) fn grouped_variance(
+    grouped: &Tensor,
+    geometry: Geometry,
+    allow_partial_tile: bool,
+) -> Result<Tensor> {
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     if geometry.dtype == DType::BF16 && !grouped.track_op() {
         let width = geometry.hidden;
@@ -95,7 +99,10 @@ fn grouped_variance(grouped: &Tensor, geometry: Geometry) -> Result<Tensor> {
         // lanes and four interleaved accumulators. Use that order for complete
         // blocks in the first cascade level, including the released 2,048-wide
         // streams. Keep the native reduction for other layouts.
-        if width.is_multiple_of(MEAN_TILE) && width <= MEAN_TILE * MEAN_GROUP {
+        // The shorter GDN heads use complete lane groups within a single tile.
+        let supported = width.is_multiple_of(MEAN_TILE)
+            || (allow_partial_tile && width.is_multiple_of(MEAN_STRIDE));
+        if supported && width <= MEAN_TILE * MEAN_GROUP {
             let (storage, layout) = grouped.storage_and_layout();
             if let (candle::Storage::Cpu(candle::CpuStorage::F32(data)), Some((start, end))) =
                 (&*storage, layout.contiguous_offsets())
@@ -112,7 +119,7 @@ fn grouped_variance(grouped: &Tensor, geometry: Geometry) -> Result<Tensor> {
             }
         }
     }
-    let _ = geometry;
+    let _ = (geometry, allow_partial_tile);
     grouped.sqr()?.mean_keepdim(2)
 }
 
@@ -198,7 +205,7 @@ fn grouped_bf16_rmsnorm_replays_publisher_reduction() -> Result<()> {
         1e-6,
     )?;
     let promoted = input.to_dtype(DType::F32)?.reshape((1, 1, width))?;
-    let variance = grouped_variance(&promoted, norm.geometry)?
+    let variance = grouped_variance(&promoted, norm.geometry, false)?
         .flatten_all()?
         .to_vec1::<f32>()?;
     // Pinned publisher CPU mean and one rounded normalized value.
@@ -241,7 +248,8 @@ pub(super) fn divide(input: &Tensor, divisor: f64) -> Result<Tensor> {
 #[derive(Debug)]
 pub struct GatedResidual {
     norm: GroupedRmsNorm,
-    down_t: Tensor,
+    down: Projection,
+    prefill_down: Option<Projection>,
     up: Projection,
     inject_t: Option<Tensor>,
 }
@@ -263,7 +271,7 @@ impl GatedResidual {
         up: &Tensor,
         inject: Option<&Tensor>,
     ) -> Result<Self> {
-        Self::build(norm, down, up, inject, false)
+        Self::build(norm, down, up, inject, false, false)
     }
 
     pub(super) fn new_released(
@@ -271,6 +279,7 @@ impl GatedResidual {
         down: &Tensor,
         up: &Tensor,
         inject: Option<&Tensor>,
+        ordered_prefill_down: bool,
     ) -> Result<Self> {
         Self::build(
             norm,
@@ -278,6 +287,7 @@ impl GatedResidual {
             up,
             inject,
             cfg!(all(target_os = "windows", target_arch = "x86_64")),
+            ordered_prefill_down,
         )
     }
 
@@ -287,6 +297,7 @@ impl GatedResidual {
         up: &Tensor,
         inject: Option<&Tensor>,
         ordered: bool,
+        ordered_prefill_down: bool,
     ) -> Result<Self> {
         let g = norm.geometry;
         let (rank, _) = down.dims2()?;
@@ -303,7 +314,10 @@ impl GatedResidual {
         };
         Ok(Self {
             norm,
-            down_t: down.to_dtype(DType::F32)?.t()?,
+            down: Projection::matmul(down)?,
+            prefill_down: (ordered && ordered_prefill_down)
+                .then(|| Projection::ordered(down, true))
+                .transpose()?,
             up: Projection::ordered(up, ordered)?,
             inject_t,
         })
@@ -313,10 +327,12 @@ impl GatedResidual {
         let g = self.norm.geometry;
         let rows = residual.dim(0)?;
         let normalized = self.norm.forward(residual)?;
-        let lowrank = silu(&divide(
-            &linear(&normalized, &self.down_t)?,
-            g.streams as f64,
-        )?)?;
+        let down = if rows > 1 {
+            self.prefill_down.as_ref().unwrap_or(&self.down)
+        } else {
+            &self.down
+        };
+        let lowrank = silu(&divide(&down.forward(&normalized)?, g.streams as f64)?)?;
         let gate = sigmoid(&self.up.forward(&lowrank)?)?;
         let weighted = normalized
             .mul(&gate)?
@@ -360,4 +376,34 @@ pub(super) fn cpu_zeros(rows: usize, columns: usize, dtype: DType) -> Result<Ten
         .and_then(|n| n.checked_mul(dtype.size_in_bytes()))
         .ok_or_else(|| candle::Error::Msg("qwen4 layer: convolution state size overflow".into()))?;
     Tensor::zeros((rows, columns), dtype, &Device::Cpu)
+}
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64"))]
+#[test]
+fn gated_head_variance_matches_publisher_with_partial_tile() -> Result<()> {
+    use half::bf16;
+
+    let values: Vec<_> = (0..128u32)
+        .map(|index| {
+            let mixed = index.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            bf16::from_bits(0x3600 + ((mixed >> 12) % 0x600) as u16)
+        })
+        .collect();
+    let grouped = Tensor::from_vec(values, (1, 1, 128), &Device::Cpu)?.to_dtype(DType::F32)?;
+    let geometry = Geometry::new(1, 128, DType::BF16)?;
+    let variance = grouped_variance(&grouped, geometry, true)?;
+    assert_eq!(
+        variance
+            .flatten_all()?
+            .get(0)?
+            .to_scalar::<f32>()?
+            .to_bits(),
+        0x3685_0169
+    );
+    let fallback = grouped_variance(&grouped, geometry, false)?;
+    assert_eq!(
+        fallback.to_vec3::<f32>()?,
+        grouped.sqr()?.mean_keepdim(2)?.to_vec3::<f32>()?
+    );
+    Ok(())
 }

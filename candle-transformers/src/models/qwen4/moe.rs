@@ -107,8 +107,14 @@ pub struct Weights<D = Tensor, R = Tensor> {
 #[derive(Debug)]
 enum SharedDown {
     Dense(Tensor),
-    AccurateBf16(Tensor),
+    OrderedBf16(Tensor),
     Packed(QMatMul),
+}
+
+pub(super) enum SerialSharedDown<'a> {
+    Bf16(Tensor),
+    Q8FromBf16(Tensor),
+    PersistedQ8(&'a CpuSlice),
 }
 
 #[derive(Debug)]
@@ -139,6 +145,7 @@ pub struct Block {
     shared_down: SharedDown,
     shared_router: Projection,
     accurate_bf16: bool,
+    ordered_routed_prefill: bool,
 }
 
 impl Block {
@@ -160,14 +167,7 @@ impl Block {
             top_k,
             renormalize,
             RoutedProjection::Dense,
-            |slice, dims, dtype| {
-                if dtype != DType::BF16 || slice.packed_down().shape().dims() != dims {
-                    bail!(
-                    "qwen4 MoE: packed shared down requires BF16 expert weights and shape {dims:?}"
-                )
-                }
-                Ok(SharedDown::Packed(slice.packed_matmul()))
-            },
+            persisted_shared_down,
             false,
         )
     }
@@ -190,14 +190,13 @@ impl Block {
     }
 
     pub(super) fn new_serial(
-        weights: Weights,
+        weights: Weights<SerialSharedDown<'_>>,
         ids: Vec<u32>,
         top_k: usize,
         renormalize: bool,
-        q8_shared: bool,
-        released_bf16: bool,
+        released_arithmetic: bool,
     ) -> Result<Self> {
-        let accurate_bf16 = released_bf16
+        let accurate_bf16 = released_arithmetic
             && weights.router.dtype() == DType::BF16
             && cfg!(all(target_os = "windows", target_arch = "x86_64"));
         Self::build(
@@ -205,17 +204,18 @@ impl Block {
             top_k,
             renormalize,
             |weights| RoutedProjection::Selected { weights, ids },
-            |weight, dims, dtype| {
-                if accurate_bf16 {
+            |weight, dims, dtype| match weight {
+                SerialSharedDown::Q8FromBf16(weight) => {
+                    check_cpu_tensor(&weight, &dims, DType::BF16, "serial Q8 shared down")?;
+                    let packed = QTensor::quantize(&weight, GgmlDType::Q8_0)?;
+                    Ok(SharedDown::Packed(QMatMul::QTensor(packed.into())))
+                }
+                SerialSharedDown::Bf16(weight) if accurate_bf16 => {
                     check_cpu_tensor(&weight, &dims, DType::BF16, "serial BF16 shared down")?;
-                    return Ok(SharedDown::AccurateBf16(weight.contiguous()?));
+                    Ok(SharedDown::OrderedBf16(weight.contiguous()?))
                 }
-                if !q8_shared {
-                    return dense_shared_down(weight, dims, dtype);
-                }
-                check_cpu_tensor(&weight, &dims, DType::BF16, "serial Q8 shared down")?;
-                let packed = QTensor::quantize(&weight, GgmlDType::Q8_0)?;
-                Ok(SharedDown::Packed(QMatMul::QTensor(packed.into())))
+                SerialSharedDown::Bf16(weight) => dense_shared_down(weight, dims, dtype),
+                SerialSharedDown::PersistedQ8(slice) => persisted_shared_down(slice, dims, dtype),
             },
             accurate_bf16,
         )
@@ -302,6 +302,7 @@ impl Block {
             shared_down: shared_down(weights.shared_down, [hidden, shared], dtype)?,
             shared_router: Projection::ordered(&weights.shared_router, accurate_bf16)?,
             accurate_bf16,
+            ordered_routed_prefill: false,
         })
     }
 
@@ -394,7 +395,12 @@ impl Block {
                 RoutedProjection::Dense(weights) | RoutedProjection::Selected { weights, .. } => {
                     let weight = weights.get(expert)?;
                     if self.accurate_bf16 {
-                        bf16_projection::expert_down(&activated, &weight.contiguous()?)?
+                        let weight = weight.contiguous()?;
+                        if self.ordered_routed_prefill || input.dim(0)? == 1 {
+                            bf16_projection::project(&activated, &weight)?
+                        } else {
+                            bf16_projection::expert_down(&activated, &weight)?
+                        }
                     } else {
                         match bf16_projection::down(&activated, &weight)? {
                             Some(output) => output,
@@ -416,6 +422,11 @@ impl Block {
         Ok((output, cpu_matmuls))
     }
 
+    pub(super) fn with_ordered_routed_prefill(mut self, enabled: bool) -> Self {
+        self.ordered_routed_prefill = enabled;
+        self
+    }
+
     fn shared(&self, input: &Tensor) -> Result<(Tensor, Tensor, NativeQ8Execution)> {
         let gate = silu(&self.shared_gate.forward(input)?)?;
         let up = self.shared_up.forward(input)?;
@@ -424,8 +435,8 @@ impl Block {
             SharedDown::Dense(weight) => {
                 (linear(&activated, weight)?, NativeQ8Execution::default())
             }
-            SharedDown::AccurateBf16(weight) => (
-                bf16_projection::expert_down(&activated, weight)?,
+            SharedDown::OrderedBf16(weight) => (
+                bf16_projection::project(&activated, weight)?,
                 NativeQ8Execution::default(),
             ),
             SharedDown::Packed(weight) => packed_down(&activated, weight)?,
@@ -451,6 +462,13 @@ impl Block {
 fn dense_shared_down(weight: Tensor, dims: [usize; 2], dtype: DType) -> Result<SharedDown> {
     check_cpu_tensor(&weight, &dims, dtype, "shared down")?;
     Ok(SharedDown::Dense(transpose_f32(&weight)?))
+}
+
+fn persisted_shared_down(slice: &CpuSlice, dims: [usize; 2], dtype: DType) -> Result<SharedDown> {
+    if dtype != DType::BF16 || slice.packed_down().shape().dims() != dims {
+        bail!("qwen4 MoE: packed shared down requires BF16 expert weights and shape {dims:?}")
+    }
+    Ok(SharedDown::Packed(slice.packed_matmul()))
 }
 
 fn packed_down(activated: &Tensor, weight: &QMatMul) -> Result<(Tensor, NativeQ8Execution)> {

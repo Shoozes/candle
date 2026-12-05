@@ -197,28 +197,50 @@ The layer-14-only control returned `5+1` peak 0.5625, fifth token 198. `3+2+1` p
 Both experiments preserved the layer-0 witness and exact reset.
 The experimental runtime patches stay in scratch while the frozen CPU gate is open.
 
-### Next CPU batch
+### Qualified Windows CPU profiles
 
-Start with the layer-14-only control and preserve the matched layer-14/15
-and layer-5/6/7/12 results. The split peak moved from position 3 to
-position 1. Complete tensors agree at the observed BF16 boundaries through
-layer 21 for the first chunk. Layer 22's mixer differs at 69 values on
-position 1 with the same input row. Replay the layer-22 prefill on identical
-publisher inputs. Independently inspect layer 13 cached decode if it still
-limits the connected error. Keep the fifth-token guard on both schedules.
+**Done locally:** The arithmetic/storage repair reproduced the accepted BF16
+profile byte-for-byte and executed 40 native packed shared-down matmuls per
+Q8 forward. Both Q8 schedules reset exactly. The Q8 split error is 0.59375
+against the tie-normalized publisher, above the 0.451171875 BF16 ceiling.
+Keep this as a staged-weight Q8 comparison. [Windows receipt](D:/Compact_Evidence/candle/runs/qwen4-q8-arithmetic-20261205/closeout.json).
 
-**Done when** Candle's naturally computed caches preserve all six top
-tokens with 198 fifth, the layer-0 witness, and exact reset. Maximum error
-must be at or below 0.625 on `5+1` and 0.451171875 on `3+2+1` under the
-5 GiB cap. Preserve the matched layer-5/6/7/12 checks. Track weight staging,
-workspace and transactional cache against 3 GiB, 512 MiB and 256 MiB.
-Keep CUDA held.
+The current layer-22 matched-input gate is reproduced. See the
+[accepted BF16, layer-14-only and layer-22/23 source bindings](D:/Compact_Evidence/candle/runs/qwen4-q8-arithmetic-20261205/lineage.json)
+for exact trees, patch hashes, replay commands and the two publisher
+reference policies.
+
+**Done locally:** The BF16 six-token CPU gate passed on the sealed
+candidate. The layer-29 attention mix and independent layer-15 tail
+now match the publisher on the tested inputs. Layers 17 and 13 fixed
+the next routed-down and cached-query boundaries. Peaks were 0.25 for
+`5+1` and 0.375 for `3+2+1`. Both produced all six IDs with 198 fifth and
+exact witness and reset. In the split it wins a logit tie with 3296.
+The local working candidate includes the prior Q8 dispatch and GGUF PLE
+changes. Its BF16 replay matched the sealed candidate byte-for-byte.
+[Windows BF16 and local integration receipt](D:/Compact_Evidence/candle/runs/qwen4-layer29-split-tail-20261205/composed-closeout.json).
+
+**Done locally:** The Windows BF16 `qwen4` example generates text in a
+32-position profile. The pinned checkpoint emitted EOS naturally, and
+reset reproduced every generation decision and the answer exactly.
+A 31-token prompt plus one result was admitted, and a 33-position request
+was refused before opening shards.
+[Generation receipt](D:/Compact_Evidence/candle/runs/qwen4-prompt-cpu-20261205/closeout.json).
+
+**Done locally:** The Windows CPU prompt path admitted the pinned layer-39
+shared-down package, verified the resident Q8_0 bytes and dispatched one
+native matmul per forward. The text and EOS matched the BF16 prompt at all
+three decisions. Maximum absolute logit error was 0.125. The same-size
+tampered package failed before shard access.
+[Windows receipt](D:/Compact_Evidence/candle/runs/qwen4-persisted-shared-down-20261205/closeout.json).
 
 ### Follow-on gates
 
-Use the accepted BF16 run for shared-down Q8 comparison and prompt-to-answer
-and practical-context qualification. Evaluate Q6 and Q4 after the Q8 CPU
-baseline.
+Extend persisted Q8 CPU proof only after selecting a layer set and pinning
+its package identity. Compare multiple prompt decisions against the BF16
+profile, including context boundaries and exact reset. Use the recorded
+shard load, prefill and decode costs for a separate context expansion.
+Evaluate Q6 and Q4 after the Q8 CPU baseline.
 
 Port the required operations and replay matching fixtures on CUDA after CPU
 qualification. Use llama.cpp indexer and attention references where their

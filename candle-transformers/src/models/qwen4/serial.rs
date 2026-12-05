@@ -1,8 +1,9 @@
 //! Bounded CPU execution with one live weight stage and detached sequence caches.
 
+use super::super::tokenizer::GENERATION_STOPS;
 use super::{
-    attention, check_cpu_tensor, gdn, linear, moe, ngram, ple, ple_rows, require_finite, Config,
-    LayerKind, Weights,
+    attention, check_cpu_tensor, gdn, linear, moe, ngram, ple, ple_rows, q8, require_finite,
+    Config, LayerKind, Weights,
 };
 use candle::{bail, DType, Device, Error, Result, Tensor};
 use serde_json::{Map, Value};
@@ -15,7 +16,9 @@ use files::{Shards, Stage};
 
 const WEIGHT_LIMIT: usize = 3 * 1024 * 1024 * 1024;
 const CACHE_LIMIT: usize = 256 * 1024 * 1024;
-const CONTEXT: usize = 6;
+const TRACE_CONTEXT: usize = 6;
+/// Total prompt and generated tokens in the bounded BF16 CPU profile.
+pub const GENERATION_CONTEXT: usize = 32;
 const MAX_CHUNK: usize = 5;
 const RELEASED_PLE_PREFIX: &str =
     "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.";
@@ -29,19 +32,29 @@ pub enum Precision {
     Q8SharedDown,
 }
 
-/// One released text configuration with six-token context and one live CPU weight stage.
+/// One released text configuration and one live CPU weight stage.
 pub struct Model {
     config: Config<Vec<LayerKind>>,
     layout: ngram::Layout,
     dtype: DType,
     precision: Precision,
+    context_limit: usize,
     pins: Option<files::ReleasePins>,
+    persisted_shared_down: Option<q8::CpuSlice>,
 }
 
 #[derive(Clone)]
 enum Cache {
     Gdn(gdn::Cache),
     Indexed(attention::Cache),
+}
+
+/// Generated text tokens and the optional EOS that ended the response.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Generation {
+    pub tokens: Vec<u32>,
+    pub stop_token: Option<u32>,
+    pub packed_shared_down_matmuls: u64,
 }
 
 pub struct Session<'a> {
@@ -62,8 +75,73 @@ impl Model {
         ple_constants: &[u8],
         precision: Precision,
     ) -> Result<Self> {
-        let (config, shard_count) = released_config(source_lock, checkpoint_config, ple_constants)?;
-        let mut model = Self::new(config, shard_count, precision)?;
+        Self::released_profile(
+            source_lock,
+            checkpoint_config,
+            ple_constants,
+            precision,
+            TRACE_CONTEXT,
+        )
+    }
+
+    /// Admit the released BF16 CPU checkpoint for bounded text generation.
+    pub fn released_for_generation(
+        source_lock: &[u8],
+        checkpoint_config: &[u8],
+        ple_constants: &[u8],
+    ) -> Result<Self> {
+        Self::released_profile(
+            source_lock,
+            checkpoint_config,
+            ple_constants,
+            Precision::Bf16,
+            GENERATION_CONTEXT,
+        )
+    }
+
+    /// Replace only the released layer-39 shared down weight with the pinned Q8_0 package.
+    pub fn with_persisted_shared_down(mut self, packed: &[u8], retained: &[u8]) -> Result<Self> {
+        if self.pins.is_none()
+            || self.context_limit != GENERATION_CONTEXT
+            || self.precision != Precision::Bf16
+        {
+            bail!("qwen4 generation: persisted Q8_0 shared down requires the pinned BF16 prompt profile")
+        }
+        let c = &self.config;
+        let signed = |values: &[u64]| -> Result<Vec<i64>> {
+            values
+                .iter()
+                .map(|&value| i64::try_from(value).map_err(Error::wrap))
+                .collect()
+        };
+        self.persisted_shared_down = Some(q8::CpuSlice::load_released_shared_down(
+            packed,
+            retained,
+            &q8::SliceSpec {
+                layer: q8::RELEASED_SHARED_DOWN_LAYER,
+                // The config numbers layers from one, while sidecar names start at zero.
+                ple_layer: c.ple_layer_ids[0] - 1,
+                hidden: c.hidden_size,
+                shared_width: c.shared_expert_intermediate_size,
+                experts: c.num_experts,
+                multipliers: &signed(&c.ple.multipliers)?,
+                head_offsets: &signed(&c.ple.head_offsets)?,
+                head_vocab_sizes: &signed(&c.ple.head_vocab_sizes)?,
+            },
+        )?);
+        Ok(self)
+    }
+
+    fn released_profile(
+        source_lock: &[u8],
+        checkpoint_config: &[u8],
+        ple_constants: &[u8],
+        precision: Precision,
+        context_limit: usize,
+    ) -> Result<Self> {
+        let (config, shard_count) =
+            released_config(source_lock, checkpoint_config, ple_constants, context_limit)?;
+        let mut model = Self::new(config, shard_count, precision, context_limit)?;
         model.pins = Some(serde_json::from_slice(source_lock).map_err(Error::wrap)?);
         Ok(model)
     }
@@ -72,6 +150,7 @@ impl Model {
         config: Config<Vec<LayerKind>>,
         ple_shards: usize,
         precision: Precision,
+        context_limit: usize,
     ) -> Result<Self> {
         let layout = config.ple_layout_for(ple_shards)?;
         Ok(Self {
@@ -79,8 +158,32 @@ impl Model {
             layout,
             dtype: DType::BF16,
             precision,
+            context_limit,
             pins: None,
+            persisted_shared_down: None,
         })
+    }
+
+    /// Validate the complete request before authenticating or staging model files.
+    pub fn validate_generation(&self, prompt: &[u32], max_new_tokens: usize) -> Result<()> {
+        if prompt.is_empty() || max_new_tokens == 0 {
+            bail!("qwen4 generation: prompt and generation budget must be nonempty")
+        }
+        if prompt
+            .len()
+            .checked_add(max_new_tokens)
+            .is_none_or(|total| total > self.context_limit)
+        {
+            bail!(
+                "qwen4 generation: prompt ({}) plus requested tokens ({max_new_tokens}) exceed the {}-token context",
+                prompt.len(),
+                self.context_limit
+            )
+        }
+        if prompt.iter().any(|&id| id >= self.config.vocab_size) {
+            bail!("qwen4 generation: prompt contains a token outside the vocabulary")
+        }
+        Ok(())
     }
 
     /// Hold the pinned files read-only and authenticate them before admitting any inference state.
@@ -137,6 +240,58 @@ impl Session<'_> {
             .map(|(logits, _)| logits)
     }
 
+    /// Greedy generation from a fresh session. EOS is returned separately
+    /// and is neither included in the answer nor fed back into the model.
+    pub fn generate(&mut self, prompt: &[u32], max_new_tokens: usize) -> Result<Generation> {
+        self.generate_observed(prompt, max_new_tokens, |_| Ok(()))
+    }
+
+    /// Observe the vocabulary logits used for each next-token decision.
+    /// Reset the session before reusing it for another request, including after an error.
+    pub fn generate_observed(
+        &mut self,
+        prompt: &[u32],
+        max_new_tokens: usize,
+        mut observe: impl FnMut(&Tensor) -> Result<()>,
+    ) -> Result<Generation> {
+        self.model.validate_generation(prompt, max_new_tokens)?;
+        if self.position != 0 {
+            bail!("qwen4 generation: reset the session before starting a new prompt")
+        }
+        let final_chunk_start = (prompt.len() - 1) / MAX_CHUNK * MAX_CHUNK;
+        let mut generation = Generation {
+            tokens: Vec::with_capacity(max_new_tokens),
+            stop_token: None,
+            packed_shared_down_matmuls: 0,
+        };
+        let mut forward = |tokens: &[u32], count: &mut u64| -> Result<Tensor> {
+            let (logits, dispatches) = self.forward_observed(tokens, |_, _, _| Ok(()))?;
+            *count += dispatches;
+            Ok(logits)
+        };
+        for chunk in prompt[..final_chunk_start].chunks(MAX_CHUNK) {
+            forward(chunk, &mut generation.packed_shared_down_matmuls)?;
+        }
+        let mut logits = forward(
+            &prompt[final_chunk_start..],
+            &mut generation.packed_shared_down_matmuls,
+        )?;
+        for index in 0..max_new_tokens {
+            let row = logits.get(logits.dim(0)? - 1)?;
+            observe(&row)?;
+            let token = row.argmax(0)?.to_scalar::<u32>()?;
+            if GENERATION_STOPS.contains(&token) {
+                generation.stop_token = Some(token);
+                break;
+            }
+            generation.tokens.push(token);
+            if index + 1 < max_new_tokens {
+                logits = forward(&[token], &mut generation.packed_shared_down_matmuls)?;
+            }
+        }
+        Ok(generation)
+    }
+
     /// Observe stage boundaries and native Q8 dispatches from the same inference path.
     /// An error leaves the logical caches and sequence position at the prior commit.
     pub fn forward_observed(
@@ -145,15 +300,19 @@ impl Session<'_> {
         mut observe: impl FnMut(usize, &'static str, &Tensor) -> Result<()>,
     ) -> Result<(Tensor, u64)> {
         let model = self.model;
-        let released_bf16 = model.pins.is_some() && model.precision == Precision::Bf16;
+        // Released arithmetic applies to the BF16 operations that both storage modes share.
+        let released_arithmetic = model.pins.is_some();
         let c = &model.config;
         let n = tokens.len();
         if n == 0
             || n > MAX_CHUNK
-            || self.position + n > CONTEXT
+            || self.position + n > model.context_limit
             || tokens.iter().any(|&id| id >= c.vocab_size)
         {
-            bail!("qwen4 serial text: empty chunk, invalid token or context exceeds the six-token profile")
+            bail!(
+                "qwen4 serial text: invalid token, chunk outside 1..={MAX_CHUNK}, or context exceeds the {}-token profile",
+                model.context_limit
+            )
         }
         let mut residual = {
             let mut stage = self.source.stage(WEIGHT_LIMIT, model.dtype);
@@ -178,7 +337,7 @@ impl Session<'_> {
                 let name = format!("{prefix}ple.");
                 let mut w =
                     stage_weights(&mut stage, &name, |name| !name.contains(".ple_embedding."))?;
-                let layer = w.ple(&name, c, released_bf16)?;
+                let layer = w.ple(&name, c, released_arithmetic)?;
                 let mut state = layer.start_with(&mut self.reader)?;
                 if let Some(saved) = &self.ple {
                     state.restore(saved.clone());
@@ -192,15 +351,18 @@ impl Session<'_> {
                 c,
                 &mix_name,
                 true,
-                released_bf16,
+                released_arithmetic,
+                matches!(index, 9 | 29) && n > 1,
             )?;
             let mixed = mix.mix(&residual)?;
             observe(index, "attention_input", &mixed.mixed)?;
             let (block, cache) = match kind {
                 LayerKind::LinearAttention => {
                     let name = format!("{prefix}linear_attn.");
-                    let layer =
-                        stage_weights(&mut stage, &name, |_| true)?.gdn(&name, c, released_bf16)?;
+                    let layer = stage_weights(&mut stage, &name, |_| true)?
+                        .gdn(&name, c, released_arithmetic)?
+                        .with_ordered_prefill_norm(index == 22)
+                        .with_ordered_cached_query(index == 13);
                     let mut state = match &self.caches[index] {
                         Some(Cache::Gdn(cache)) => layer.resume(cache.clone()),
                         None => layer.start()?,
@@ -210,7 +372,12 @@ impl Session<'_> {
                 }
                 LayerKind::IndexedAttention => {
                     let name = format!("{prefix}self_attn.");
-                    let layer = stage_weights(&mut stage, &name, |_| true)?.selected(&name, c)?;
+                    let layer = stage_weights(&mut stage, &name, |_| true)?.selected(
+                        &name,
+                        c,
+                        released_arithmetic,
+                        matches!(index, 11 | 15 | 23),
+                    )?;
                     let mut state = match &self.caches[index] {
                         Some(Cache::Indexed(cache)) => layer.resume(cache.clone()),
                         None => layer.start(),
@@ -229,11 +396,27 @@ impl Session<'_> {
             residual = mixed.combine(&block)?;
             observe(index, "after_attention", &residual)?;
             let name = format!("{prefix}mlp_hyper_connection.");
-            let mix =
-                stage_weights(&mut stage, &name, |_| true)?.mix(c, &name, true, released_bf16)?;
+            // For the qualified release, match both prefill projections on
+            // the residual rows that populate the layer-6 cache.
+            let ordered_expert_prefill = released_arithmetic && index == 5 && n > 1;
+            let mix = stage_weights(&mut stage, &name, |_| true)?.mix(
+                c,
+                &name,
+                true,
+                released_arithmetic,
+                ordered_expert_prefill || (index == 14 && n > 1),
+            )?;
             let mixed = mix.mix(&residual)?;
             let mlp = format!("{prefix}mlp.");
-            let mut w = stage_weights(&mut stage, &mlp, |name| !name.contains(".experts."))?;
+            let persisted = if index == q8::RELEASED_SHARED_DOWN_LAYER {
+                model.persisted_shared_down.as_ref()
+            } else {
+                None
+            };
+            let mut w = stage_weights(&mut stage, &mlp, |name| {
+                !(name.contains(".experts.")
+                    || persisted.is_some() && name.ends_with(".shared_expert.down_proj.weight"))
+            })?;
             let gate = w.take(&mlp, "gate.weight")?;
             check_cpu_tensor(
                 &gate,
@@ -254,6 +437,15 @@ impl Session<'_> {
                 .collect();
             let gate_up = gather(&mut stage, &format!("{mlp}experts.gate_up_proj"), &ids)?;
             let down = gather(&mut stage, &format!("{mlp}experts.down_proj"), &ids)?;
+            let shared_down = if let Some(slice) = persisted {
+                moe::SerialSharedDown::PersistedQ8(slice)
+            } else {
+                let weight = w.take(&mlp, "shared_expert.down_proj.weight")?;
+                match model.precision {
+                    Precision::Bf16 => moe::SerialSharedDown::Bf16(weight),
+                    Precision::Q8SharedDown => moe::SerialSharedDown::Q8FromBf16(weight),
+                }
+            };
             let experts = moe::Block::new_serial(
                 moe::Weights {
                     router: gate,
@@ -261,15 +453,19 @@ impl Session<'_> {
                     expert_down: down,
                     shared_gate: w.take(&mlp, "shared_expert.gate_proj.weight")?,
                     shared_up: w.take(&mlp, "shared_expert.up_proj.weight")?,
-                    shared_down: w.take(&mlp, "shared_expert.down_proj.weight")?,
+                    shared_down,
                     shared_router: w.take(&mlp, "shared_expert_gate.weight")?,
                 },
                 ids,
                 c.num_experts_per_tok,
                 c.norm_topk_prob,
-                model.precision == Precision::Q8SharedDown,
-                released_bf16,
-            )?;
+                released_arithmetic,
+            )?
+            // Preserve the released prefix rows that feed layer 7 and layer 12.
+            .with_ordered_routed_prefill(
+                ordered_expert_prefill
+                    || (released_arithmetic && matches!(index, 6 | 9 | 17) && n > 1),
+            );
             let (out, packed) = experts.forward_routed(&mixed.mixed, &route)?;
             residual = mixed.combine(&out)?;
             dispatches += packed;
@@ -287,7 +483,8 @@ impl Session<'_> {
                 c,
                 prefix,
                 false,
-                released_bf16,
+                released_arithmetic,
+                false,
             )?;
             let hidden = mixer.mix(&residual)?.mixed;
             observe(c.layer_types.len(), "final_mix", &hidden)?;
@@ -304,6 +501,9 @@ impl Session<'_> {
             observe(c.layer_types.len(), "logits", &logits)?;
             logits
         };
+        if model.persisted_shared_down.is_some() && dispatches != 1 {
+            bail!("qwen4 generation: expected one persisted Q8_0 shared-down matmul per forward, got {dispatches}")
+        }
         self.caches = pending;
         self.ple = ple_pending;
         self.position += n;
@@ -384,6 +584,7 @@ fn released_config(
     source_lock: &[u8],
     checkpoint_config: &[u8],
     ple_constants: &[u8],
+    context_limit: usize,
 ) -> Result<(Config<Vec<LayerKind>>, usize)> {
     use sha2::{Digest, Sha256};
 
@@ -482,7 +683,7 @@ fn released_config(
         .into_iter()
         .map(|key| (key.into(), text[key].clone()))
         .collect();
-    normalized.insert("max_position_embeddings".into(), CONTEXT.into());
+    normalized.insert("max_position_embeddings".into(), context_limit.into());
     // The pinned reference configuration defaults to normalized top-k.
     normalized.insert("norm_topk_prob".into(), true.into());
     normalized.insert(

@@ -38,6 +38,18 @@ fn qwen4_native_tokenizer_matches_all_publisher_prompts() {
     ))
     .unwrap();
     assert_eq!(golden.cases.len(), 10);
+    let text = "Café 🌎";
+    let byte_ids: Vec<_> = text.bytes().map(|b| tokenizer.ranks[&[b][..]]).collect();
+    assert_eq!(tokenizer.decode(&byte_ids).unwrap(), text);
+    assert_eq!(
+        tokenizer.decode(&[tokenizer.ranks[&[0xf0][..]]]).unwrap(),
+        "\u{fffd}"
+    );
+    assert_eq!(
+        tokenizer.decode(&GENERATION_STOPS).unwrap(),
+        "<|im_end|><|endoftext|>"
+    );
+    assert!(tokenizer.decode(&[VOCAB]).is_err());
     for (name, case) in golden.cases {
         let got = tokenizer
             .encode_prompt(&case.prompt.json().unwrap())

@@ -1347,7 +1347,7 @@
       ]
     },
     "workflow__qwen4_serial_cpu": {
-      "description": "Qwen4 staged CPU weights, released shard admission, transactional caches and serial fixture proof.",
+      "description": "Qwen4 staged CPU weights, released shard admission, transactional caches and bounded BF16 and persisted layer-39 Q8_0 prompt-to-answer generation.",
       "status": "active",
       "paths": [
         "candle-transformers/src/models/qwen4/config.rs",
@@ -1355,6 +1355,7 @@
         "candle-transformers/src/models/qwen4/serial.rs",
         "candle-transformers/src/models/qwen4/serial_files.rs",
         "candle-transformers/src/models/qwen4/serial_tests.rs",
+        "candle-examples/examples/qwen4/main.rs",
         "docs/qwen4/TODO.md"
       ]
     },
