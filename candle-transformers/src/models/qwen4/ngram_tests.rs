@@ -62,6 +62,107 @@ fn layout(value: &Value) -> Layout {
     Layout::new(config, constants, limits()).unwrap()
 }
 
+fn gguf_metadata(config: &Config, constants: Constants) -> HashMap<String, super::Value> {
+    use super::Value as Gguf;
+    let mut output = HashMap::from([
+        (
+            "general.architecture".into(),
+            Gguf::String("qwen4exp".into()),
+        ),
+        (
+            "qwen4exp.ple.ngram_size".into(),
+            Gguf::U32(config.ngram_size as u32),
+        ),
+        (
+            "qwen4exp.ple.heads_per_ngram".into(),
+            Gguf::U32(config.heads_per_ngram as u32),
+        ),
+        (
+            "qwen4exp.ple.eos_token_id".into(),
+            Gguf::U32(config.eos_token_id),
+        ),
+        (
+            "qwen4exp.embedding_length_per_layer_input".into(),
+            Gguf::U32(config.row_width as u32),
+        ),
+    ]);
+    for (key, values) in [
+        ("qwen4exp.ple.layer_multipliers", constants.multipliers),
+        ("qwen4exp.ple.head_vocab_sizes", constants.head_vocab_sizes),
+        ("qwen4exp.ple.head_offsets", constants.head_offsets),
+    ] {
+        output.insert(
+            key.into(),
+            Gguf::Array(values.into_iter().map(Gguf::U64).collect()),
+        );
+    }
+    output
+}
+
+#[test]
+fn qwen4_gguf_ple_hash_matches_pinned_integer_oracle() -> Result<()> {
+    use candle::quantized::gguf_file::{self, Content};
+    use std::io::Cursor;
+
+    let fixture = fixture();
+    let (config, constants) = parts(&fixture["layout"]);
+    assert!(constants.multipliers.iter().any(|&v| v > u32::MAX as u64));
+    let owned = gguf_metadata(&config, constants);
+    let metadata: Vec<_> = owned.iter().map(|(k, v)| (k.as_str(), v)).collect();
+    let mut file = Cursor::new(Vec::new());
+    gguf_file::write(&mut file, &metadata, &[])?;
+    file.set_position(0);
+    let header = Content::read(&mut file)?;
+    let gguf = Layout::from_gguf_metadata(config, &header.metadata, limits())?;
+    for case in fixture["cases"].as_array().unwrap() {
+        assert_case(&gguf, case);
+    }
+    Ok(())
+}
+
+#[test]
+fn qwen4_gguf_ple_rejects_absent_lossy_and_inconsistent_metadata() {
+    use super::Value as Gguf;
+
+    let fixture = fixture();
+    let (config, constants) = parts(&fixture["layout"]);
+    let multipliers = "qwen4exp.ple.layer_multipliers";
+    let metadata = gguf_metadata(&config, constants);
+    let reject = |mut fields: HashMap<String, Gguf>, key, value, reason| {
+        match value {
+            Some(value) => fields.insert(key, value),
+            None => fields.remove(&key),
+        };
+        let err = Layout::from_gguf_metadata(config.clone(), &fields, limits()).unwrap_err();
+        assert!(err.to_string().contains(reason), "{err}");
+    };
+    reject(metadata.clone(), multipliers.into(), None, "missing GGUF");
+    reject(
+        metadata.clone(),
+        multipliers.into(),
+        Some(Gguf::Array(vec![Gguf::F32(1.0)])),
+        "only U64",
+    );
+    reject(
+        metadata.clone(),
+        multipliers.into(),
+        Some(Gguf::Array(vec![Gguf::U64(1); limits().max_ngram_size + 1])),
+        "exceeds caller bound",
+    );
+    reject(
+        metadata.clone(),
+        "qwen4exp.ple.eos_token_id".into(),
+        Some(Gguf::U32(config.eos_token_id + 1)),
+        "must equal admitted",
+    );
+    reject(
+        metadata,
+        "qwen4exp.ple.head_offsets".into(),
+        Some(Gguf::Array(vec![Gguf::U64(1); 16])),
+        "offsets must be contiguous",
+    );
+}
+
 fn assert_case(layout: &Layout, case: &Value) {
     let mut state = layout.new_state().unwrap();
     assert_eq!(state.history(), tokens(&case["history_before"]));

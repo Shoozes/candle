@@ -65,6 +65,8 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 - `candle-transformers/src/models/qwen4/ngram_tests.rs`
 - `candle-transformers/src/models/qwen4/ple_rows.rs`
 - `candle-transformers/src/models/qwen4/ple_rows_tests.rs`
+- `candle-transformers/src/models/qwen4/gguf_ple_rows.rs`
+- `candle-transformers/src/models/qwen4/gguf_ple_rows_tests.rs`
 - `candle-transformers/src/models/qwen4/layer_math.rs`
 - `candle-transformers/src/models/qwen4/ple.rs`
 - `candle-transformers/src/models/qwen4/ple_tests.rs`
@@ -152,6 +154,7 @@ overlays retain independent implementation and proof ownership.
 The Qwen example uses the Pillow RGB resizer from `candle-vlm::image`.
 
 ---
+AI-edited: 2026-12-05 | agent=Codex/root | task=qwen4-gguf-ple | change=qualify packed PLE rows on the authenticated split
 AI-edited: 2026-10-12 | agent=Codex/root | model=unknown | effort=unknown | task=maintained-models | change=implemented and verified scoped model improvements
 AI-edited: 2026-11-29 | agent=Codex/root | task=bonsai2-2b-cuda | change=register the packed CUDA text proof
 AI-edited: 2026-12-04 | agent=Codex/root | task=qwen4-ple-foundation | change=own Qwen4 integer component, fixtures and tooling

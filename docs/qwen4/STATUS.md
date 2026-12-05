@@ -570,6 +570,29 @@ access. This qualifies one persisted layer on the 32-position Windows CPU
 prompt path. CUDA and wider packed profiles remain held.
 [Windows proof](D:/Compact_Evidence/candle/runs/qwen4-persisted-shared-down-20261205/closeout.json).
 
+### Split GGUF PLE row reader
+
+The CPU reader checks split ordinals and counts, tensor spans, zero-based
+PLE placement, and the convolution and IQ4_NL table geometry. It decodes
+only requested logical rows in order. The native fixture reproduced the
+same reads after an invalid row and rejected a missing part, truncated
+table, wrong layer and requests beyond the row or byte bound.
+
+The pinned release places the 128-wide table in shard 2, with 72 packed
+bytes per row. All three files passed SHA-256. Candle opened the complete
+split on Windows CPU and reproduced four reference FP32 rows bit for bit,
+including the last logical row.
+[Split receipt](D:/Compact_Evidence/candle/runs/qwen4-q4km-split-intake-20261205/verified-split.json)
+and [Windows replay](D:/Compact_Evidence/candle/runs/qwen4-gguf-ple-publish-20261205/full-split.log).
+
+`ple::Layer::start_gguf` connects the packed table to the CPU PLE
+projection, gating and convolution. It matches the admitted convolution
+kernel with the layer weights and converts decoded rows directly to the
+layer dtype. The FP32 and BF16 fixtures matched the dense control bit for
+bit on prefill, cached decode and reset. An over-budget request left both
+caches intact. The full released GGUF model and CUDA remain open.
+[Windows PLE forward verification](D:/Compact_Evidence/candle/runs/qwen4-packed-ple-forward-20261205/verification.json).
+
 ## Reproduction
 
 From the repository root, with an explicitly chosen input directory:
@@ -607,4 +630,5 @@ reference fixtures exist. This queue does not consume another experiment's
 sealed execution allowance or rewrite earlier LFM/Qwen receipts.
 
 ---
+AI-edited: 2026-12-05 | agent=Codex/root | task=qwen4-gguf-ple | change=qualify packed PLE rows on the authenticated split
 AI-edited: 2026-12-05T04:48:29-05:00 | agent=Codex/root | task=qwen4-prompt-cpu | change=record bounded BF16 generation and native results

@@ -5,6 +5,7 @@ use super::layer_math::{
     cpu_zeros, divide, sigmoid, silu, sum_activations, Geometry, GroupedRmsNorm,
 };
 use super::{
+    gguf_ple_rows::{self, PackedTable},
     ngram,
     ple_rows::{ReadStats, RowReader},
 };
@@ -43,6 +44,11 @@ pub struct State<'layer, 'layout, R = RowReader<'layout>> {
     conv: Tensor,
     context: usize,
     dilation: usize,
+}
+
+/// A PLE session reading only the requested IQ4_NL rows from an admitted GGUF table.
+pub struct PackedState<'layer, 'reader> {
+    inner: State<'layer, 'reader, &'reader mut PackedTable>,
 }
 
 #[derive(Clone)]
@@ -145,6 +151,28 @@ impl Layer {
         reader: R,
     ) -> Result<State<'layer, 'layout, R>> {
         let layout = reader.borrow().layout();
+        self.start_state(layout, reader)
+    }
+
+    /// Attach an admitted IQ4_NL table to the same CPU PLE projection and cache path.
+    pub fn start_gguf<'layer, 'reader>(
+        &'layer self,
+        reader: &'reader mut gguf_ple_rows::RowReader,
+    ) -> Result<PackedState<'layer, 'reader>> {
+        if u32::try_from(self.kernel).ok() != Some(reader.convolution_kernel()) {
+            bail!("qwen4 PLE: GGUF convolution kernel does not match the layer weights")
+        }
+        let (table, layout) = reader.table_and_layout();
+        Ok(PackedState {
+            inner: self.start_state(layout, table)?,
+        })
+    }
+
+    fn start_state<'layer, 'layout, R>(
+        &'layer self,
+        layout: &'layout ngram::Layout,
+        reader: R,
+    ) -> Result<State<'layer, 'layout, R>> {
         if layout.head_count().checked_mul(layout.row_width()) != Some(self.embedding_width) {
             bail!("qwen4 PLE: row layout does not match layer embedding width")
         }
@@ -163,7 +191,7 @@ impl Layer {
     }
 }
 
-impl<'layout, R: BorrowMut<RowReader<'layout>>> State<'_, 'layout, R> {
+impl<'layout, R> State<'_, 'layout, R> {
     #[cfg(test)]
     pub(super) fn cache_tensors(&self) -> (&[u32], &Tensor) {
         (self.hash.history(), &self.conv)
@@ -181,10 +209,6 @@ impl<'layout, R: BorrowMut<RowReader<'layout>>> State<'_, 'layout, R> {
         self.conv = snapshot.conv;
     }
 
-    pub(super) fn stats(&self) -> ReadStats {
-        self.reader.borrow().stats()
-    }
-
     pub fn reset(&mut self) -> Result<()> {
         let g = self.layer.geometry;
         let conv = cpu_zeros(self.context, g.channels, g.dtype)?;
@@ -193,16 +217,11 @@ impl<'layout, R: BorrowMut<RowReader<'layout>>> State<'_, 'layout, R> {
         Ok(())
     }
 
-    /// Return the PLE delta for an unpadded CPU sequence chunk. Both state
-    /// updates are staged until the complete chunk has succeeded.
-    pub fn forward(&mut self, tokens: &[u32], hidden: &Tensor) -> Result<Tensor> {
-        self.forward_with(tokens, hidden, |_, _| {})
-    }
-
-    fn forward_with(
+    fn forward_rows(
         &mut self,
         tokens: &[u32],
         hidden: &Tensor,
+        read: impl FnOnce(&mut R, &ngram::Layout, &[u64], (usize, usize)) -> Result<Tensor>,
         mut observe: impl FnMut(&'static str, &Tensor),
     ) -> Result<Tensor> {
         let layer = self.layer;
@@ -210,13 +229,13 @@ impl<'layout, R: BorrowMut<RowReader<'layout>>> State<'_, 'layout, R> {
         let count = tokens.len();
         g.check(hidden, &[count, g.channels], "PLE hidden input")?;
         let (ids, next_hash) = self.hash.preview_chunk(tokens)?;
-        let bytes = self.reader.borrow_mut().read_rows(&ids)?;
-        let rows: Vec<_> = bytes
-            .chunks_exact(2)
-            .map(|word| bf16::from_bits(u16::from_le_bytes([word[0], word[1]])))
-            .collect();
-        let embeddings = Tensor::from_vec(rows, (count, layer.embedding_width), &Device::Cpu)?
-            .to_dtype(g.dtype)?;
+        let embeddings = read(
+            &mut self.reader,
+            self.hash.layout(),
+            &ids,
+            (count, layer.embedding_width),
+        )?
+        .to_dtype(g.dtype)?;
         observe("embeddings", &embeddings);
 
         let keys = layer.key.forward(&embeddings)?;
@@ -255,6 +274,58 @@ impl<'layout, R: BorrowMut<RowReader<'layout>>> State<'_, 'layout, R> {
         self.hash = next_hash;
         self.conv = next_conv;
         Ok(output)
+    }
+}
+
+impl<'layout, R: BorrowMut<RowReader<'layout>>> State<'_, 'layout, R> {
+    pub(super) fn stats(&self) -> ReadStats {
+        self.reader.borrow().stats()
+    }
+
+    /// Return the PLE delta for an unpadded CPU sequence chunk. Both state
+    /// updates are staged until the complete chunk has succeeded.
+    pub fn forward(&mut self, tokens: &[u32], hidden: &Tensor) -> Result<Tensor> {
+        self.forward_with(tokens, hidden, |_, _| {})
+    }
+
+    fn forward_with(
+        &mut self,
+        tokens: &[u32],
+        hidden: &Tensor,
+        observe: impl FnMut(&'static str, &Tensor),
+    ) -> Result<Tensor> {
+        self.forward_rows(
+            tokens,
+            hidden,
+            |reader, _, ids, shape| {
+                let bytes = reader.borrow_mut().read_rows(ids)?;
+                let rows: Vec<_> = bytes
+                    .chunks_exact(2)
+                    .map(|word| bf16::from_bits(u16::from_le_bytes([word[0], word[1]])))
+                    .collect();
+                Tensor::from_vec(rows, shape, &Device::Cpu)
+            },
+            observe,
+        )
+    }
+}
+
+impl PackedState<'_, '_> {
+    /// Return the PLE delta and commit state only after the complete chunk succeeds.
+    pub fn forward(&mut self, tokens: &[u32], hidden: &Tensor) -> Result<Tensor> {
+        self.inner.forward_rows(
+            tokens,
+            hidden,
+            |table, layout, ids, shape| {
+                let rows = table.read_rows(layout, ids)?;
+                Tensor::from_vec(rows, shape, &Device::Cpu)
+            },
+            |_, _| {},
+        )
+    }
+
+    pub fn reset(&mut self) -> Result<()> {
+        self.inner.reset()
     }
 }
 

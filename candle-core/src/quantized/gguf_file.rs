@@ -249,6 +249,32 @@ pub struct Content {
     pub tensor_data_offset: u64,
 }
 
+/// A tensor's header entry without requiring a runtime decoder for its type.
+#[derive(Debug)]
+pub struct DirectoryTensor {
+    pub ggml_type: u32,
+    pub shape: crate::Shape,
+    pub offset: u64,
+}
+
+impl DirectoryTensor {
+    /// Compute the packed size for types supported by Candle.
+    pub fn packed_size(&self) -> Result<usize> {
+        super::packed_size(&self.shape, GgmlDType::from_u32(self.ggml_type)?)
+    }
+}
+
+/// The bounded GGUF header. The caller must check tensor extents before reading payloads.
+#[derive(Debug)]
+pub struct Directory {
+    pub magic: VersionedMagic,
+    pub metadata: HashMap<String, Value>,
+    pub tensor_infos: HashMap<String, DirectoryTensor>,
+    pub tensor_data_offset: u64,
+    pub alignment: u64,
+    pub file_size: u64,
+}
+
 fn read_string<R: std::io::Read + std::io::Seek>(
     reader: &mut R,
     magic: &VersionedMagic,
@@ -605,6 +631,65 @@ impl Content {
         reader: &mut R,
         limits: ContentReadLimits,
     ) -> Result<Self> {
+        let Directory {
+            magic,
+            metadata,
+            tensor_infos,
+            tensor_data_offset,
+            alignment,
+            file_size,
+        } = Directory::read_with_limits(reader, limits)?;
+        let tensor_infos = tensor_infos
+            .into_iter()
+            .map(|(name, info)| {
+                let ggml_dtype = GgmlDType::from_u32(info.ggml_type)?;
+                Ok((
+                    name,
+                    TensorInfo {
+                        ggml_dtype,
+                        shape: info.shape,
+                        offset: info.offset,
+                    },
+                ))
+            })
+            .collect::<Result<HashMap<_, _>>>()?;
+        if tensor_infos
+            .values()
+            .any(|info| info.ggml_dtype.is_bonsai_low_bit())
+        {
+            let data_size = file_size
+                .checked_sub(tensor_data_offset)
+                .ok_or_else(|| crate::Error::Msg("gguf: low-bit tensor data is missing".into()))?;
+            validate_low_bit_spans(&tensor_infos, alignment, data_size)?;
+        }
+        Ok(Self {
+            magic,
+            metadata,
+            tensor_infos,
+            tensor_data_offset,
+        })
+    }
+
+    pub fn tensor<R: std::io::Seek + std::io::Read>(
+        &self,
+        reader: &mut R,
+        name: &str,
+        device: &Device,
+    ) -> Result<QTensor> {
+        let tensor_info = match self.tensor_infos.get(name) {
+            Some(tensor_info) => tensor_info,
+            None => crate::bail!("cannot find tensor info for {name}"),
+        };
+        tensor_info.read(reader, self.tensor_data_offset, device)
+    }
+}
+
+impl Directory {
+    /// Read metadata and raw tensor type IDs without opening any tensor payload.
+    pub fn read_with_limits<R: std::io::Seek + std::io::Read>(
+        reader: &mut R,
+        limits: ContentReadLimits,
+    ) -> Result<Self> {
         // Capture the file size once so the bounds checks below don't have to
         // seek to the end and back on every length-prefixed read.
         let start = reader.stream_position()?;
@@ -684,16 +769,15 @@ impl Content {
             };
 
             dimensions.reverse();
-            let ggml_dtype = reader.read_u32::<LittleEndian>()?;
-            let ggml_dtype = GgmlDType::from_u32(ggml_dtype)?;
+            let ggml_type = reader.read_u32::<LittleEndian>()?;
             let offset = reader.read_u64::<LittleEndian>()?;
             if tensor_infos
                 .insert(
                     tensor_name.clone(),
-                    TensorInfo {
+                    DirectoryTensor {
                         shape: crate::Shape::from(dimensions),
                         offset,
-                        ggml_dtype,
+                        ggml_type,
                     },
                 )
                 .is_some()
@@ -713,34 +797,14 @@ impl Content {
                 limits.max_header_bytes
             )
         }
-        if tensor_infos
-            .values()
-            .any(|info| info.ggml_dtype.is_bonsai_low_bit())
-        {
-            let data_size = file_size
-                .checked_sub(tensor_data_offset)
-                .ok_or_else(|| crate::Error::Msg("gguf: low-bit tensor data is missing".into()))?;
-            validate_low_bit_spans(&tensor_infos, alignment, data_size)?;
-        }
         Ok(Self {
             magic,
             metadata,
             tensor_infos,
             tensor_data_offset,
+            alignment,
+            file_size,
         })
-    }
-
-    pub fn tensor<R: std::io::Seek + std::io::Read>(
-        &self,
-        reader: &mut R,
-        name: &str,
-        device: &Device,
-    ) -> Result<QTensor> {
-        let tensor_info = match self.tensor_infos.get(name) {
-            Some(tensor_info) => tensor_info,
-            None => crate::bail!("cannot find tensor info for {name}"),
-        };
-        tensor_info.read(reader, self.tensor_data_offset, device)
     }
 }
 

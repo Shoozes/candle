@@ -11,6 +11,7 @@ fixes are retained in [upstream-reuse.json](upstream-reuse.json).
 | Qwen/Qwen4-35B-A3B | `849378c8db0d4537b7c6731738147378729d8920` | Actual config, index, tokenizer source, headers and35 integer buffer values |
 | huggingface/transformers | `c7dbc44b01662fbf53f9e39bd0ab1902f3e4a20c` | `qwen4_moe/modeling_qwen4_moe.py` and configuration; official hash/history and numerical semantics |
 | ggml-org/llama.cpp | `59b716523f1ba73be12a9f0f51eb4c072b7fa523` | QWEN4EXP graph, official class admission, GGUF conversion, lazy row reads and CPU/CUDA kernels |
+| ggml-org/Qwen4-35B-A3B-GGUF | `06c1bf24df22f0045948928730f4ac8169a81f30` | Apache-2.0 independent three-part Q4_K_M release; every part passed full SHA-256 |
 | vllm-project/vllm | `a3c49484e71c8ade419e2a202c09ee28c04a00a1` | Plain gated-residual algebra, independent PLE/QSA oracles and cache regressions |
 | sgl-project/sglang | `8026581a2bae38f8dbc0fde8212a82b8f7944060` | Host PLE storage, QSA eager reference and deterministic/state safety tests |
 | ml-explore/mlx-lm | `3c5fda5c25b7a0822fbd5db7d4b9223a6f9a18ca` | Compact Exp model/checkpoint structure, tiny model and sparse/cache tests |
@@ -48,6 +49,21 @@ repository's license covers every vendored kernel.
   pageable mappings can be directly accessed by every GPU backend.
 - Reuse kernel ideas only behind admitted shape/type contracts. Add actual
  16Q/2KV GQA8 and4-head128-wide indexer fixtures for this checkpoint.
+
+## GGUF PLE selected rows
+
+The Candle reader uses IQ4_NL's 32-value blocks, 18-byte stride and
+nonlinear codebook from the MIT-licensed llama.cpp snapshot pinned above.
+Its CPU implementation is scoped to readback of the PLE table. The external
+fixture records four byte ranges from the pinned Q4_K_M release. It uses a
+scalar translation of the reference decoder, with separate packed and FP32
+hashes. [Block decoder](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-quants.c#L2568-L2583) · [Codebook](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-common.h#L1075-L1078) · [Selected-row witness](D:/Compact_Evidence/candle/runs/qwen4-gguf-ple-directory-20261205/selected-rows.json)
+
+| Pinned Q4_K_M filename | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf` | 10,948,032 | `3541f3a49fa532033534566924d059f408365636fb0bb7e43743e3a1868e972c` |
+| `Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf` | 27,989,660,224 | `5adee87dac6970b651dae0221d822f8ffbe99f3dbd49b9f654c750ae091a0634` |
+| `Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf` | 4,897,230,240 | `70d8ede707bb6c36bdd91c3d728b76378e61a991177cdcc7b65bee70dde5f5e7` |
 
 ## CPU layer fixture
 
@@ -356,4 +372,5 @@ variables enable the Rust test that checks all ten frozen prompt sequences,
 including the 36-ID publisher witness.
 
 ---
+AI-edited: 2026-12-05 | agent=Codex/root | task=qwen4-gguf-ple | change=qualify packed PLE rows on the authenticated split
 AI-edited: 2026-12-04T12:23:27-05:00 | agent=Codex/root | task=docs | change=document mixed checkpoint admission and synthetic replay

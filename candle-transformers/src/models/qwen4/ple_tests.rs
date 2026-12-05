@@ -381,6 +381,112 @@ fn qwen4_ple_row_reader_error_does_not_advance_hash_or_convolution() {
 }
 
 #[test]
+fn qwen4_packed_ple_matches_dense_forward_and_preserves_cache_on_failure() -> Result<()> {
+    use crate::models::qwen4::gguf_ple_rows::tests::Fixture;
+
+    let scales = [1025. / 8192., 1025. / 4096., 1025. / 2048., 1.];
+    let fixture = Fixture::with_scales(scales)?;
+    let dense = scales.map(|scale| {
+        let mut row = [-127.0 * scale; 32];
+        row[16..].fill(113.0 * scale);
+        row
+    });
+    let layout = fixture.open(1, 256)?.layout().clone();
+    let bits = |tensor: &Tensor| -> Result<Vec<u32>> {
+        Ok(tensor
+            .to_dtype(DType::F32)?
+            .flatten_all()?
+            .to_vec1::<f32>()?
+            .into_iter()
+            .map(f32::to_bits)
+            .collect())
+    };
+    let dense_rows = |rows: &mut [[f32; 32]; 4], _: &ngram::Layout, ids: &[u64], shape| {
+        let values: Vec<_> = ids.iter().flat_map(|&id| rows[id as usize]).collect();
+        Tensor::from_vec(values, shape, &Device::Cpu)
+    };
+
+    for dtype in [DType::F32, DType::BF16] {
+        let weight = |channels: usize, multiplier: usize| -> Result<Tensor> {
+            let data: Vec<_> = (0..channels * 32)
+                .map(|i| (((i * multiplier) % 23) as f32 - 11.) / 4096.)
+                .collect();
+            Tensor::from_vec(data, (channels, 32), &Device::Cpu)?.to_dtype(dtype)
+        };
+        let norm = Tensor::ones(CHANNELS, dtype, &Device::Cpu)?;
+        let conv = Tensor::from_vec(
+            vec![0.0625f32; CHANNELS * 4],
+            (CHANNELS, 1, 4),
+            &Device::Cpu,
+        )?
+        .to_dtype(dtype)?;
+        let layer = Layer::new(
+            STREAMS,
+            HIDDEN,
+            EPS,
+            Weights {
+                key: weight(CHANNELS, 7)?,
+                value: weight(HIDDEN, 5)?,
+                key_norm: norm.clone(),
+                query_norm: norm.clone(),
+                conv_norm: norm,
+                conv,
+            },
+        )?;
+        let hidden = Tensor::from_vec(
+            (0..5 * CHANNELS)
+                .map(|i| (i as f32 - 10.) / 32.)
+                .collect::<Vec<_>>(),
+            (5, CHANNELS),
+            &Device::Cpu,
+        )?
+        .to_dtype(dtype)?;
+        let mut reader = fixture.open(1, 2 * 32 * 4)?;
+        let mut packed = layer.start_gguf(&mut reader)?;
+        let mut control = layer.start_state(&layout, dense)?;
+        let prefix = hidden.narrow(0, 0, 2)?;
+        let prefill = bits(&packed.forward(&[2, 3], &prefix)?)?;
+        assert_eq!(
+            prefill,
+            bits(&control.forward_rows(&[2, 3], &prefix, dense_rows, |_, _| {})?)?
+        );
+        if dtype == DType::F32 {
+            let rounded = dense.map(|row| row.map(|value| bf16::from_f32(value).to_f32()));
+            let mut rounded_control = layer.start_state(&layout, rounded)?;
+            let rounded = rounded_control.forward_rows(&[2, 3], &prefix, dense_rows, |_, _| {})?;
+            assert_ne!(
+                prefill,
+                bits(&rounded)?,
+                "fixture must detect an early BF16 conversion"
+            );
+        }
+
+        let cache = bits(&packed.inner.conv)?;
+        let history = packed.inner.hash.history().to_vec();
+        let blocked = hidden.narrow(0, 2, 3)?;
+        let error = packed.forward(&[4, 5, 6], &blocked).unwrap_err();
+        assert!(error.to_string().contains("decoded byte limit"), "{error}");
+        assert_eq!(bits(&packed.inner.conv)?, cache);
+        assert_eq!(packed.inner.hash.history(), history);
+        let decode = hidden.narrow(0, 2, 1)?;
+        let next = bits(&packed.forward(&[4], &decode)?)?;
+        assert_eq!(
+            next,
+            bits(&control.forward_rows(&[4], &decode, dense_rows, |_, _| {})?)?
+        );
+        assert_eq!(bits(&packed.inner.conv)?, bits(&control.conv)?);
+        assert_eq!(packed.inner.hash.history(), control.hash.history());
+
+        packed.reset()?;
+        assert_eq!(bits(&packed.forward(&[2, 3], &prefix)?)?, prefill);
+        assert_eq!(bits(&packed.forward(&[4], &decode)?)?, next);
+        assert_eq!(bits(&packed.inner.conv)?, bits(&control.conv)?);
+        assert_eq!(packed.inner.hash.history(), control.hash.history());
+    }
+    Ok(())
+}
+
+#[test]
 fn qwen4_ple_cache_owns_only_the_detached_convolution_tail() {
     let data = fixture();
     let table = Table::new(&data);

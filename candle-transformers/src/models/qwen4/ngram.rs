@@ -7,8 +7,9 @@
 //! caller must normalize masked padding to the model's hash EOS and reset state
 //! between independent sequences; packed `seq_idx` batches are not supported.
 
+use candle::quantized::gguf_file::Value;
 use candle::{bail, Result};
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
 
 /// Geometry from the admitted text configuration and embedding tensor headers.
 #[derive(Clone, Debug)]
@@ -94,6 +95,65 @@ fn reserved<T>(count: usize) -> Result<Vec<T>> {
 }
 
 impl Layout {
+    /// Open the hash layout in released Qwen4-Exp GGUF metadata.
+    ///
+    /// The caller supplies admitted vocabulary and embedding geometry. This
+    /// validates the hash contract only; it does not admit the layer mapping,
+    /// tensor payloads, or GGUF row encoding.
+    pub fn from_gguf_metadata(
+        config: Config,
+        metadata: &HashMap<String, Value>,
+        limits: Limits,
+    ) -> Result<Self> {
+        if !matches!(metadata.get("general.architecture"), Some(Value::String(arch)) if arch == "qwen4exp")
+        {
+            bail!("qwen4 PLE: expected qwen4exp GGUF architecture")
+        }
+
+        // The converter writes the geometry as U32 and the exact I64 checkpoint
+        // buffers as U64 arrays. Preserve those types at the GGUF boundary.
+        for (key, expected) in [
+            ("qwen4exp.ple.ngram_size", config.ngram_size as u64),
+            (
+                "qwen4exp.ple.heads_per_ngram",
+                config.heads_per_ngram as u64,
+            ),
+            ("qwen4exp.ple.eos_token_id", u64::from(config.eos_token_id)),
+            (
+                "qwen4exp.embedding_length_per_layer_input",
+                config.row_width as u64,
+            ),
+        ] {
+            if !matches!(metadata.get(key), Some(Value::U32(actual)) if u64::from(*actual) == expected)
+            {
+                bail!("qwen4 PLE: GGUF metadata {key} must equal admitted U32 value {expected}")
+            }
+        }
+
+        let read_array = |key, limit| {
+            let Some(Value::Array(values)) = metadata.get(key) else {
+                bail!("qwen4 PLE: missing GGUF U64 array {key}")
+            };
+            if values.len() > limit {
+                bail!("qwen4 PLE: GGUF array {key} exceeds caller bound {limit}")
+            }
+            let mut decoded = reserved(values.len())?;
+            for value in values {
+                let Value::U64(value) = value else {
+                    bail!("qwen4 PLE: GGUF array {key} must contain only U64 values")
+                };
+                decoded.push(*value);
+            }
+            Ok(decoded)
+        };
+        let constants = Constants {
+            multipliers: read_array("qwen4exp.ple.layer_multipliers", limits.max_ngram_size)?,
+            head_vocab_sizes: read_array("qwen4exp.ple.head_vocab_sizes", limits.max_heads)?,
+            head_offsets: read_array("qwen4exp.ple.head_offsets", limits.max_heads)?,
+        };
+        Self::new(config, constants, limits)
+    }
+
     /// Validate already-read metadata without allocating any embedding weights.
     pub fn new(config: Config, constants: Constants, limits: Limits) -> Result<Self> {
         if config.vocab_size == 0 || config.eos_token_id >= config.vocab_size {
@@ -243,6 +303,10 @@ pub struct State<'a> {
 }
 
 impl State<'_> {
+    pub(super) fn layout(&self) -> &Layout {
+        self.layout
+    }
+
     pub fn reset(&mut self) {
         self.history.fill(self.layout.config.eos_token_id);
     }

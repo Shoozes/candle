@@ -234,6 +234,36 @@ three decisions. Maximum absolute logit error was 0.125. The same-size
 tampered package failed before shard access.
 [Windows receipt](D:/Compact_Evidence/candle/runs/qwen4-persisted-shared-down-20261205/closeout.json).
 
+**Done locally:** The Qwen4-Exp CPU reader admits the split directory, binds
+the zero-based PLE layer and convolution geometry, and decodes only requested
+IQ4_NL rows. Synthetic split tests verify request order, repeated reads,
+padding and byte limits, missing-part and truncated-table refusal, and
+recovery after an invalid row. Four rows from the released GGUF matched the
+pinned scalar decoder byte-for-byte.
+[Windows reader verification](D:/Compact_Evidence/candle/runs/qwen4-gguf-ple-directory-20261205/verification.json).
+
+**Done locally:** The IQ4_NL reader now feeds the CPU PLE forward path.
+With the same tiny table, FP32 and BF16 layers matched the independent
+dense control exactly on prefill and cached decode. An over-budget row
+request preserved hash and convolution state. Both dtypes reset exactly.
+The FP32 fixture detects an early BF16 conversion.
+[Windows PLE forward verification](D:/Compact_Evidence/candle/runs/qwen4-packed-ple-forward-20261205/verification.json).
+
+**Done:** All three Q4_K_M parts passed full SHA-256. The four reference
+IQ4_NL ranges and six PLE weight ranges are bound to those exact files.
+Candle reproduced the four FP32 rows from the full split on Windows CPU.
+[Split authentication](D:/Compact_Evidence/candle/runs/qwen4-q4km-split-intake-20261205/verified-split.json)
+and [PLE range proof](D:/Compact_Evidence/candle/runs/qwen4-q4km-split-intake-20261205/verified-ple-ranges.json).
+
+**Next GGUF batch:** Bind the six verified layer-1 PLE weights to Candle's
+CPU layer. Keep key and value packed Q8_0, consume the three stored
+one-plus F32 RMSNorm scales directly, and restore the singleton input
+axis on the BF16 convolution. Compare a matched-input PLE forward,
+cached decode and exact reset against the pinned llama.cpp path using
+the same IQ4_NL rows. Record packed dispatch and allocation. Whole-model
+token IDs and logits follow the component proof. CUDA, vision, MTP and
+recovery have separate gates.
+
 ### Follow-on gates
 
 Prompt qualification uses an exclusive, complete logits capture. The Windows
@@ -293,4 +323,5 @@ result is never labeled one-bit storage without accounting for three states,
 scales, rotations, retained higher-precision tensors and container overhead.
 
 ---
+AI-edited: 2026-12-05 | agent=Codex/root | task=qwen4-gguf-ple | change=qualify packed PLE rows on the authenticated split
 AI-edited: 2026-12-05T02:20:59-05:00 | agent=Codex/root | task=qwen4-layer15-prefill | change=record focused arithmetic and frozen CPU results
