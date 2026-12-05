@@ -82,6 +82,12 @@ the [status](STATUS.md) states which Candle behavior is actually qualified.
   on an exact gated activation. Whole-vocabulary effects belong to the
   connected controls. [Windows CPU cache and attention receipt](D:/Compact_Evidence/candle/runs/qwen4-cache-attention-20261204/closeout.json).
 
+- Matching selection IDs leaves projection values and cached keys and values
+  to check. Full tensors moved the first causal layer-15 mismatch to the
+  layer-14 prefix mix-down. Fixing an earlier row can improve its logits and
+  change a later top token. Keep both frozen schedules, naturally computed
+  caches and complete-logit checks together. [Windows layer-15 receipt](D:/Compact_Evidence/candle/runs/qwen4-layer15-prefill-20261205/closeout.json).
+
 ## Rejected assumptions
 
 Do not alias this checkpoint to the dense Qwen3.5 graph. Do not claim CUDA
@@ -100,4 +106,4 @@ artifacts out of the source tree and link their exact receipts from status.
 Do not replace a historical receipt with a later source label.
 
 ---
-AI-edited: 2026-12-04T21:53:54-05:00 | agent=Codex/root | task=qwen4-cpu-parity | change=record matched-cache and causal-prefix controls
+AI-edited: 2026-12-05T02:20:59-05:00 | agent=Codex/root | task=qwen4-layer15-prefill | change=record focused arithmetic and frozen CPU results

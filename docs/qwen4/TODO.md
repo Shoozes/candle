@@ -181,24 +181,38 @@ The forced-state and forced-output controls stay in scratch. After the
 layer-4 substitution, `5+1` decode first diverges again at layer 5. Its
 input is exact and 1,197 mixer values differ. [Windows CPU cache and attention receipt](D:/Compact_Evidence/candle/runs/qwen4-cache-attention-20261204/closeout.json).
 
+### Layer-15 Windows CPU probe
+
+The retained layer-12 candidate preserves all six top tokens and exact reset.
+Its split peak, 0.46875 at zero-based position 3, exceeds 0.451171875.
+Full tensors located an earlier layer-14 prefill mix-down discrepancy.
+One reduced value changed 118 mixed input values in the first chunk.
+Publisher-order mix-down removes that discrepancy. The same ordering on
+layer-15 Q/gate, key and value projections makes the mixer exact on
+publisher inputs and cache. All 4,102 selection IDs already matched for
+the affected chunk. [Windows layer-15 receipt](D:/Compact_Evidence/candle/runs/qwen4-layer15-prefill-20261205/closeout.json).
+
+`5+1` peak 0.59375, fifth token 3296. `3+2+1` peak 0.75, fifth token 3296. The combined repair made layer 15 exact for the affected split chunk and reduced position-3 error to 0.09375.
+The layer-14-only control returned `5+1` peak 0.5625, fifth token 198. `3+2+1` peak 0.46875, fifth token 198.
+Both experiments preserved the layer-0 witness and exact reset.
+The experimental runtime patches stay in scratch while the frozen CPU gate is open.
+
 ### Next CPU batch
 
-1. Trace the preceding visible row that reaches layer 7 in split prefill.
-   Close its upstream divergence and the separate projection rounding on
-   identical inputs. The connected repair must keep token 198 fifth and
-   reduce the position-1 error.
-2. Trace the newest layer-4 prefill convolution row and corresponding
-   recurrent update. In `5+1` decode, carry the proven state into the
-   independent layer-5 mismatch on exact input. Qualify naturally computed
-   caches and logits on both schedules.
+Start with the layer-14-only control and preserve the matched layer-14/15
+and layer-5/6/7/12 results. The split peak moved from position 3 to
+position 1. Complete tensors agree at the observed BF16 boundaries through
+layer 21 for the first chunk. Layer 22's mixer differs at 69 values on
+position 1 with the same input row. Replay the layer-22 prefill on identical
+publisher inputs. Independently inspect layer 13 cached decode if it still
+limits the connected error. Keep the fifth-token guard on both schedules.
 
-**Done when** a native repair reaches the named component boundary, reduces
-error at the affected position, and keeps the maximum error on both frozen
-schedules at or below the published baselines of 0.625 and 0.451171875.
-Preserve all six top tokens, the layer-0 witness, exact logit and cache reset,
-and the 5 GiB Job cap. Track weight staging, workspace and transactional
-cache against the 3 GiB, 512 MiB and 256 MiB reservations. Keep CUDA held.
-Prompt expansion follows the frozen CPU acceptance gate.
+**Done when** Candle's naturally computed caches preserve all six top
+tokens with 198 fifth, the layer-0 witness, and exact reset. Maximum error
+must be at or below 0.625 on `5+1` and 0.451171875 on `3+2+1` under the
+5 GiB cap. Preserve the matched layer-5/6/7/12 checks. Track weight staging,
+workspace and transactional cache against 3 GiB, 512 MiB and 256 MiB.
+Keep CUDA held.
 
 ### Follow-on gates
 
@@ -252,4 +266,4 @@ result is never labeled one-bit storage without accounting for three states,
 scales, rotations, retained higher-precision tensors and container overhead.
 
 ---
-AI-edited: 2026-12-04T21:53:54-05:00 | agent=Codex/root | task=qwen4-cpu-parity | change=record matched-cache and causal-prefix controls
+AI-edited: 2026-12-05T02:20:59-05:00 | agent=Codex/root | task=qwen4-layer15-prefill | change=record focused arithmetic and frozen CPU results

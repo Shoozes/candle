@@ -418,6 +418,22 @@ This evidence covers the pinned six-token BF16 CPU profile.
 [Windows BF16 parity receipt](D:/Compact_Evidence/candle/runs/qwen4-split-prefill-repair-20261204/closeout.json).
 
 
+### Layer-15 publisher-prefix localization
+
+The retained layer-12 candidate preserves all six top tokens and exact reset.
+Its split peak, 0.46875 at zero-based position 3, exceeds 0.451171875.
+Full tensors located an earlier layer-14 prefill mix-down discrepancy.
+One reduced value changed 118 mixed input values in the first chunk.
+Publisher-order mix-down removes that discrepancy. The same ordering on
+layer-15 Q/gate, key and value projections makes the mixer exact on
+publisher inputs and cache. All 4,102 selection IDs already matched for
+the affected chunk. [Windows layer-15 receipt](D:/Compact_Evidence/candle/runs/qwen4-layer15-prefill-20261205/closeout.json).
+
+`5+1` peak 0.59375, fifth token 3296. `3+2+1` peak 0.75, fifth token 3296. The combined repair made layer 15 exact for the affected split chunk and reduced position-3 error to 0.09375.
+The layer-14-only control returned `5+1` peak 0.5625, fifth token 198. `3+2+1` peak 0.46875, fifth token 198.
+Both experiments preserved the layer-0 witness and exact reset.
+The experimental runtime patches stay in scratch while the frozen CPU gate is open.
+
 ## Reproduction
 
 From the repository root, with an explicitly chosen input directory:
@@ -455,4 +471,4 @@ reference fixtures exist. This queue does not consume another experiment's
 sealed execution allowance or rewrite earlier LFM/Qwen receipts.
 
 ---
-AI-edited: 2026-12-04T20:40:18-05:00 | agent=Codex/root | task=qwen4-cpu-parity | change=record connected BF16 proof and remaining gate
+AI-edited: 2026-12-05T02:20:59-05:00 | agent=Codex/root | task=qwen4-layer15-prefill | change=record focused arithmetic and frozen CPU results
