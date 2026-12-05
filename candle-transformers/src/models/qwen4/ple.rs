@@ -57,6 +57,7 @@ impl Snapshot<'_> {
             + self.conv.elem_count() * self.conv.dtype().size_in_bytes()
     }
 
+    #[cfg(test)]
     pub(super) fn tensors(&self) -> (&[u32], &Tensor) {
         (self.hash.history(), &self.conv)
     }
