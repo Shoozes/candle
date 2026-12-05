@@ -310,18 +310,21 @@ refusal. A model-free bounded-selection control covers an older pool
 falling outside the token budget.
 [Windows QSA proof](D:/Compact_Evidence/candle/runs/qwen4-gguf-qsa-20261205/verification.json).
 
-**Next GGUF batch:** Carry the four-block prefix through recurrent
-layers 4–6 and the second QSA block at layer 7. Use the
-[pinned topology](D:/Compact_Evidence/candle/runs/qwen4-gguf-moe-20261205/text-topology.json)
-and existing packed readers. Authenticate the four blocks' spans before
-execution. Replay the same six tokens on `6`, `5+1` and `3+2+1`,
-comparing each residual and ordered expert selection against pinned ggml
-under the 5 GiB Windows CPU Job cap. Done when the layer-7 boundary
-passes the existing residual tolerance, both QSA caches reset exactly,
-and an over-budget later block leaves earlier caches unchanged. If a
-residual diverges, use identical incoming rows to isolate the first
-operation before changing arithmetic. Whole-model logits, CUDA, vision
-and MTP have separate gates.
+**Done locally:** The eight-block Q4_K_M prefix matched pinned ggml
+through layers 4–7 for `6`, `5+1`, and `3+2+1`. The residuals were
+bit-exact, the ordered routing and weights matched, and cache reset
+and continuation after a layer-7 expert-budget refusal were exact.
+[Windows CPU proof](D:/Compact_Evidence/candle/runs/qwen4-gguf-layers4-7-20261205/verification.json).
+
+**Next GGUF batch:** Extend the prefix through recurrent layers 8–10
+and indexed attention at layer 11. Authenticate the weight spans against
+the [pinned topology](D:/Compact_Evidence/candle/runs/qwen4-gguf-moe-20261205/text-topology.json).
+Under the 5 GiB Windows CPU Job cap, repeat the same three schedules
+against pinned ggml. Done when the new per-layer residuals and ordered
+routing pass their existing gates, and reset and refusal recovery
+preserve the checked caches exactly. If residuals diverge, compare the
+first mismatching operation on identical inputs before changing the
+arithmetic. Whole-model logits, CUDA, vision and MTP have separate gates.
 
 ### Follow-on gates
 
@@ -382,6 +385,7 @@ result is never labeled one-bit storage without accounting for three states,
 scales, rotations, retained higher-precision tensors and container overhead.
 
 ---
+AI-edited: 2026-12-05 | agent=Codex/root | task=qwen4-gguf-layers4-7 | change=record verified Windows CPU layers 4-7
 AI-edited: 2026-12-05 | agent=Codex/root | task=qwen4-gguf-prefix | change=qualify the four-block Windows CPU prefix
 AI-edited: 2026-12-05 | agent=Codex/root | task=qwen4-gguf-ple | change=qualify packed PLE rows on the authenticated split
 AI-edited: 2026-12-05T02:20:59-05:00 | agent=Codex/root | task=qwen4-layer15-prefill | change=record focused arithmetic and frozen CPU results

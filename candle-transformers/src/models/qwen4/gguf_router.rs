@@ -65,10 +65,10 @@ pub(super) fn dot(a: &[f32], b: &[f32]) -> f32 {
         .0
         .iter()
         .zip(tails.1)
-        .fold(sum, |sum, (a, b)| sum + a * b)
+        .fold(sum, |sum, (a, b)| a.mul_add(*b, sum))
 }
 
-fn softmax(row: &mut [f32]) {
+pub(super) fn softmax(row: &mut [f32]) {
     let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let mut total = 0.0f64;
     let mut blocks = row.chunks_exact_mut(8);

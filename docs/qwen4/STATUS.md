@@ -699,8 +699,8 @@ and expert-budget refusal recovery passed.
 
 ### Released GGUF indexed attention at layer 3
 
-The CPU prefix now runs four decoder blocks of the pinned Qwen4-Exp
-Q4_K_M split. Layer 3 admits 36,115,456 bytes across 13 projection and norm
+The first qualified CPU prefix ran four decoder blocks of the pinned
+Qwen4-Exp Q4_K_M split. Layer 3 admits 36,115,456 bytes across 13 projection and norm
 spans. It uses Q8_0 main projections, the BF16 indexer and text IMRoPE
 with separate main KV, pooled index keys and unpooled tail state.
 
@@ -718,6 +718,28 @@ shared expert. Using ggml's SwiGLU and F32 gate dot for GGUF shared experts
 removed the upstream difference that crossed BF16 rounding boundaries
 at layer 3.
 [Windows CPU proof](D:/Compact_Evidence/candle/runs/qwen4-gguf-qsa-20261205/verification.json).
+
+### Released GGUF layers 4–7 on Windows CPU
+
+The local candidate based on `0c18525e` extends the pinned Q4_K_M prefix
+through three more recurrent blocks and the second indexed-attention
+block. The replay verified 87 weight spans from the authenticated split
+under a 5 GiB Windows CPU Job cap.
+
+On `6`, `5+1` and `3+2+1`, all four attention and MoE residuals, the
+ordered expert IDs, and their weights matched pinned ggml. Captured
+residuals matched byte-for-byte. Both QSA layers admitted the expected
+causal rows, and the examined recurrent, KV, pooled-index and raw-tail
+caches replayed bit-for-bit after reset. A layer-7 expert-budget refusal
+preserved earlier caches and the exact following singleton output.
+
+The first mismatch on shared layer-4 inputs was the BF16 alpha/beta
+projection. The GGUF recurrence now follows ggml's packed BF16 dot,
+fused ShortConv tap fold, RMS reduction and F32 state update. At layer 7,
+the main attention uses ggml's fused IMRoPE and masked F32 reductions
+before the packed Q8_0 output. Whole-model logits and CUDA qualification
+remain open.
+[Windows CPU proof](D:/Compact_Evidence/candle/runs/qwen4-gguf-layers4-7-20261205/verification.json).
 
 ## Reproduction
 
@@ -756,6 +778,7 @@ reference fixtures exist. This queue does not consume another experiment's
 sealed execution allowance or rewrite earlier LFM/Qwen receipts.
 
 ---
+AI-edited: 2026-12-05 | agent=Codex/root | task=qwen4-gguf-layers4-7 | change=record verified Windows CPU layers 4-7
 AI-edited: 2026-12-05 | agent=Codex/root | task=qwen4-gguf-prefix | change=qualify the four-block Windows CPU prefix
 AI-edited: 2026-12-05 | agent=Codex/root | task=qwen4-gguf-ple | change=qualify packed PLE rows on the authenticated split
 AI-edited: 2026-12-05T04:48:29-05:00 | agent=Codex/root | task=qwen4-prompt-cpu | change=record bounded BF16 generation and native results

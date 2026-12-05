@@ -249,7 +249,7 @@ impl Recurrent {
             },
             gdn::GgufWeights {
                 qkv_gate,
-                beta_alpha: beta_alpha.read_f32(parts)?,
+                beta_alpha: beta_alpha.read_bf16(parts)?,
                 conv: conv.read_f32(parts)?,
                 negative_a: negative_a.read_f32(parts)?,
                 dt_bias: dt_bias.read_f32(parts)?,

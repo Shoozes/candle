@@ -1,6 +1,7 @@
 //! CPU grouped-query attention over the tokens selected by the QSA indexer.
 
 use super::bf16_projection::Projection;
+use super::gguf_router::{dot, softmax};
 use super::layer_math::{check_cpu_tensor, sigmoid, Geometry, GroupedRmsNorm};
 use super::qsa;
 use candle::{bail, DType, Device, Error, Result, Tensor};
@@ -37,6 +38,7 @@ pub(super) struct GgufWeights {
 pub struct Layer {
     config: Config,
     dtype: DType,
+    gguf: bool,
     query_width: usize,
     query_gate: Projection,
     key: Projection,
@@ -112,6 +114,7 @@ impl Layer {
         Ok(Self {
             config,
             dtype,
+            gguf: true,
             query_width,
             query_gate: weights.query_gate,
             key: weights.key,
@@ -166,6 +169,7 @@ impl Layer {
         Ok(Self {
             config,
             dtype,
+            gguf: false,
             query_width,
             query_gate: projection(&weights.query_gate)?,
             key: projection(&weights.key)?,
@@ -263,10 +267,19 @@ impl State<'_> {
             .reshape((n, c.kv_heads, c.head_width))?;
         observe("query_norm", &query)?;
         observe("key_norm", &key)?;
-        let cos = cos.unsqueeze(1)?;
-        let sin = sin.unsqueeze(1)?;
-        let query = qsa::rotate(&query, &cos, &sin, c.indexer.rotary_width)?;
-        let key = qsa::rotate(&key, &cos, &sin, c.indexer.rotary_width)?;
+        let (query, key) = if layer.gguf {
+            (
+                rotate_gguf(&query, cos, sin, c.indexer.rotary_width)?,
+                rotate_gguf(&key, cos, sin, c.indexer.rotary_width)?,
+            )
+        } else {
+            let cos = cos.unsqueeze(1)?;
+            let sin = sin.unsqueeze(1)?;
+            (
+                qsa::rotate(&query, &cos, &sin, c.indexer.rotary_width)?,
+                qsa::rotate(&key, &cos, &sin, c.indexer.rotary_width)?,
+            )
+        };
         let value = layer
             .value
             .forward(hidden)?
@@ -323,10 +336,10 @@ impl Layer {
         if selected.is_empty() || selected.windows(2).any(|pair| pair[0] == pair[1]) {
             bail!("qwen4 attention: empty or duplicate selection")
         }
-        let selected = Tensor::new(selected.as_slice(), &Device::Cpu)?;
+        let selection = Tensor::new(selected.as_slice(), &Device::Cpu)?;
         let gather = |tensor: &Tensor| {
             tensor
-                .index_select(&selected, 0)?
+                .index_select(&selection, 0)?
                 .transpose(0, 1)?
                 .to_dtype(DType::F32)
         };
@@ -335,6 +348,9 @@ impl Layer {
             .to_dtype(DType::F32)?;
         let k = gather(&kv.key)?;
         let v = gather(&kv.value)?;
+        if self.gguf {
+            return attend_gguf(&q, &k, &v, &selected, visible);
+        }
         let score = q
             .matmul(&k.transpose(1, 2)?)?
             .to_dtype(self.dtype)?
@@ -348,6 +364,67 @@ impl Layer {
             .to_dtype(self.dtype)?
             .reshape(self.query_width)
     }
+}
+
+fn rotate_gguf(input: &Tensor, cos: &Tensor, sin: &Tensor, rotary_width: usize) -> Result<Tensor> {
+    let (_, heads, width) = input.dims3()?;
+    let cos = cos.to_vec2::<f32>()?;
+    let sin = sin.to_vec2::<f32>()?;
+    let mut data = input.flatten_all()?.to_vec1::<f32>()?;
+    let half = rotary_width / 2;
+    for ((token, cos), sin) in data.chunks_exact_mut(heads * width).zip(&cos).zip(&sin) {
+        for head in token.chunks_exact_mut(width) {
+            for i in 0..half {
+                let x = head[i];
+                let y = head[i + half];
+                head[i] = x.mul_add(cos[i], -(y * sin[i]));
+                head[i + half] = x.mul_add(sin[i], y * cos[i]);
+            }
+        }
+    }
+    Tensor::from_vec(data, input.shape(), &Device::Cpu)
+}
+
+fn attend_gguf(
+    query: &Tensor,
+    key: &Tensor,
+    value: &Tensor,
+    selected: &[u32],
+    visible: usize,
+) -> Result<Tensor> {
+    let (_, per_head, width) = query.dims3()?;
+    let queries = query.flatten_all()?.to_vec1::<f32>()?;
+    let keys = key.flatten_all()?.to_vec1::<f32>()?;
+    let values = value.flatten_all()?.to_vec1::<f32>()?;
+    let mut probabilities = vec![0f32; visible];
+    let mut column = vec![0f32; visible];
+    let mut output = Vec::new();
+    output
+        .try_reserve_exact(queries.len())
+        .map_err(Error::wrap)?;
+    let scale = (width as f32).sqrt().recip();
+    let bank_width = selected.len() * width;
+    for ((queries, keys), values) in queries
+        .chunks_exact(per_head * width)
+        .zip(keys.chunks_exact(bank_width))
+        .zip(values.chunks_exact(bank_width))
+    {
+        for query in queries.chunks_exact(width) {
+            probabilities.fill(f32::NEG_INFINITY);
+            for (&position, key) in selected.iter().zip(keys.chunks_exact(width)) {
+                probabilities[position as usize] = dot(key, query) * scale;
+            }
+            // Keep logical positions for both the softmax reduction and the value dot.
+            softmax(&mut probabilities);
+            for channel in 0..width {
+                for (&position, value) in selected.iter().zip(values.chunks_exact(width)) {
+                    column[position as usize] = value[channel];
+                }
+                output.push(dot(&column, &probabilities));
+            }
+        }
+    }
+    Tensor::from_vec(output, query.elem_count(), &Device::Cpu)
 }
 
 fn overflow() -> Error {

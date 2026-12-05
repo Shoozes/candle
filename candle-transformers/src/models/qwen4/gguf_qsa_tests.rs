@@ -31,6 +31,46 @@ fn compare(label: &str, actual: &Tensor, expected: &Tensor) -> Result<f32> {
 }
 
 #[test]
+#[ignore = "requires the authenticated GGUF split and the pinned layer-7 attention witness"]
+fn released_gguf_second_qsa_matches_pinned_attention_on_shared_input() -> Result<()> {
+    let root = reference("QWEN4_GGUF_SECOND_QSA_REFERENCE")?;
+    let source = read(
+        &root.join("reference/layer-6-one-shot-residual.f32"),
+        6,
+        8192,
+    )?;
+    let (paths, _, _) = released_inputs()?;
+    let (mut parts, _) = gguf_split::open(&paths)?;
+    let layer = Layer::open(&mut parts, 7, 36_115_456, 6)?;
+    let mut exact = 0;
+    let output = layer.start().forward_with(&source, |stage, actual| {
+        let width = match stage {
+            "query" | "context" => 4096,
+            "keys" => 512,
+            "projected" => 2048,
+            _ => return Ok(()),
+        };
+        let path = root.join(format!("text-reference/one-shot-{stage}.f32"));
+        let a = actual.flatten_all()?.to_vec1::<f32>()?;
+        let b = read(&path, 6, width)?.flatten_all()?.to_vec1::<f32>()?;
+        assert_eq!(a.len(), b.len(), "{stage}");
+        assert!(
+            a.iter().zip(&b).all(|(a, b)| a.to_bits() == b.to_bits()),
+            "layer 7 {stage} differs from pinned ggml"
+        );
+        exact += 1;
+        Ok(())
+    })?;
+    assert_eq!(exact, 4);
+    compare(
+        "layer-7 attention residual",
+        &output,
+        &read(&root.join("text-reference/one-shot-attention.f32"), 6, 8192)?,
+    )?;
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires the pinned GGUF split and the layer-3 ggml CPU receipt"]
 fn released_gguf_first_qsa_matches_pinned_attention_and_caches() -> Result<()> {
     let root = reference("QWEN4_GGUF_QSA_REFERENCE")?;

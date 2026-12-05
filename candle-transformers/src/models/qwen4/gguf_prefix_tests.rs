@@ -84,6 +84,289 @@ fn recurrent_reference() -> Result<PathBuf> {
         .ok_or_else(|| Error::msg("QWEN4_GGUF_RECURRENT_REFERENCE is missing"))
 }
 
+fn eight_block_prefix(last_expert_bytes: usize) -> Result<Prefix> {
+    let qsa_limits = |selected_expert_bytes| Limits {
+        attention_weight_bytes: 36_115_456,
+        fixed_expert_weight_bytes: 16 * 1024 * 1024,
+        selected_expert_bytes,
+        max_tokens: IDS.len(),
+    };
+    recurrent_prefix(EXPERT_BYTES * 48)?
+        .through_qsa(qsa_limits(EXPERT_BYTES * 48))?
+        .through_recurrent(7, 40 * 1024 * 1024, 16 * 1024 * 1024, EXPERT_BYTES * 48)?
+        .through_qsa(qsa_limits(last_expert_bytes))
+}
+
+fn prefix_cache<'a>(session: &'a State<'_>) -> Vec<(usize, &'static str, &'a Tensor)> {
+    let mut tensors = Vec::new();
+    for (offset, (state, _)) in session.following.iter().enumerate() {
+        let layer = offset + 1;
+        match state {
+            MixerState::Recurrent(state) => {
+                let (conv, recurrent) = state.cache_tensors();
+                tensors.extend([(layer, "conv", conv), (layer, "recurrent", recurrent)]);
+            }
+            MixerState::Qsa(state) => {
+                let (kv, index) = state.attention.cache_tensors();
+                if let Some((key, value)) = kv {
+                    tensors.extend([(layer, "keys", key), (layer, "value", value)]);
+                }
+                let (_, pooled, tail) = index.cache_tensors();
+                if let Some(pooled) = pooled {
+                    tensors.push((layer, "index_first_pool_norm", pooled));
+                }
+                if let Some(tail) = tail {
+                    tensors.push((layer, "index_key_raw", tail));
+                }
+            }
+        }
+    }
+    tensors
+}
+
+fn cache_bits(session: &State<'_>) -> Result<Vec<Vec<u32>>> {
+    prefix_cache(session)
+        .into_iter()
+        .map(|(_, _, tensor)| Ok(bits(&tensor.flatten_all()?.to_vec1::<f32>()?)))
+        .collect()
+}
+
+#[test]
+#[ignore = "requires the authenticated GGUF split and pinned ggml layer 4–7 witnesses"]
+fn released_gguf_prefix_runs_through_second_qsa() -> Result<()> {
+    let root = std::env::var_os("QWEN4_GGUF_SECOND_QSA_REFERENCE")
+        .map(PathBuf::from)
+        .ok_or_else(|| Error::msg("QWEN4_GGUF_SECOND_QSA_REFERENCE is missing"))?;
+    let capture = std::env::var_os("QWEN4_GGUF_SECOND_QSA_CAPTURE").map(PathBuf::from);
+    let reference = root.join("reference");
+    let qsa = root.join("text-reference");
+    let fixture = |path: &Path, width: usize| -> Result<Tensor> {
+        let data = std::fs::read(path)?;
+        assert_eq!(data.len() % (width * size_of::<f32>()), 0, "{path:?}");
+        let rows = data.len() / (width * size_of::<f32>());
+        Tensor::from_raw_buffer(
+            &data,
+            candle::DType::F32,
+            &[rows, width],
+            &candle::Device::Cpu,
+        )
+    };
+    let mut model = eight_block_prefix(EXPERT_BYTES * 48)?;
+    let mut session = model.start()?;
+    let mut outside = 0;
+    let mut route_errors = 0;
+    for (schedule, chunks) in [
+        ("one-shot", &[6][..]),
+        ("5plus1", &[5, 1][..]),
+        ("3plus2plus1", &[3, 2, 1][..]),
+    ] {
+        let mut first = Vec::new();
+        let mut first_outputs = Vec::new();
+        for replay in [false, true] {
+            session.reset()?;
+            for offset in [2, 6] {
+                let MixerState::Qsa(state) = &session.following[offset].0 else {
+                    panic!("expected QSA at layer {}", offset + 1);
+                };
+                let (kv, index) = state.attention.cache_tensors();
+                let (count, pool, tail) = index.cache_tensors();
+                assert!(kv.is_none() && pool.is_none() && tail.is_none());
+                assert_eq!(count, 0);
+            }
+            let mut rows = BTreeMap::<(usize, &str), Vec<f32>>::new();
+            let mut routes = BTreeMap::<usize, Vec<u8>>::new();
+            let mut position = 0;
+            let mut cache_errors = [0f32; 8];
+            for (step, &count) in chunks.iter().enumerate() {
+                let result = session.forward_observed(
+                    &IDS[position..position + count],
+                    |layer, stage, value| {
+                        if matches!(layer, 3 | 7) && stage == "selected_ids" {
+                            for (offset, ids) in
+                                value.to_vec2::<i32>().unwrap().into_iter().enumerate()
+                            {
+                                let selected: Vec<_> =
+                                    ids.into_iter().filter(|&id| id >= 0).collect();
+                                assert_eq!(
+                                    selected,
+                                    (0..=(position + offset) as i32).collect::<Vec<_>>()
+                                );
+                            }
+                        }
+                        if layer < 4 {
+                            return;
+                        }
+                        let flat = value.flatten_all().unwrap();
+                        match stage {
+                            "expert_ids" => routes.entry(layer).or_default().extend(
+                                flat.to_vec1::<u32>()
+                                    .unwrap()
+                                    .into_iter()
+                                    .flat_map(u32::to_le_bytes),
+                            ),
+                            "attention" | "ffn_input" | "routed" | "shared" | "weights"
+                            | "residual" => {
+                                rows.entry((layer, stage))
+                                    .or_default()
+                                    .extend(flat.to_vec1::<f32>().unwrap());
+                            }
+                            _ => (),
+                        }
+                    },
+                )?;
+                position += count;
+                let values = bits(&result.flatten_all()?.to_vec1::<f32>()?);
+                let snapshot = cache_bits(&session)?;
+                if replay {
+                    assert_eq!(
+                        values, first_outputs[step],
+                        "{schedule}/{position}: output reset"
+                    );
+                    assert!(
+                        snapshot == first[step],
+                        "{schedule}/{position}: cache reset"
+                    );
+                    continue;
+                }
+                first.push(snapshot);
+                first_outputs.push(values);
+                for (layer, stage, actual) in prefix_cache(&session) {
+                    if layer < 4 {
+                        continue;
+                    }
+                    let (error, count) = if layer < 7 {
+                        let path = reference
+                            .join(format!("layer-{layer}-{schedule}-{position}-{stage}.f32"));
+                        reference_error(&path, &actual.flatten_all()?.to_vec1::<f32>()?, 2e-5)?
+                    } else {
+                        let width = if stage.starts_with("index") { 128 } else { 512 };
+                        let file = qsa.join(format!("{schedule}-{stage}.f32"));
+                        let (offset, length) = match stage {
+                            "index_first_pool_norm" => (0, position / 4),
+                            "index_key_raw" => (position / 4 * 4, position % 4),
+                            _ => (0, position),
+                        };
+                        let expected = fixture(&file, width)?.narrow(0, offset, length)?;
+                        let actual = actual.reshape((length, ()))?.narrow(1, 0, width)?;
+                        let expected = expected.flatten_all()?.to_vec1::<f32>()?;
+                        let actual = actual.flatten_all()?.to_vec1::<f32>()?;
+                        actual.iter().zip(&expected).fold(
+                            (0f32, 0usize),
+                            |(max, count), (&a, &b)| {
+                                let diff = (a - b).abs();
+                                (
+                                    max.max(diff),
+                                    count
+                                        + usize::from(
+                                            !diff.is_finite() || diff > 2e-5 + 1e-4 * b.abs(),
+                                        ),
+                                )
+                            },
+                        )
+                    };
+                    outside += count;
+                    cache_errors[layer] = cache_errors[layer].max(error);
+                }
+                let MixerState::Qsa(state) = &session.following[6].0 else {
+                    unreachable!()
+                };
+                let (kv, index) = state.attention.cache_tensors();
+                let (seen, pool, tail) = index.cache_tensors();
+                assert_eq!(seen, position);
+                assert_eq!(kv.unwrap().0.dim(0)?, position);
+                assert_eq!(pool.map_or(0, |t| t.dims()[0]), position / 4);
+                assert_eq!(tail.map_or(0, |t| t.dims()[0]), position % 4);
+            }
+            assert_eq!(position, IDS.len());
+            if replay {
+                println!("layers 4–7 {schedule}: exact output and cache reset");
+                continue;
+            }
+            for layer in 4..=7 {
+                let ids = std::fs::read(
+                    reference.join(format!("layer-{layer}-{schedule}-expert_ids.i32")),
+                )?;
+                let errors = usize::from(ids != routes[&layer]);
+                route_errors += errors;
+                let mut measures = BTreeMap::new();
+                for stage in [
+                    "attention",
+                    "ffn_input",
+                    "routed",
+                    "shared",
+                    "weights",
+                    "residual",
+                ] {
+                    let actual = &rows[&(layer, stage)];
+                    if let Some(capture) = &capture {
+                        use std::io::Write;
+                        let bytes: Vec<_> = actual
+                            .iter()
+                            .flat_map(|value| value.to_le_bytes())
+                            .collect();
+                        std::fs::File::create_new(
+                            capture.join(format!("layer-{layer}-{schedule}-{stage}.f32")),
+                        )?
+                        .write_all(&bytes)?;
+                    }
+                    let file = if layer == 7 && stage == "attention" {
+                        qsa.join(format!("{schedule}-attention.f32"))
+                    } else {
+                        reference.join(format!("layer-{layer}-{schedule}-{stage}.f32"))
+                    };
+                    let tolerance = if stage == "weights" { 1e-6 } else { 2e-5 };
+                    let error = reference_error(&file, actual, tolerance)?;
+                    outside += error.1;
+                    measures.insert(stage, error);
+                }
+                let cache_error = cache_errors[layer];
+                println!("layer {layer} {schedule}: route mismatches={errors}, cache max={cache_error}, {measures:?}");
+            }
+        }
+    }
+    session.reset()?;
+    let first = session.forward(&IDS[..1])?;
+    let next = session.forward(&IDS[1..2])?;
+    let mut limited = eight_block_prefix(EXPERT_BYTES * 8)?;
+    let mut bounded = limited.start()?;
+    assert!(
+        bits(
+            &bounded
+                .forward(&IDS[..1])?
+                .flatten_all()?
+                .to_vec1::<f32>()?
+        ) == bits(&first.flatten_all()?.to_vec1::<f32>()?)
+    );
+    let before = cache_bits(&bounded)?;
+    let charged = bounded.expert_read_bytes();
+    let error = bounded.forward(&IDS[1..]).unwrap_err();
+    assert!(
+        error.to_string().contains("selected experts need"),
+        "{error}"
+    );
+    assert!(
+        cache_bits(&bounded)? == before,
+        "layer-7 refusal changed staged caches"
+    );
+    assert_eq!(bounded.expert_read_bytes(), charged);
+    assert!(
+        bits(
+            &bounded
+                .forward(&IDS[1..2])?
+                .flatten_all()?
+                .to_vec1::<f32>()?
+        ) == bits(&next.flatten_all()?.to_vec1::<f32>()?)
+    );
+    assert!(
+        cache_bits(&bounded)? == cache_bits(&session)?,
+        "continuation cache after layer-7 refusal"
+    );
+    println!("layer-7 expert budget refusal preserved earlier caches and exact continuation");
+    assert_eq!(route_errors, 0, "ordered expert selection changed");
+    assert_eq!(outside, 0, "layers 4–7 GGUF parity");
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires the pinned GGUF split and the first QSA attention and MoE receipts"]
 fn released_gguf_prefix_runs_first_qsa_block() -> Result<()> {

@@ -2,6 +2,46 @@ use super::*;
 use crate::models::qwen4::gguf_ple_rows::tests::released_inputs;
 use std::path::Path;
 
+#[test]
+#[ignore = "requires the authenticated GGUF split and a pinned incoming layer-4 residual"]
+fn trace_released_gguf_layer4_on_pinned_input() -> Result<()> {
+    use candle::Device;
+    use std::{collections::BTreeMap, io::Write, path::PathBuf};
+
+    let path = |variable| {
+        std::env::var_os(variable)
+            .map(PathBuf::from)
+            .ok_or_else(|| Error::msg(format!("{variable} is missing")))
+    };
+    let source = path("QWEN4_GGUF_LAYER4_INPUT")?;
+    let capture = path("QWEN4_GGUF_LAYER4_CAPTURE")?;
+    let (paths, _, _) = released_inputs()?;
+    let (mut parts, _) = super::super::gguf_split::open(&paths)?;
+    let layer = Recurrent::open(&mut parts, 4, 40 * 1024 * 1024)?;
+    let data = std::fs::read(&source)?;
+    assert_eq!(data.len(), 6 * 8192 * size_of::<f32>());
+    let input = Tensor::from_raw_buffer(&data, DType::F32, &[6, 8192], &Device::Cpu)?;
+    let mixed = layer.attention.mix(&input)?;
+    let mut stages = BTreeMap::new();
+    let output = layer
+        .mixer
+        .start()?
+        .forward_with(&mixed.mixed, |stage, value| {
+            stages.insert(stage, value.clone());
+        })?;
+    stages.insert("mixed", mixed.mixed.clone());
+    stages.insert("residual", mixed.combine(&output)?);
+    for (stage, value) in stages {
+        let bytes: Vec<_> = value
+            .flatten_all()?
+            .to_vec1::<f32>()?
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        std::fs::File::create_new(capture.join(format!("{stage}.f32")))?.write_all(&bytes)?;
+    }
+    Ok(())
+}
 fn reference(path: &Path, count: usize) -> Result<Vec<f32>> {
     let raw = std::fs::read(path)?;
     assert_eq!(raw.len(), count * size_of::<f32>(), "{path:?}");

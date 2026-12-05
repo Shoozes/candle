@@ -1272,6 +1272,7 @@
       "description": "Qwen4-Exp GGUF token rows, packed Gated DeltaNet and independent recurrent caches. Open workflow__qwen4_gguf_prefix for routed experts and the layer-3 boundary.",
       "status": "active",
       "paths": [
+        "candle-transformers/src/models/qwen4/gdn_gguf.rs",
         "candle-transformers/src/models/qwen4/gguf_gdn.rs",
         "candle-transformers/src/models/qwen4/gguf_gdn_tests.rs",
         "candle-transformers/src/models/qwen4/gguf_split.rs",
@@ -1279,7 +1280,7 @@
       ]
     },
     "workflow__qwen4_gguf_prefix": {
-      "description": "Qwen4-Exp GGUF four-block CPU prefix, indexed attention, bounded packed expert reads and transactional caches. Open feature__qwen4 for the verified scope and next gate.",
+      "description": "Qwen4-Exp GGUF eight-block CPU prefix, indexed attention, bounded packed expert reads and transactional caches. Open feature__qwen4 for the verified scope and next gate.",
       "status": "active",
       "paths": [
         "candle-transformers/src/models/qwen4/gguf_moe.rs",

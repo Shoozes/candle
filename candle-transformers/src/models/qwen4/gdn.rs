@@ -64,7 +64,7 @@ enum InputWeights {
     },
     Gguf {
         qkv_gate: Projection,
-        beta_alpha_t: Tensor,
+        beta_alpha: Projection,
     },
 }
 
@@ -222,7 +222,7 @@ impl Layer {
             conv_features,
             input: InputWeights::Gguf {
                 qkv_gate: Projection::gguf(weights.qkv_gate),
-                beta_alpha_t: weights.beta_alpha.t()?,
+                beta_alpha: Projection::GgufBf16(weights.beta_alpha),
             },
             conv_f32: weights
                 .conv
@@ -256,12 +256,10 @@ impl Layer {
             )),
             InputWeights::Gguf {
                 qkv_gate,
-                beta_alpha_t,
+                beta_alpha,
             } => {
                 let qkv_gate = qkv_gate.forward(input)?;
-                // ggml's BF16 matrix multiply uses BF16 activations with F32 accumulation.
-                let input_bf16 = input.to_dtype(DType::BF16)?.to_dtype(DType::F32)?;
-                let beta_alpha = linear(&input_bf16, beta_alpha_t)?;
+                let beta_alpha = beta_alpha.forward(input)?;
                 Ok((
                     qkv_gate.narrow(1, 0, self.conv_features)?,
                     qkv_gate.narrow(1, self.conv_features, self.value_features)?,
@@ -318,9 +316,7 @@ impl Layer {
             .reshape((tokens, c.key_heads, c.key_width))?;
         if self.gguf() {
             let width = c.key_width as f32;
-            let inverse = ((rows.sqr()?.mean_keepdim(2)? + f64::from(c.rms_epsilon / width))?
-                .sqrt()?)
-            .recip()?;
+            let inverse = gguf::rms_inverse(&rows, f64::from(c.rms_epsilon / width))?;
             let rows = (rows.broadcast_mul(&inverse)? * f64::from(width.sqrt().recip()))?;
             // The GGUF fused kernel tiles the key heads, unlike Safetensors' consecutive repeats.
             return rows
@@ -375,7 +371,11 @@ impl Layer {
         let c = self.config;
         let input = attention.reshape(((), c.value_width))?;
         // The reference casts the normalized vector before applying the direct weight.
-        let weighted = if self.ordered_prefill_norm && attention.dim(0)? > 1 {
+        let weighted = if self.gguf() {
+            input
+                .broadcast_mul(&gguf::rms_inverse(&input, f64::from(c.rms_epsilon))?)?
+                .broadcast_mul(&self.norm)?
+        } else if self.ordered_prefill_norm && attention.dim(0)? > 1 {
             let promoted = input.to_dtype(DType::F32)?;
             let geometry = Geometry::new(1, c.value_width, input.dtype())?;
             let variance = grouped_variance(&promoted.unsqueeze(1)?, geometry, true)?.squeeze(1)?;
@@ -419,7 +419,7 @@ impl State<'_> {
         self.forward_with(input, |_, _| {})
     }
 
-    fn forward_with(
+    pub(super) fn forward_with(
         &mut self,
         input: &Tensor,
         mut observe: impl FnMut(&'static str, &Tensor),
@@ -437,6 +437,9 @@ impl State<'_> {
         let (qkv, z, beta, alpha) = layer.project_input(input)?;
         observe("qkv", &qkv);
         observe("z", &z);
+        if layer.gguf() {
+            observe("alpha", &alpha);
+        }
         let beta = sigmoid(&beta)?;
         observe("beta", &beta);
         let log_decay = layer.log_decay(&alpha)?;
@@ -444,15 +447,19 @@ impl State<'_> {
 
         let history = Tensor::cat(&[&self.conv, &qkv], 0)?;
         // GGUF holds K-1 rows. The Safetensors cache also retains the preceding row.
-        let window = history
-            .narrow(0, usize::from(!layer.gguf()), input_rows)?
-            .t()?
-            .unsqueeze(0)?
-            .to_dtype(DType::F32)?;
-        let conv = window
-            .conv1d(&layer.conv_f32, 0, 1, 1, layer.conv_features)?
-            .to_dtype(layer.dtype)?;
-        let conv = silu(&conv)?.squeeze(0)?.t()?;
+        let conv = if layer.gguf() {
+            gguf::shortconv(&history, &layer.conv_f32)?
+        } else {
+            let window = history
+                .narrow(0, 1, input_rows)?
+                .t()?
+                .unsqueeze(0)?
+                .to_dtype(DType::F32)?;
+            let conv = window
+                .conv1d(&layer.conv_f32, 0, 1, 1, layer.conv_features)?
+                .to_dtype(layer.dtype)?;
+            silu(&conv)?.squeeze(0)?.t()?
+        };
         observe("shortconv", &conv);
 
         let cached_decode = layer.released_bf16 && self.has_history && tokens == 1;
@@ -469,7 +476,9 @@ impl State<'_> {
         observe("query_f32", &q);
         observe("key_f32", &k);
         let beta = beta.to_dtype(DType::F32)?;
-        let (attention, recurrent) = if layer.released_bf16 && tokens > 1 {
+        let (attention, recurrent) = if layer.gguf() {
+            gguf::scan(&self.recurrent, &q, &k, &v, &beta, &log_decay)?
+        } else if layer.released_bf16 && tokens > 1 {
             prefill::scan(&self.recurrent, &q, &k, &v, &beta, &log_decay)?
         } else {
             scan(
@@ -493,6 +502,9 @@ impl State<'_> {
         let output = layer
             .out
             .forward(&normalized.reshape((tokens, layer.value_features))?)?;
+        if layer.gguf() {
+            observe("projected", &output);
+        }
 
         let next_conv = history
             .narrow(0, tokens, self.conv.dim(0)?)?
@@ -507,6 +519,9 @@ impl State<'_> {
 
 #[path = "gdn_prefill.rs"]
 mod prefill;
+
+#[path = "gdn_gguf.rs"]
+mod gguf;
 
 fn scan(
     initial: &Tensor,
