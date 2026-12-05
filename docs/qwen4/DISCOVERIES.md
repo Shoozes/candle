@@ -66,6 +66,22 @@ the [status](STATUS.md) states which Candle behavior is actually qualified.
   in addition to router and component checks.
   [Windows BF16 parity receipt](D:/Compact_Evidence/candle/runs/qwen4-split-prefill-repair-20261204/closeout.json).
 
+- Short indexed-attention sequences can select the same keys and produce
+  the same context yet have different BF16 output projections. At decoder
+  index 3, compare Q/gate, K, V and output projection on identical input and
+  weights before investigating the selector or softmax. The publisher's FP32
+  reduction order reproduced every projection byte. Higher precision alone
+  changed the result. The layer-3-only control corrects that boundary while
+  later stages retain their own residual errors. [Windows CPU localization receipt](D:/Compact_Evidence/candle/runs/qwen4-full-logit-localization-20261204/closeout.json).
+
+- Compare both pieces of the causal Gated DeltaNet cache independently.
+  At layer 4 the decode input was exact, but either state substitution
+  alone left a mismatch. Feed both publisher states to separate recurrence
+  arithmetic from upstream cache construction. At layer 7, matching the
+  preceding visible row isolated a second output-projection discrepancy
+  on an exact gated activation. Whole-vocabulary effects belong to the
+  connected controls. [Windows CPU cache and attention receipt](D:/Compact_Evidence/candle/runs/qwen4-cache-attention-20261204/closeout.json).
+
 ## Rejected assumptions
 
 Do not alias this checkpoint to the dense Qwen3.5 graph. Do not claim CUDA
@@ -84,4 +100,4 @@ artifacts out of the source tree and link their exact receipts from status.
 Do not replace a historical receipt with a later source label.
 
 ---
-AI-edited: 2026-12-04T20:40:18-05:00 | agent=Codex/root | task=qwen4-cpu-parity | change=record connected BF16 proof and remaining gate
+AI-edited: 2026-12-04T21:53:54-05:00 | agent=Codex/root | task=qwen4-cpu-parity | change=record matched-cache and causal-prefix controls

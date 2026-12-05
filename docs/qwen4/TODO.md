@@ -131,19 +131,74 @@ through normal routing. See the [Windows BF16 parity receipt](D:/Compact_Evidenc
 The complete logit comparisons retain errors up to 0.625 on `5+1` and
 0.451171875 on `3+2+1`.
 
+### Matched-input CPU localization at `4c3d7274`
+
+Full-tensor comparison exposed the first prefill difference at decoder index 3
+indexed attention. The Q/gate projection rounds differently on identical BF16
+input and weights. Its mismatch counts were 13 for the five-row chunk and 8
+then 5 for the three- and two-row chunks. The selected keys, attention
+context and gated input to `o_proj` were bit-exact. The output projection
+independently differed at 8, 5 and 3 values on that shared gated input.
+The existing ordered reducer matched all Q/gate, K, V and output projection
+bytes for every frozen chunk. A high-precision dot control still differed from
+the publisher. [Windows CPU localization receipt](D:/Compact_Evidence/candle/runs/qwen4-full-logit-localization-20261204/closeout.json).
+
+Fresh optimized Windows CPU runs reproduced the published logits. All six
+top tokens, the layer-0 cache witness, and bit-exact cache and logit reset
+passed on both schedules. The layer-3-only projection control made that mixer
+exact on both schedules and kept the six top tokens, reset and witness.
+Maximum whole-vocabulary error fell from 0.625 to 0.4375 on `5+1` and
+rose from 0.451171875 to 0.5625 on `3+2+1`. The split decode error
+increased, so the control stays in scratch. On the published base, the
+first visible decode difference is the layer 4 Gated DeltaNet output.
+Replaying with the same publisher input and prior convolution and recurrent
+state restored that output on both schedules. At split position 1 the
+layer-3 control still diverged at layer 7 indexed attention. Its current row
+input was exact and the preceding causal row differed.
+
+### Cache and indexed-attention controls at `4c3d7274`
+
+Layer 4 decode used the same BF16 input on both schedules. With native
+cache, 1,151 output values differed. Replacing only the convolution cache
+left 867 differences, and replacing only the recurrent state left 1,081.
+Replacing both restored an exact mixer output. The prefill convolution
+cache differs only in its newest row.
+
+At split position 1, replaying the preceding publisher row made layer 7's
+attention context and gated activation exact. The mixer difference fell
+from 119 values to one. Providing both visible publisher rows also left
+one output-projection difference on exact gated input. The ordered
+projection matched every value across the three-row chunk.
+
+The connected diagnostics substituted one boundary at a time. Swapping
+both layer-4 states reduced position-5 logit error from 0.3984375 to 0.25
+on `3+2+1`. On `5+1` that error stayed at 0.625. Substituting only the
+publisher layer-7 mixer row reduced the split position-1 error from
+0.451171875 to 0.09375, raised the schedule maximum to 0.578125, and
+changed the fifth top token from 198 to 3296. Both interventions preserved
+the layer-0 witness and bit-exact cache and logit reset within the 5 GiB cap.
+The forced-state and forced-output controls stay in scratch. After the
+layer-4 substitution, `5+1` decode first diverges again at layer 5. Its
+input is exact and 1,197 mixer values differ. [Windows CPU cache and attention receipt](D:/Compact_Evidence/candle/runs/qwen4-cache-attention-20261204/closeout.json).
+
 ### Next CPU batch
 
-Trace the first operation that contributes to the remaining full-logit error
-on the retained six tokens. Use matched publisher inputs and the same expert
-tie rule. Preserve exact reset, all six top tokens, the cache witness, and
-the 5 GiB CPU Job cap. Keep CUDA held.
+1. Trace the preceding visible row that reaches layer 7 in split prefill.
+   Close its upstream divergence and the separate projection rounding on
+   identical inputs. The connected repair must keep token 198 fifth and
+   reduce the position-1 error.
+2. Trace the newest layer-4 prefill convolution row and corresponding
+   recurrent update. In `5+1` decode, carry the proven state into the
+   independent layer-5 mismatch on exact input. Qualify naturally computed
+   caches and logits on both schedules.
 
-**Done when** a named boundary reproduces the residual on identical inputs,
-a controlled repair or documented numerical disposition closes that boundary,
-and fresh connected runs report complete logit error and top-token agreement
-for both schedules. Record the numerical acceptance before testing a fresh
-prompt. Track weight staging, workspace and transactional cache independently
-against the 3 GiB, 512 MiB and 256 MiB reservations.
+**Done when** a native repair reaches the named component boundary, reduces
+error at the affected position, and keeps the maximum error on both frozen
+schedules at or below the published baselines of 0.625 and 0.451171875.
+Preserve all six top tokens, the layer-0 witness, exact logit and cache reset,
+and the 5 GiB Job cap. Track weight staging, workspace and transactional
+cache against the 3 GiB, 512 MiB and 256 MiB reservations. Keep CUDA held.
+Prompt expansion follows the frozen CPU acceptance gate.
 
 ### Follow-on gates
 
@@ -197,4 +252,4 @@ result is never labeled one-bit storage without accounting for three states,
 scales, rotations, retained higher-precision tensors and container overhead.
 
 ---
-AI-edited: 2026-12-04T20:40:18-05:00 | agent=Codex/root | task=qwen4-cpu-parity | change=record connected BF16 proof and remaining gate
+AI-edited: 2026-12-04T21:53:54-05:00 | agent=Codex/root | task=qwen4-cpu-parity | change=record matched-cache and causal-prefix controls
