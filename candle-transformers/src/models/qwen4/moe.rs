@@ -1,6 +1,6 @@
 //! Standalone CPU routed and shared experts for Qwen4.
 
-use super::bf16_projection;
+use super::bf16_projection::{self, Projection};
 use super::layer_math::{check_cpu_tensor, linear, sigmoid, silu};
 use super::q8::{CpuSlice, RoutedDown};
 use candle::quantized::{with_native_q8_0, GgmlDType, NativeQ8Execution, QMatMul, QTensor};
@@ -107,6 +107,7 @@ pub struct Weights<D = Tensor, R = Tensor> {
 #[derive(Debug)]
 enum SharedDown {
     Dense(Tensor),
+    AccurateBf16(Tensor),
     Packed(QMatMul),
 }
 
@@ -133,10 +134,11 @@ pub struct Block {
     expert_gate_up: Tensor,
     expert_down: RoutedProjection,
     intermediate: usize,
-    shared_gate_t: Tensor,
-    shared_up_t: Tensor,
+    shared_gate: Projection,
+    shared_up: Projection,
     shared_down: SharedDown,
-    shared_router_t: Tensor,
+    shared_router: Projection,
+    accurate_bf16: bool,
 }
 
 impl Block {
@@ -147,6 +149,7 @@ impl Block {
             renormalize,
             RoutedProjection::Dense,
             dense_shared_down,
+            false,
         )
     }
 
@@ -165,6 +168,7 @@ impl Block {
                 }
                 Ok(SharedDown::Packed(slice.packed_matmul()))
             },
+            false,
         )
     }
 
@@ -181,6 +185,7 @@ impl Block {
             renormalize,
             RoutedProjection::Packed,
             dense_shared_down,
+            false,
         )
     }
 
@@ -191,12 +196,19 @@ impl Block {
         renormalize: bool,
         q8_shared: bool,
     ) -> Result<Self> {
+        let accurate_bf16 = !q8_shared
+            && weights.router.dtype() == DType::BF16
+            && cfg!(all(target_os = "windows", target_arch = "x86_64"));
         Self::build(
             weights,
             top_k,
             renormalize,
             |weights| RoutedProjection::Selected { weights, ids },
             |weight, dims, dtype| {
+                if accurate_bf16 {
+                    check_cpu_tensor(&weight, &dims, DType::BF16, "serial BF16 shared down")?;
+                    return Ok(SharedDown::AccurateBf16(weight.contiguous()?));
+                }
                 if !q8_shared {
                     return dense_shared_down(weight, dims, dtype);
                 }
@@ -204,6 +216,7 @@ impl Block {
                 let packed = QTensor::quantize(&weight, GgmlDType::Q8_0)?;
                 Ok(SharedDown::Packed(QMatMul::QTensor(packed.into())))
             },
+            accurate_bf16,
         )
     }
 
@@ -213,6 +226,7 @@ impl Block {
         renormalize: bool,
         routed_down: impl FnOnce(R) -> RoutedProjection,
         shared_down: impl FnOnce(D, [usize; 2], DType) -> Result<SharedDown>,
+        accurate_bf16: bool,
     ) -> Result<Self> {
         let router = Router::new(&weights.router, top_k, renormalize)?;
         let (hidden, dtype) = (router.hidden, router.dtype);
@@ -282,10 +296,11 @@ impl Block {
             expert_gate_up: weights.expert_gate_up,
             expert_down,
             intermediate,
-            shared_gate_t: transpose_f32(&weights.shared_gate)?,
-            shared_up_t: transpose_f32(&weights.shared_up)?,
+            shared_gate: Projection::ordered(&weights.shared_gate, accurate_bf16)?,
+            shared_up: Projection::ordered(&weights.shared_up, accurate_bf16)?,
             shared_down: shared_down(weights.shared_down, [hidden, shared], dtype)?,
-            shared_router_t: transpose_f32(&weights.shared_router)?,
+            shared_router: Projection::ordered(&weights.shared_router, accurate_bf16)?,
+            accurate_bf16,
         })
     }
 
@@ -377,9 +392,13 @@ impl Block {
             let down = match &self.expert_down {
                 RoutedProjection::Dense(weights) | RoutedProjection::Selected { weights, .. } => {
                     let weight = weights.get(expert)?;
-                    match bf16_projection::down(&activated, &weight)? {
-                        Some(output) => output,
-                        None => linear(&activated, &convert(&weight)?)?,
+                    if self.accurate_bf16 {
+                        bf16_projection::expert_down(&activated, &weight.contiguous()?)?
+                    } else {
+                        match bf16_projection::down(&activated, &weight)? {
+                            Some(output) => output,
+                            None => linear(&activated, &convert(&weight)?)?,
+                        }
                     }
                 }
                 RoutedProjection::Packed(weights) => {
@@ -397,16 +416,20 @@ impl Block {
     }
 
     fn shared(&self, input: &Tensor) -> Result<(Tensor, Tensor, NativeQ8Execution)> {
-        let gate = silu(&linear(input, &self.shared_gate_t)?)?;
-        let up = linear(input, &self.shared_up_t)?;
+        let gate = silu(&self.shared_gate.forward(input)?)?;
+        let up = self.shared_up.forward(input)?;
         let activated = gate.mul(&up)?;
         let (shared, execution) = match &self.shared_down {
             SharedDown::Dense(weight) => {
                 (linear(&activated, weight)?, NativeQ8Execution::default())
             }
+            SharedDown::AccurateBf16(weight) => (
+                bf16_projection::expert_down(&activated, weight)?,
+                NativeQ8Execution::default(),
+            ),
             SharedDown::Packed(weight) => packed_down(&activated, weight)?,
         };
-        let gate = sigmoid(&linear(input, &self.shared_router_t)?)?;
+        let gate = sigmoid(&self.shared_router.forward(input)?)?;
         Ok((shared, gate, execution))
     }
 

@@ -122,28 +122,34 @@ token 2, stream 0 into the publisher makes that cache value bit-exact in
 both schedules. The substitution crosses a BF16 rounding midpoint.
 [Connected GDN proof](D:/Compact_Evidence/candle/runs/qwen4-connected-gdn-inputs-20261204/terminal.json).
 
+### Verified Windows BF16 CPU checkpoint
+
+The grouped RMSNorm, cached GDN, PLE, hyper-connection and expert arithmetic
+repairs preserve the layer-0 witness and exact reset. Both frozen schedules
+match all six publisher top tokens and choose token 198 at the fifth position
+through normal routing. See the [Windows BF16 parity receipt](D:/Compact_Evidence/candle/runs/qwen4-split-prefill-repair-20261204/closeout.json).
+The complete logit comparisons retain errors up to 0.625 on `5+1` and
+0.451171875 on `3+2+1`.
+
 ### Next CPU batch
 
-Prototype the pinned publisher's grouped RMSNorm reduction order within
-Qwen4's Windows CPU path. Use the retained layer-0 attention hyper-connection
-input and the 2,048-element stream witness. Keep the same weight scale,
-cast points, tie rule, 5 GiB Job cap, and CUDA hold.
+Trace the first operation that contributes to the remaining full-logit error
+on the retained six tokens. Use matched publisher inputs and the same expert
+tie rule. Preserve exact reset, all six top tokens, the cache witness, and
+the 5 GiB CPU Job cap. Keep CUDA held.
 
-**Done when** the pre-cast publisher witness and BF16 element at token 2,
-feature 732 match, and the connected recurrent witness is within the
-existing tolerance on both schedules. Preserve exact reset and compare
-complete logits with the publisher using the same tie rule. Measure the
-candidate against the original CPU path before promoting it.
+**Done when** a named boundary reproduces the residual on identical inputs,
+a controlled repair or documented numerical disposition closes that boundary,
+and fresh connected runs report complete logit error and top-token agreement
+for both schedules. Record the numerical acceptance before testing a fresh
+prompt. Track weight staging, workspace and transactional cache independently
+against the 3 GiB, 512 MiB and 256 MiB reservations.
 
 ### Follow-on gates
 
-Prove any remaining causal repair on a focused fixture, then compare native
-BF16 with the publisher on each matching schedule and repeat reset. Record
-the 5 GiB Job peak and measure weight staging, workspace and transactional
-cache separately against the planned 3 GiB, 512 MiB and 256 MiB
-reservations. Use the accepted BF16 run for shared-down Q8 comparison and
-prompt-to-answer and practical-context qualification. Evaluate Q6 and Q4
-after the Q8 CPU baseline.
+Use the accepted BF16 run for shared-down Q8 comparison and prompt-to-answer
+and practical-context qualification. Evaluate Q6 and Q4 after the Q8 CPU
+baseline.
 
 Port the required operations and replay matching fixtures on CUDA after CPU
 qualification. Use llama.cpp indexer and attention references where their
@@ -191,4 +197,4 @@ result is never labeled one-bit storage without accounting for three states,
 scales, rotations, retained higher-precision tensors and container overhead.
 
 ---
-AI-edited: 2026-12-04T15:50:32-05:00 | agent=Codex/root | task=docs | change=record causal Qwen4 RMSNorm witness and queue the focused reduction candidate
+AI-edited: 2026-12-04T20:40:18-05:00 | agent=Codex/root | task=qwen4-cpu-parity | change=record connected BF16 proof and remaining gate

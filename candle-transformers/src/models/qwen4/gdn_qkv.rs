@@ -1,38 +1,8 @@
-//! BF16 GDN QKV reduction for the qualified CPU inference path.
+//! Regression coverage for the GDN QKV projection.
 
-use super::super::bf16_projection;
-use super::linear;
-#[cfg(test)]
-use candle::Device;
-use candle::{DType, Result, Tensor};
-#[cfg(test)]
+use super::Projection;
+use candle::{DType, Device, Result, Tensor};
 use half::bf16;
-
-#[derive(Debug)]
-pub(super) enum Projection {
-    Matmul(Tensor),
-    BlockedBf16(Tensor),
-}
-
-impl Projection {
-    pub(super) fn new(weight: &Tensor, input_width: usize) -> Result<Self> {
-        if bf16_projection::eligible(weight, input_width) {
-            Ok(Self::BlockedBf16(weight.contiguous()?))
-        } else {
-            Ok(Self::Matmul(weight.to_dtype(DType::F32)?.t()?))
-        }
-    }
-
-    pub(super) fn forward(&self, input: &Tensor) -> Result<Tensor> {
-        match self {
-            Self::Matmul(weight) => linear(input, weight),
-            Self::BlockedBf16(weight) if input.track_op() => {
-                linear(input, &weight.to_dtype(DType::F32)?.t()?)
-            }
-            Self::BlockedBf16(weight) => bf16_projection::project(input, weight),
-        }
-    }
-}
 
 #[cfg(test)]
 #[test]

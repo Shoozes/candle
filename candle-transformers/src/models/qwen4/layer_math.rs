@@ -1,5 +1,6 @@
 //! CPU grouped normalization and gated residuals for Qwen4 hyper-connections.
 
+use super::bf16_projection::Projection;
 use candle::{bail, DType, Device, Result, Tensor};
 
 #[derive(Clone, Copy, Debug)]
@@ -77,13 +78,134 @@ impl GroupedRmsNorm {
         let grouped = input
             .to_dtype(DType::F32)?
             .reshape((rows, g.streams, g.hidden))?;
-        let variance = grouped.sqr()?.mean_keepdim(2)?;
+        let variance = grouped_variance(&grouped, g)?;
         let inverse = ((variance + self.epsilon)?.sqrt()?).recip()?;
         let output = grouped
             .broadcast_mul(&inverse)?
             .broadcast_mul(&self.scale_f32)?;
         output.reshape((rows, g.channels))?.to_dtype(g.dtype)
     }
+}
+
+fn grouped_variance(grouped: &Tensor, geometry: Geometry) -> Result<Tensor> {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    if geometry.dtype == DType::BF16 && !grouped.track_op() {
+        let width = geometry.hidden;
+        // The pinned Windows publisher's contiguous FP32 reduction uses eight
+        // lanes and four interleaved accumulators. Use that order for complete
+        // blocks in the first cascade level, including the released 2,048-wide
+        // streams. Keep the native reduction for other layouts.
+        if width.is_multiple_of(MEAN_TILE) && width <= MEAN_TILE * MEAN_GROUP {
+            let (storage, layout) = grouped.storage_and_layout();
+            if let (candle::Storage::Cpu(candle::CpuStorage::F32(data)), Some((start, end))) =
+                (&*storage, layout.contiguous_offsets())
+            {
+                let means: Vec<_> = data[start..end]
+                    .chunks_exact(width)
+                    .map(mean_square)
+                    .collect();
+                return Tensor::from_vec(
+                    means,
+                    (grouped.dim(0)?, geometry.streams, 1),
+                    &Device::Cpu,
+                );
+            }
+        }
+    }
+    let _ = geometry;
+    grouped.sqr()?.mean_keepdim(2)
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+const MEAN_LANES: usize = 8;
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+const MEAN_STRIDE: usize = 4 * MEAN_LANES;
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+const MEAN_GROUP: usize = 16;
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+const MEAN_TILE: usize = MEAN_GROUP * MEAN_STRIDE;
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+fn mean_square(row: &[f32]) -> f32 {
+    sum_square(row) / row.len() as f32
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+fn sum_square(row: &[f32]) -> f32 {
+    let mut total = [0.0f32; MEAN_STRIDE];
+    for tile in row.chunks(MEAN_TILE) {
+        let mut partial = [0.0f32; MEAN_STRIDE];
+        for group in tile.chunks_exact(MEAN_STRIDE) {
+            for (sum, &value) in partial.iter_mut().zip(group) {
+                *sum += value * value;
+            }
+        }
+        for (sum, value) in total.iter_mut().zip(partial) {
+            *sum += value;
+        }
+    }
+    let mut sum = 0.0f32;
+    for i in 0..MEAN_LANES {
+        sum += ((total[i] + total[i + MEAN_LANES]) + total[i + 2 * MEAN_LANES])
+            + total[i + 3 * MEAN_LANES];
+    }
+    sum
+}
+
+/// Inverse vector norms in the released publisher's FP32 reduction order.
+pub(super) fn ordered_inverse_l2(rows: &Tensor, width: usize, enabled: bool) -> Result<Tensor> {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    if enabled
+        && (MEAN_STRIDE..=MEAN_TILE).contains(&width)
+        && width.is_multiple_of(MEAN_STRIDE)
+        && !rows.track_op()
+    {
+        let (storage, layout) = rows.storage_and_layout();
+        if let (candle::Storage::Cpu(candle::CpuStorage::F32(data)), Some((start, end))) =
+            (&*storage, layout.contiguous_offsets())
+        {
+            let (tokens, heads, _) = rows.dims3()?;
+            let inverse: Vec<_> = data[start..end]
+                .chunks_exact(width)
+                .map(|row| 1.0f32 / (sum_square(row) + 1e-6f32).sqrt())
+                .collect();
+            return Tensor::from_vec(inverse, (tokens, heads, 1), &Device::Cpu);
+        }
+    }
+    let _ = (width, enabled);
+    ((rows.sqr()?.sum_keepdim(2)? + 1e-6)?.sqrt()?).recip()
+}
+
+#[cfg(all(test, target_os = "windows", target_arch = "x86_64"))]
+#[test]
+fn grouped_bf16_rmsnorm_replays_publisher_reduction() -> Result<()> {
+    use half::bf16;
+
+    let width = 2_048;
+    let values: Vec<_> = (0..width)
+        .map(|i| {
+            let bits = (i as u32).wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let exponent = 120 + ((bits >> 24) & 7);
+            let mantissa = (bits >> 17) & 127;
+            bf16::from_bits(((exponent << 7) | mantissa) as u16)
+        })
+        .collect();
+    let input = Tensor::from_vec(values, (1, width), &Device::Cpu)?;
+    let norm = GroupedRmsNorm::new(
+        1,
+        width,
+        &Tensor::zeros(width, DType::BF16, &Device::Cpu)?,
+        1e-6,
+    )?;
+    let promoted = input.to_dtype(DType::F32)?.reshape((1, 1, width))?;
+    let variance = grouped_variance(&promoted, norm.geometry)?
+        .flatten_all()?
+        .to_vec1::<f32>()?;
+    // Pinned publisher CPU mean and one rounded normalized value.
+    assert_eq!(variance[0].to_bits(), 0x3ec8_5015);
+    let normalized = norm.forward(&input)?.flatten_all()?.to_vec1::<bf16>()?;
+    assert_eq!(normalized[149].to_bits(), 0x3c91);
+    Ok(())
 }
 
 /// Bias-free CPU projection with F32 accumulation and one output cast.
@@ -120,7 +242,7 @@ pub(super) fn divide(input: &Tensor, divisor: f64) -> Result<Tensor> {
 pub struct GatedResidual {
     norm: GroupedRmsNorm,
     down_t: Tensor,
-    up_t: Tensor,
+    up: Projection,
     inject_t: Option<Tensor>,
 }
 
@@ -141,6 +263,31 @@ impl GatedResidual {
         up: &Tensor,
         inject: Option<&Tensor>,
     ) -> Result<Self> {
+        Self::build(norm, down, up, inject, false)
+    }
+
+    pub(super) fn new_released(
+        norm: GroupedRmsNorm,
+        down: &Tensor,
+        up: &Tensor,
+        inject: Option<&Tensor>,
+    ) -> Result<Self> {
+        Self::build(
+            norm,
+            down,
+            up,
+            inject,
+            cfg!(all(target_os = "windows", target_arch = "x86_64")),
+        )
+    }
+
+    fn build(
+        norm: GroupedRmsNorm,
+        down: &Tensor,
+        up: &Tensor,
+        inject: Option<&Tensor>,
+        ordered: bool,
+    ) -> Result<Self> {
         let g = norm.geometry;
         let (rank, _) = down.dims2()?;
         if rank == 0 {
@@ -157,7 +304,7 @@ impl GatedResidual {
         Ok(Self {
             norm,
             down_t: down.to_dtype(DType::F32)?.t()?,
-            up_t: up.to_dtype(DType::F32)?.t()?,
+            up: Projection::ordered(up, ordered)?,
             inject_t,
         })
     }
@@ -170,7 +317,7 @@ impl GatedResidual {
             &linear(&normalized, &self.down_t)?,
             g.streams as f64,
         )?)?;
-        let gate = sigmoid(&linear(&lowrank, &self.up_t)?)?;
+        let gate = sigmoid(&self.up.forward(&lowrank)?)?;
         let weighted = normalized
             .mul(&gate)?
             .reshape((rows, g.streams, g.hidden))?;

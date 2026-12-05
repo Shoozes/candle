@@ -73,6 +73,7 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 - `candle-transformers/src/models/qwen4/moe_probe_tests.rs`
 - `candle-transformers/src/models/qwen4/bf16_projection.rs`
 - `candle-transformers/src/models/qwen4/gdn.rs`
+- `candle-transformers/src/models/qwen4/gdn_prefill.rs`
 - `candle-transformers/src/models/qwen4/gdn_qkv.rs`
 - `candle-transformers/src/models/qwen4/gdn_tests.rs`
 - `candle-transformers/src/models/qwen4/gdn_probe_tests.rs`

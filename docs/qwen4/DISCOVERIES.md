@@ -58,6 +58,14 @@ the [status](STATUS.md) states which Candle behavior is actually qualified.
   logits on the six-token window.
   [Connected trace receipt](D:/Compact_Evidence/candle/runs/qwen4-released-cpu-trace-20261204/closeout.json).
 
+- A top-token regression can survive restoration of the first changed expert.
+  The split trace still chose 3296 after expert 204 returned. The pinned
+  publisher LM head reproduced the wrong winner on Candle's final hidden
+  state. Replaying identical early MoE inputs then exposed separate shared and
+  routed projection rounding errors. Keep the top-token gate and exact reset
+  in addition to router and component checks.
+  [Windows BF16 parity receipt](D:/Compact_Evidence/candle/runs/qwen4-split-prefill-repair-20261204/closeout.json).
+
 ## Rejected assumptions
 
 Do not alias this checkpoint to the dense Qwen3.5 graph. Do not claim CUDA
@@ -76,4 +84,4 @@ artifacts out of the source tree and link their exact receipts from status.
 Do not replace a historical receipt with a later source label.
 
 ---
-AI-edited: 2026-12-04T15:31:05-05:00 | agent=Codex/root | task=docs | change=record router order and schedule comparison pitfalls
+AI-edited: 2026-12-04T20:40:18-05:00 | agent=Codex/root | task=qwen4-cpu-parity | change=record connected BF16 proof and remaining gate

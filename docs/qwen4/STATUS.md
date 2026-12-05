@@ -12,9 +12,9 @@ and qualifies native Rust prompt IDs separately against the released tokenizer.
 Released BF16 CPU qualification covers one Gated DeltaNet layer and one
 layer each of routed/shared MoE and indexed attention. The released layer-39
 shared-expert branch has mixed BF16 and packed Q8_0 CPU proof. The released
-Safetensors checkpoint runs in the six-token Windows CPU profile at
-`9acea4ba`. Connected numeric parity, generation, full GGUF loading and CUDA
-remain open.
+Safetensors checkpoint matches all six publisher top tokens on Windows
+BF16 CPU for both `5+1` and `3+2+1`. Full-logit parity, generation, full GGUF
+loading and CUDA remain open.
 
 ## Implemented
 
@@ -402,11 +402,21 @@ shared-down Q8 traces completed both schedules with exact reset. Matching the
 publisher's exact-tie rule restored top-token agreement at all six positions,
 with remaining logit error. [Connected CPU trace](D:/Compact_Evidence/candle/runs/qwen4-released-cpu-trace-20261204/closeout.json) · [Matched tie-policy replay](D:/Compact_Evidence/candle/runs/qwen4-publisher-ascending-ties-20261204/closeout.json)
 
-The first connected cache mismatch follows one BF16 GDN input element.
-Substituting Candle's grouped RMSNorm mean of squares at token 2, stream 0
-into the publisher makes cache coordinate [2, 121, 60] bit-exact on both
-schedules. The [next CPU batch](TODO.md#next-cpu-batch) qualifies a
-publisher-aligned Qwen4 reduction. [Causal proof](D:/Compact_Evidence/candle/runs/qwen4-connected-gdn-inputs-20261204/terminal.json).
+The grouped RMSNorm repair preserved the layer-0 recurrent cache witness on
+both schedules. The remaining split-prefill mismatch first appeared in the
+layer-1 PLE projections on the three-token prefix. Matched-input replay also
+isolated the cached GDN query reduction, the GDN and hyper-connection
+projections, and the routed and shared expert reductions. The repaired CPU
+path selects expert 204 through the existing tie rule at layer 2, position 4.
+
+Both schedules choose token 198 at position 4 and match all six publisher
+top tokens. The margins over token 3296 are 0.03125 for `5+1` and 0.125 for
+`3+2+1`. Reset reproduces all logits and logical cache digests bit-for-bit.
+The layer-0 witness error is 5.83e-11 or less. Peak Job memory was 3.01 GiB
+under the 5 GiB cap. The maximum logit errors are 0.625 and 0.451171875.
+This evidence covers the pinned six-token BF16 CPU profile.
+[Windows BF16 parity receipt](D:/Compact_Evidence/candle/runs/qwen4-split-prefill-repair-20261204/closeout.json).
+
 
 ## Reproduction
 
@@ -445,4 +455,4 @@ reference fixtures exist. This queue does not consume another experiment's
 sealed execution allowance or rewrite earlier LFM/Qwen receipts.
 
 ---
-AI-edited: 2026-12-04T15:55:40-05:00 | agent=Codex/root | task=docs | change=record connected Qwen4 CPU parity diagnostics
+AI-edited: 2026-12-04T20:40:18-05:00 | agent=Codex/root | task=qwen4-cpu-parity | change=record connected BF16 proof and remaining gate

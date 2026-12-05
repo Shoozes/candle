@@ -1,5 +1,6 @@
 //! Ordered BF16 CPU projection used by the released Qwen4 paths.
 
+use super::layer_math::linear;
 use candle::{bail, CpuStorage, DType, Device, Error, Result, Storage, Tensor};
 use half::bf16;
 use rayon::prelude::*;
@@ -8,6 +9,44 @@ use rayon::prelude::*;
 // The pinned single-row path and multi-row path use different K blocks.
 const PREFILL_BLOCK: usize = 1024;
 const DECODE_BLOCK: usize = 512;
+
+#[derive(Debug)]
+pub(super) enum Projection {
+    Matmul(Tensor),
+    BlockedBf16(Tensor),
+}
+
+impl Projection {
+    pub(super) fn matmul(weight: &Tensor) -> Result<Self> {
+        Ok(Self::Matmul(weight.to_dtype(DType::F32)?.t()?))
+    }
+
+    pub(super) fn new(weight: &Tensor, input_width: usize) -> Result<Self> {
+        if eligible(weight, input_width) {
+            Ok(Self::BlockedBf16(weight.contiguous()?))
+        } else {
+            Self::matmul(weight)
+        }
+    }
+
+    pub(super) fn ordered(weight: &Tensor, enabled: bool) -> Result<Self> {
+        if enabled && weight.dtype() == DType::BF16 && !weight.track_op() {
+            Ok(Self::BlockedBf16(weight.contiguous()?))
+        } else {
+            Self::matmul(weight)
+        }
+    }
+
+    pub(super) fn forward(&self, input: &Tensor) -> Result<Tensor> {
+        match self {
+            Self::Matmul(weight) => linear(input, weight),
+            Self::BlockedBf16(weight) if input.track_op() => {
+                linear(input, &weight.to_dtype(DType::F32)?.t()?)
+            }
+            Self::BlockedBf16(weight) => project(input, weight),
+        }
+    }
+}
 
 pub(super) fn eligible(weight: &Tensor, width: usize) -> bool {
     weight.dtype() == DType::BF16 && width > PREFILL_BLOCK && !weight.track_op()
@@ -20,6 +59,19 @@ pub(super) fn project(input: &Tensor, weight: &Tensor) -> Result<Tensor> {
         PREFILL_BLOCK
     };
     project_with(input, weight, |values, weight| dot(values, weight, block))
+}
+
+/// Accumulate a short BF16 expert projection before the FP32 and BF16 casts.
+pub(super) fn expert_down(input: &Tensor, weight: &Tensor) -> Result<Tensor> {
+    project_with(input, weight, |values, weight| {
+        let sum = values
+            .iter()
+            .zip(weight)
+            .fold(0.0f64, |sum, (value, weight)| {
+                sum + f64::from(value.to_f32()) * f64::from(weight.to_f32())
+            });
+        sum as f32
+    })
 }
 
 pub(super) fn down_eligible(weight: &Tensor) -> bool {
@@ -172,4 +224,20 @@ fn dot(values: &[bf16], weights: &[bf16], block: usize) -> f32 {
             });
             sum + tail.map_or(local, |(a, b)| a.to_f32().mul_add(b.to_f32(), local))
         })
+}
+
+#[cfg(test)]
+#[test]
+fn expert_down_retains_a_small_term_during_cancellation() -> Result<()> {
+    let mut input = vec![bf16::ZERO; 512];
+    input[0] = bf16::ONE;
+    input[1] = bf16::from_f32(2f32.powi(-25));
+    input[2] = -bf16::ONE;
+    let input = Tensor::from_vec(input, (1, 512), &Device::Cpu)?;
+    let weight = Tensor::ones((1, 512), DType::BF16, &Device::Cpu)?;
+    assert_eq!(
+        expert_down(&input, &weight)?.to_vec2::<bf16>()?,
+        vec![vec![bf16::from_f32(2f32.powi(-25))]],
+    );
+    Ok(())
 }

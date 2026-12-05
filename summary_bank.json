@@ -1239,6 +1239,7 @@
       "description": "Qwen4 CPU grouped RMSNorm, gated residual, PLE projection and convolution, exact reference fixtures and transactional state.",
       "status": "active",
       "paths": [
+        "candle-transformers/src/models/qwen4/bf16_projection.rs",
         "candle-transformers/src/models/qwen4/mod.rs",
         "candle-transformers/src/models/qwen4/layer_math.rs",
         "candle-transformers/src/models/qwen4/ple.rs",
@@ -1258,6 +1259,7 @@
       "description": "Qwen4 CPU routed and shared MoE, precision and cutoff tie policy, fused checkpoint tensors, and pinned reference fixture.",
       "status": "active",
       "paths": [
+        "candle-transformers/src/models/qwen4/bf16_projection.rs",
         "candle-transformers/src/models/qwen4/mod.rs",
         "candle-transformers/src/models/qwen4/layer_math.rs",
         "candle-transformers/src/models/qwen4/moe.rs",
@@ -1271,15 +1273,17 @@
       ]
     },
     "feature__qwen4_gdn": {
-      "description": "Qwen4 CPU Gated DeltaNet, causal QKV convolution, grouped recurrence, output gate, bounded independent caches and pinned reference traces.",
+      "description": "Qwen4 CPU Gated DeltaNet, causal QKV convolution, grouped recurrence, output gate, bounded independent caches and pinned reference traces. Open feature__qwen4 for source provenance.",
       "status": "active",
       "paths": [
+        "candle-transformers/src/models/qwen4/gdn_prefill.rs",
+        "candle-transformers/src/models/qwen4/gdn_qkv.rs",
+        "candle-transformers/src/models/qwen4/bf16_projection.rs",
         "candle-transformers/src/models/qwen4/mod.rs",
         "candle-transformers/src/models/qwen4/gdn.rs",
         "candle-transformers/src/models/qwen4/gdn_tests.rs",
         "candle-transformers/src/models/qwen4/layer_math.rs",
         "docs/qwen4/STATUS.md",
-        "docs/qwen4/SOURCES.md",
         "tests/fixtures/qwen4/README.md",
         "tests/fixtures/qwen4/gdn-golden.json",
         "tools/qwen4/gdn_oracle.py"

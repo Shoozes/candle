@@ -177,7 +177,7 @@ impl Session<'_> {
                 let name = format!("{prefix}ple.");
                 let mut w =
                     stage_weights(&mut stage, &name, |name| !name.contains(".ple_embedding."))?;
-                let layer = w.ple(&name, c)?;
+                let layer = w.ple(&name, c, true)?;
                 let mut state = layer.start_with(&mut self.reader)?;
                 if let Some(saved) = &self.ple {
                     state.restore(saved.clone());
@@ -187,13 +187,14 @@ impl Session<'_> {
                 observe(index, "after_ple", &residual)?;
             }
             let mix_name = format!("{prefix}attn_hyper_connection.");
-            let mix = stage_weights(&mut stage, &mix_name, |_| true)?.mix(c, &mix_name, true)?;
+            let mix =
+                stage_weights(&mut stage, &mix_name, |_| true)?.mix(c, &mix_name, true, true)?;
             let mixed = mix.mix(&residual)?;
             observe(index, "attention_input", &mixed.mixed)?;
             let (block, cache) = match kind {
                 LayerKind::LinearAttention => {
                     let name = format!("{prefix}linear_attn.");
-                    let layer = stage_weights(&mut stage, &name, |_| true)?.gdn(&name, c)?;
+                    let layer = stage_weights(&mut stage, &name, |_| true)?.gdn(&name, c, true)?;
                     let mut state = match &self.caches[index] {
                         Some(Cache::Gdn(cache)) => layer.resume(cache.clone()),
                         None => layer.start()?,
@@ -222,7 +223,7 @@ impl Session<'_> {
             residual = mixed.combine(&block)?;
             observe(index, "after_attention", &residual)?;
             let name = format!("{prefix}mlp_hyper_connection.");
-            let mix = stage_weights(&mut stage, &name, |_| true)?.mix(c, &name, true)?;
+            let mix = stage_weights(&mut stage, &name, |_| true)?.mix(c, &name, true, true)?;
             let mixed = mix.mix(&residual)?;
             let mlp = format!("{prefix}mlp.");
             let mut w = stage_weights(&mut stage, &mlp, |name| !name.contains(".experts."))?;
@@ -274,7 +275,7 @@ impl Session<'_> {
         let logits = {
             let mut stage = self.source.stage(WEIGHT_LIMIT, model.dtype);
             let prefix = "hyper_connection_mixer.";
-            let mixer = stage_weights(&mut stage, prefix, |_| true)?.mix(c, prefix, false)?;
+            let mixer = stage_weights(&mut stage, prefix, |_| true)?.mix(c, prefix, false, true)?;
             let hidden = mixer.mix(&residual)?.mixed;
             observe(c.layer_types.len(), "final_mix", &hidden)?;
             let head = stage.tensor("lm_head.weight", None)?;

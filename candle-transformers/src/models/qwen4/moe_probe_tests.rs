@@ -284,19 +284,24 @@ fn released_sparse_probe(q8: Option<&Path>) -> Result<()> {
         unreachable!("the reference block uses dense BF16 weights")
     };
     let resident_bf16 = (block.expert_gate_up.elem_count() + expert_down.elem_count()) * 2;
-    let resident_f32 = [
-        &router.weight_t,
-        &block.router.weight_t,
-        &block.shared_gate_t,
-        &block.shared_up_t,
-        &block.shared_router_t,
-    ]
-    .iter()
-    .map(|tensor| tensor.elem_count() * 4)
-    .sum::<usize>()
+    let matmul_storage = |projection: &Projection| {
+        let Projection::Matmul(weight) = projection else {
+            unreachable!("the reference probe uses FP32 projection storage")
+        };
+        weight.elem_count() * 4
+    };
+    let resident_f32 = [&router.weight_t, &block.router.weight_t]
+        .iter()
+        .map(|tensor| tensor.elem_count() * 4)
+        .sum::<usize>()
+        + matmul_storage(&block.shared_gate)
+        + matmul_storage(&block.shared_up)
+        + matmul_storage(&block.shared_router)
         + match &block.shared_down {
             SharedDown::Dense(down) => down.elem_count() * 4,
-            SharedDown::Packed(_) => unreachable!("the reference block uses dense BF16 weights"),
+            SharedDown::Packed(_) | SharedDown::AccurateBf16(_) => {
+                unreachable!("the reference probe uses FP32 shared projection storage")
+            }
         };
     println!(
         "MoE resident_weights_bf16_bytes={resident_bf16} resident_weights_f32_bytes={resident_f32}"

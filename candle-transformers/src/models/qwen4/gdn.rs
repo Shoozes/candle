@@ -1,8 +1,11 @@
 //! Qwen4 CPU Gated DeltaNet for one unpadded sequence.
 
-use super::layer_math::{check_cpu_tensor, cpu_zeros, linear, sigmoid, silu};
+use super::layer_math::{check_cpu_tensor, cpu_zeros, linear, ordered_inverse_l2, sigmoid, silu};
 use candle::{bail, DType, Device, Error, Result, Tensor};
 
+use super::bf16_projection::Projection;
+
+#[cfg(test)]
 #[path = "gdn_qkv.rs"]
 mod qkv;
 
@@ -44,15 +47,16 @@ pub struct Layer {
     key_features: usize,
     value_features: usize,
     conv_features: usize,
-    qkv: qkv::Projection,
-    z_t: Tensor,
-    beta_t: Tensor,
+    qkv: Projection,
+    z: Projection,
+    beta: Projection,
     alpha_t: Tensor,
     conv_f32: Tensor,
     negative_a: Tensor,
     dt_f32: Tensor,
     norm: Tensor,
-    out_t: Tensor,
+    out: Projection,
+    released_bf16: bool,
 }
 
 /// Inference state uses a fixed ShortConv tail and an independent FP32 matrix
@@ -68,7 +72,18 @@ pub(super) type Cache = (Tensor, Tensor);
 
 impl Layer {
     pub fn new(config: Config, weights: Weights) -> Result<Self> {
+        Self::build(config, weights, false)
+    }
+
+    pub(super) fn new_released(config: Config, weights: Weights) -> Result<Self> {
+        Self::build(config, weights, true)
+    }
+
+    fn build(config: Config, weights: Weights, released: bool) -> Result<Self> {
         let dtype = weights.qkv.dtype();
+        let released_bf16 = released
+            && cfg!(all(target_os = "windows", target_arch = "x86_64"))
+            && dtype == DType::BF16;
         if !matches!(dtype, DType::F32 | DType::BF16)
             || config.hidden == 0
             || config.key_heads == 0
@@ -143,15 +158,20 @@ impl Layer {
             key_features,
             value_features,
             conv_features,
-            qkv: qkv::Projection::new(&weights.qkv, config.hidden)?,
-            z_t: transposed(&weights.z)?,
-            beta_t: transposed(&weights.beta)?,
+            qkv: Projection::new(&weights.qkv, config.hidden)?,
+            z: Projection::ordered(&weights.z, released_bf16)?,
+            beta: Projection::ordered(&weights.beta, released_bf16)?,
             alpha_t: transposed(&weights.alpha)?,
             conv_f32: weights.conv.to_dtype(DType::F32)?,
             negative_a: weights.a_log.to_dtype(DType::F32)?.exp()?.neg()?,
             dt_f32: weights.dt_bias.to_dtype(DType::F32)?,
             norm: weights.norm,
-            out_t: transposed(&weights.out)?,
+            out: if released_bf16 {
+                Projection::new(&weights.out, value_features)?
+            } else {
+                Projection::matmul(&weights.out)?
+            },
+            released_bf16,
         })
     }
 
@@ -182,7 +202,12 @@ impl Layer {
         let rows = projected
             .to_dtype(DType::F32)?
             .reshape((tokens, c.key_heads, c.key_width))?;
-        let norm = ((rows.sqr()?.sum_keepdim(2)? + 1e-6)?.sqrt()?).recip()?;
+        // The prefill query norm affects reads, while the key norm also updates the cache.
+        let norm = ordered_inverse_l2(
+            &rows,
+            c.key_width,
+            self.released_bf16 && query && tokens > 1,
+        )?;
         let rows = rows.broadcast_mul(&norm)?;
         let rows = if query {
             (rows / (c.key_width as f64).sqrt())?
@@ -265,9 +290,9 @@ impl State<'_> {
             .ok_or_else(shape_overflow)?;
         let qkv = layer.qkv.forward(input)?;
         observe("qkv", &qkv);
-        let z = linear(input, &layer.z_t)?;
+        let z = layer.z.forward(input)?;
         observe("z", &z);
-        let beta = sigmoid(&linear(input, &layer.beta_t)?)?;
+        let beta = sigmoid(&layer.beta.forward(input)?)?;
         observe("beta", &beta);
         let log_decay = layer.log_decay(&linear(input, &layer.alpha_t)?)?;
         observe("log_decay", &log_decay);
@@ -298,16 +323,18 @@ impl State<'_> {
         observe("query_f32", &q);
         observe("key_f32", &k);
         let beta = beta.to_dtype(DType::F32)?;
-        let decay = log_decay.exp()?;
-        let (attention, recurrent) = scan(&self.recurrent, &q, &k, &v, &beta, &decay)?;
+        let (attention, recurrent) = if layer.released_bf16 && tokens > 1 {
+            prefill::scan(&self.recurrent, &q, &k, &v, &beta, &log_decay)?
+        } else {
+            scan(&self.recurrent, &q, &k, &v, &beta, &log_decay.exp()?)?
+        };
         let attention = attention.to_dtype(layer.dtype)?;
         observe("attention", &attention);
         let normalized = layer.gated_norm(&attention, &z)?;
         observe("gated_norm", &normalized);
-        let output = linear(
-            &normalized.reshape((tokens, layer.value_features))?,
-            &layer.out_t,
-        )?;
+        let output = layer
+            .out
+            .forward(&normalized.reshape((tokens, layer.value_features))?)?;
 
         let next_conv = history
             .narrow(0, tokens, c.conv_kernel)?
@@ -318,6 +345,9 @@ impl State<'_> {
         Ok(output)
     }
 }
+
+#[path = "gdn_prefill.rs"]
+mod prefill;
 
 fn scan(
     initial: &Tensor,

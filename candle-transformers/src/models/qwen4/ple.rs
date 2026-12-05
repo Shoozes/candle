@@ -1,7 +1,8 @@
 //! Single-sequence CPU PLE projection, gating and causal convolution.
 
+use super::bf16_projection::Projection;
 use super::layer_math::{
-    cpu_zeros, divide, linear, sigmoid, silu, sum_activations, Geometry, GroupedRmsNorm,
+    cpu_zeros, divide, sigmoid, silu, sum_activations, Geometry, GroupedRmsNorm,
 };
 use super::{
     ngram,
@@ -25,8 +26,8 @@ pub struct Weights {
 pub struct Layer {
     geometry: Geometry,
     embedding_width: usize,
-    key_t: Tensor,
-    value_t: Tensor,
+    key: Projection,
+    value: Projection,
     key_norm: GroupedRmsNorm,
     query_norm: GroupedRmsNorm,
     conv_norm: GroupedRmsNorm,
@@ -56,7 +57,6 @@ impl Snapshot<'_> {
             + self.conv.elem_count() * self.conv.dtype().size_in_bytes()
     }
 
-    #[cfg(test)]
     pub(super) fn tensors(&self) -> (&[u32], &Tensor) {
         (self.hash.history(), &self.conv)
     }
@@ -64,6 +64,25 @@ impl Snapshot<'_> {
 
 impl Layer {
     pub fn new(streams: usize, hidden: usize, epsilon: f64, weights: Weights) -> Result<Self> {
+        Self::build(streams, hidden, epsilon, weights, false)
+    }
+
+    pub(super) fn new_released(
+        streams: usize,
+        hidden: usize,
+        epsilon: f64,
+        weights: Weights,
+    ) -> Result<Self> {
+        Self::build(streams, hidden, epsilon, weights, true)
+    }
+
+    fn build(
+        streams: usize,
+        hidden: usize,
+        epsilon: f64,
+        weights: Weights,
+        released: bool,
+    ) -> Result<Self> {
         let g = Geometry::new(streams, hidden, weights.key.dtype())?;
         let (_, embedding_width) = weights.key.dims2()?;
         let (_, _, kernel) = weights.conv.dims3()?;
@@ -93,12 +112,19 @@ impl Layer {
             "PLE convolution norm weight",
         )?;
 
+        let projection = |weight| {
+            if released && cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+                Projection::new(weight, embedding_width)
+            } else {
+                Projection::matmul(weight)
+            }
+        };
         Ok(Self {
             geometry: g,
             embedding_width,
             kernel,
-            key_t: weights.key.to_dtype(DType::F32)?.t()?,
-            value_t: weights.value.to_dtype(DType::F32)?.t()?,
+            key: projection(&weights.key)?,
+            value: projection(&weights.value)?,
             key_norm: GroupedRmsNorm::new(streams, hidden, &weights.key_norm, epsilon)?,
             query_norm: GroupedRmsNorm::new(streams, hidden, &weights.query_norm, epsilon)?,
             conv_norm: GroupedRmsNorm::new(streams, hidden, &weights.conv_norm, epsilon)?,
@@ -192,13 +218,13 @@ impl<'layout, R: BorrowMut<RowReader<'layout>>> State<'_, 'layout, R> {
             .to_dtype(g.dtype)?;
         observe("embeddings", &embeddings);
 
-        let keys = linear(&embeddings, &layer.key_t)?;
+        let keys = layer.key.forward(&embeddings)?;
         observe("key", &keys);
         let keys = layer.key_norm.forward(&keys)?;
         observe("key_norm", &keys);
         let query = layer.query_norm.forward(hidden)?;
         observe("query_norm", &query);
-        let value = linear(&embeddings, &layer.value_t)?;
+        let value = layer.value.forward(&embeddings)?;
         observe("value", &value);
 
         let products = (keys * query)?.reshape((count, g.streams, g.hidden))?;

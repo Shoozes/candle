@@ -20,7 +20,9 @@ preserved exact parity while improving routed latency. The [bounded Q8 CPU slice
 passed its packed fixture and released projection replay. The [connected layer-39 branch](../qwen4/STATUS.md#connected-layer-39-q8-shared-expert-cpu-branch)
 passed native packed dispatch and routing parity. The packed session is
 published at `d61ae53e`. Local [numerical refusal](../qwen4/STATUS.md#bounded-cpu-numerical-refusal)
-passed on Windows. [The Qwen4 queue](../qwen4/TODO.md#q4-4-released-checkpoint-and-cpugpu-profiles)
+passed on Windows. The [released BF16 CPU profile](../qwen4/STATUS.md#released-text-cpu-admission)
+now matches the publisher's top tokens on both frozen schedules.
+[The Qwen4 queue](../qwen4/TODO.md#q4-4-released-checkpoint-and-cpugpu-profiles)
 owns the connected trace after serial fixture parity and shard admission.
 
 The [LFM2.5-230M preservation baseline](LFM2_230M.md) passed on Windows CPU

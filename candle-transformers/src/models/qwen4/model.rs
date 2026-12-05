@@ -58,7 +58,13 @@ impl Weights {
         Ok(tensor)
     }
 
-    fn mix<L>(&mut self, c: &Config<L>, prefix: &str, combine: bool) -> Result<GatedResidual> {
+    fn mix<L>(
+        &mut self,
+        c: &Config<L>,
+        prefix: &str,
+        combine: bool,
+        released: bool,
+    ) -> Result<GatedResidual> {
         let norm = self.take(prefix, "hc_norm.weight")?;
         let down = self.take(prefix, "input_mix_weight_down.weight")?;
         let up = self.take(prefix, "input_mix_weight_up.weight")?;
@@ -71,29 +77,31 @@ impl Weights {
         let inject = combine
             .then(|| self.take(prefix, "block_inject_weight.weight"))
             .transpose()?;
-        GatedResidual::new(
-            GroupedRmsNorm::new(c.hc_count, c.hidden_size, &norm, c.rms_norm_eps)?,
-            &down,
-            &up,
-            inject.as_ref(),
-        )
+        let norm = GroupedRmsNorm::new(c.hc_count, c.hidden_size, &norm, c.rms_norm_eps)?;
+        if released {
+            GatedResidual::new_released(norm, &down, &up, inject.as_ref())
+        } else {
+            GatedResidual::new(norm, &down, &up, inject.as_ref())
+        }
     }
 
-    fn gdn<L>(&mut self, prefix: &str, c: &Config<L>) -> Result<gdn::Layer> {
-        gdn::Layer::new(
-            c.gdn(),
-            gdn::Weights {
-                qkv: self.take(prefix, "in_proj_qkv.weight")?,
-                z: self.take(prefix, "in_proj_z.weight")?,
-                beta: self.take(prefix, "in_proj_b.weight")?,
-                alpha: self.take(prefix, "in_proj_a.weight")?,
-                conv: self.take(prefix, "conv1d.weight")?,
-                a_log: self.take(prefix, "A_log")?,
-                dt_bias: self.take(prefix, "dt_bias")?,
-                norm: self.take(prefix, "norm.weight")?,
-                out: self.take(prefix, "out_proj.weight")?,
-            },
-        )
+    fn gdn<L>(&mut self, prefix: &str, c: &Config<L>, released: bool) -> Result<gdn::Layer> {
+        let weights = gdn::Weights {
+            qkv: self.take(prefix, "in_proj_qkv.weight")?,
+            z: self.take(prefix, "in_proj_z.weight")?,
+            beta: self.take(prefix, "in_proj_b.weight")?,
+            alpha: self.take(prefix, "in_proj_a.weight")?,
+            conv: self.take(prefix, "conv1d.weight")?,
+            a_log: self.take(prefix, "A_log")?,
+            dt_bias: self.take(prefix, "dt_bias")?,
+            norm: self.take(prefix, "norm.weight")?,
+            out: self.take(prefix, "out_proj.weight")?,
+        };
+        if released {
+            gdn::Layer::new_released(c.gdn(), weights)
+        } else {
+            gdn::Layer::new(c.gdn(), weights)
+        }
     }
 
     fn selected<L>(&mut self, prefix: &str, c: &Config<L>) -> Result<attention::Layer> {
@@ -154,7 +162,7 @@ impl Weights {
         })
     }
 
-    fn ple<L>(&mut self, prefix: &str, c: &Config<L>) -> Result<ple::Layer> {
+    fn ple<L>(&mut self, prefix: &str, c: &Config<L>, released: bool) -> Result<ple::Layer> {
         let conv = self.take(prefix, "conv1d.weight")?;
         check_cpu_tensor(
             &conv,
@@ -162,19 +170,19 @@ impl Weights {
             conv.dtype(),
             "Qwen4 PLE convolution",
         )?;
-        ple::Layer::new(
-            c.hc_count,
-            c.hidden_size,
-            c.rms_norm_eps,
-            ple::Weights {
-                key: self.take(prefix, "key_proj.weight")?,
-                value: self.take(prefix, "value_proj.weight")?,
-                key_norm: self.take(prefix, "norm_key.weight")?,
-                query_norm: self.take(prefix, "norm_query.weight")?,
-                conv_norm: self.take(prefix, "norm_conv.weight")?,
-                conv,
-            },
-        )
+        let weights = ple::Weights {
+            key: self.take(prefix, "key_proj.weight")?,
+            value: self.take(prefix, "value_proj.weight")?,
+            key_norm: self.take(prefix, "norm_key.weight")?,
+            query_norm: self.take(prefix, "norm_query.weight")?,
+            conv_norm: self.take(prefix, "norm_conv.weight")?,
+            conv,
+        };
+        if released {
+            ple::Layer::new_released(c.hc_count, c.hidden_size, c.rms_norm_eps, weights)
+        } else {
+            ple::Layer::new(c.hc_count, c.hidden_size, c.rms_norm_eps, weights)
+        }
     }
 }
 
@@ -276,9 +284,11 @@ impl Model {
         for (index, kind) in config.layer_types.iter().enumerate() {
             let prefix = format!("layers.{index}.");
             let attention = match kind {
-                LayerKind::LinearAttention => Branch::Gdn(Box::new(
-                    weights.gdn(&format!("{prefix}linear_attn."), &config)?,
-                )),
+                LayerKind::LinearAttention => Branch::Gdn(Box::new(weights.gdn(
+                    &format!("{prefix}linear_attn."),
+                    &config,
+                    false,
+                )?)),
                 LayerKind::IndexedAttention => Branch::Indexed(Box::new(
                     weights.selected(&format!("{prefix}self_attn."), &config)?,
                 )),
@@ -300,17 +310,19 @@ impl Model {
                     &config,
                     &format!("{prefix}attn_hyper_connection."),
                     true,
+                    false,
                 )?,
                 experts,
                 expert_mix: weights.mix(
                     &config,
                     &format!("{prefix}mlp_hyper_connection."),
                     true,
+                    false,
                 )?,
             });
         }
-        let ple = weights.ple("layers.1.ple.", &config)?;
-        let mixer = weights.mix(&config, "hyper_connection_mixer.", false)?;
+        let ple = weights.ple("layers.1.ple.", &config, false)?;
+        let mixer = weights.mix(&config, "hyper_connection_mixer.", false, false)?;
         if let Some(name) = weights.0.keys().min() {
             bail!("qwen4 tiny text: unexpected tensor {name}")
         }
