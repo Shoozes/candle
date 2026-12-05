@@ -1214,13 +1214,12 @@
       ]
     },
     "feature__qwen4": {
-      "description": "Qwen4-35B-A3B status, pinned metadata and PLE foundation. Open workflow__qwen4_checkpoint_roles for intake. Open feature__qwen4_tiny_cpu, feature__qwen4_attention or feature__qwen4_tokenizer for local synthetic CPU and text-encoding proof.",
+      "description": "Qwen4-35B-A3B status, pinned metadata and PLE foundation. Open workflow__qwen4_checkpoint_roles for intake. Open feature__qwen4_ple_layer for the PLE row reader. Open feature__qwen4_tiny_cpu, feature__qwen4_attention or feature__qwen4_tokenizer for local synthetic CPU and text-encoding proof.",
       "status": "active",
       "paths": [
         "candle-transformers/src/models/qwen4/mod.rs",
         "candle-transformers/src/models/qwen4/ngram.rs",
         "candle-transformers/src/models/qwen4/ngram_tests.rs",
-        "candle-transformers/src/models/qwen4/ple_rows.rs",
         "candle-transformers/src/models/qwen4/ple_rows_tests.rs",
         "docs/qwen4/DISCOVERIES.md",
         "docs/qwen4/SOURCES.md",
