@@ -236,6 +236,11 @@ tampered package failed before shard access.
 
 ### Follow-on gates
 
+Prompt qualification uses an exclusive, complete logits capture. The Windows
+gate checks early collision refusal, failed-run cleanup, a racing writer,
+and exact readback and reset on the pinned packed layer.
+[Capture and reset receipt](D:/Compact_Evidence/candle/runs/qwen4-logit-record-closeout-20261205/capture-proof.json).
+
 Extend persisted Q8 CPU proof only after selecting a layer set and pinning
 its package identity. Compare multiple prompt decisions against the BF16
 profile, including context boundaries and exact reset. Use the recorded

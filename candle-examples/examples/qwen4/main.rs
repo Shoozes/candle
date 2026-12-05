@@ -1,3 +1,4 @@
+use anyhow::Context;
 use candle_transformers::models::qwen4::{
     model::serial::{Generation, Model, Session, GENERATION_CONTEXT},
     tokenizer::Tokenizer,
@@ -5,10 +6,11 @@ use candle_transformers::models::qwen4::{
 use clap::Parser;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::fs::{File, OpenOptions};
-use std::io::{BufWriter, Read, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufWriter, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const SOURCE_LOCK: &[u8] = include_bytes!("../../../docs/qwen4/sources.lock.json");
 
@@ -36,9 +38,87 @@ struct Args {
     /// Directory with the pinned layer-39 shared-down.gguf and retained.safetensors.
     #[arg(long)]
     q8_shared_down_dir: Option<PathBuf>,
-    /// Write the decision rows in little-endian F32 to a new file for parity comparison.
+    /// Publish the complete little-endian F32 decision rows to a new parity file.
     #[arg(long)]
     record_logits: Option<PathBuf>,
+}
+
+struct LogitStage {
+    directory: PathBuf,
+    destination: PathBuf,
+}
+
+impl LogitStage {
+    fn prepare(path: &Path) -> anyhow::Result<(BufWriter<File>, Self)> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let name = path.file_name().context("expected a logits filename")?;
+        let parent = path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .canonicalize()
+            .with_context(|| format!("opening logits output directory for {}", path.display()))?;
+        let destination = parent.join(name);
+        match fs::symlink_metadata(&destination) {
+            Ok(_) => anyhow::bail!("logits output already exists: {}", path.display()),
+            Err(error) if error.kind() == ErrorKind::NotFound => (),
+            Err(error) => return Err(error).context("checking logits output destination"),
+        }
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let directory = parent.join(format!(
+            ".candle-qwen4-logits-{}-{nonce}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&directory)?;
+        let stage = Self {
+            directory,
+            destination,
+        };
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(stage.payload())?;
+        // Close the file before removing its staging directory on error.
+        Ok((BufWriter::new(file), stage))
+    }
+
+    fn payload(&self) -> PathBuf {
+        self.directory.join("rows.f32")
+    }
+
+    fn publish(self, mut writer: BufWriter<File>) -> anyhow::Result<()> {
+        writer.flush()?;
+        writer.get_ref().sync_all()?;
+        drop(writer);
+        fs::hard_link(self.payload(), &self.destination).with_context(|| {
+            format!(
+                "publishing logits without replacement: {}",
+                self.destination.display()
+            )
+        })?;
+        self.cleanup()
+    }
+
+    fn cleanup(&self) -> anyhow::Result<()> {
+        for result in [
+            fs::remove_file(self.payload()),
+            fs::remove_dir(&self.directory),
+        ] {
+            if let Err(error) = result {
+                if error.kind() != ErrorKind::NotFound {
+                    return Err(error).context("cleaning logits staging directory");
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for LogitStage {
+    fn drop(&mut self) {
+        let _ = self.cleanup();
+    }
 }
 
 fn read_pin(path: &Path, limit: u64) -> anyhow::Result<Vec<u8>> {
@@ -108,20 +188,21 @@ fn main() -> anyhow::Result<()> {
             &read_pin(&directory.join("retained.safetensors"), 2 * 1024 * 1024)?,
         )?;
     }
+    let mut record = args
+        .record_logits
+        .as_deref()
+        .map(LogitStage::prepare)
+        .transpose()?;
     let metadata_ms = start.elapsed().as_millis();
     let start = Instant::now();
     let mut session = model.start(&args.shards)?;
     let authentication_ms = start.elapsed().as_millis();
-    let mut record = args
-        .record_logits
-        .as_ref()
-        .map(|p| OpenOptions::new().write(true).create_new(true).open(p))
-        .transpose()?
-        .map(BufWriter::new);
-    let (answer, logits, timings) = run_generation(&mut session, &input, limit, record.as_mut())?;
-    if let Some(mut record) = record {
-        record.flush()?;
-    }
+    let (answer, logits, timings) = run_generation(
+        &mut session,
+        &input,
+        limit,
+        record.as_mut().map(|(writer, _)| writer),
+    )?;
     if args.verify_reset {
         session.reset();
         let (repeat, repeat_logits, _) = run_generation(&mut session, &input, limit, None)?;
@@ -131,6 +212,9 @@ fn main() -> anyhow::Result<()> {
         );
     }
     let text = tokenizer.decode(&answer.tokens)?;
+    if let Some((writer, stage)) = record {
+        stage.publish(writer)?;
+    }
     println!(
         "{}",
         json!({
@@ -153,4 +237,74 @@ fn main() -> anyhow::Result<()> {
         })
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new() -> anyhow::Result<Self> {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+            let dir = std::env::temp_dir().join(format!(
+                "candle-qwen4-test-{}-{now}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&dir)?;
+            Ok(Self(dir))
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(self.0.join("logits.f32"));
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+
+    #[test]
+    fn complete_logit_record_publishes_exact_bytes() -> anyhow::Result<()> {
+        let dir = TestDir::new()?;
+        let path = dir.0.join("logits.f32");
+        let (mut writer, stage) = LogitStage::prepare(&path)?;
+        let stage_dir = stage.directory.clone();
+        let row = [1.25f32.to_le_bytes(), (-0.5f32).to_le_bytes()].concat();
+        writer.write_all(&row)?;
+        assert!(!path.exists());
+        stage.publish(writer)?;
+        assert_eq!(fs::read(&path)?, row);
+        assert!(!stage_dir.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn abandoned_logit_record_leaves_no_artifacts() -> anyhow::Result<()> {
+        let dir = TestDir::new()?;
+        let path = dir.0.join("logits.f32");
+        let mut record = LogitStage::prepare(&path)?;
+        record.0.write_all(&1f32.to_le_bytes())?;
+        record.0.flush()?;
+        drop(record);
+        assert!(fs::read_dir(&dir.0)?.next().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn logit_record_preserves_existing_and_racing_outputs() -> anyhow::Result<()> {
+        let dir = TestDir::new()?;
+        let path = dir.0.join("logits.f32");
+        let (mut writer, stage) = LogitStage::prepare(&path)?;
+        let stage_dir = stage.directory.clone();
+        fs::write(&path, b"another writer")?;
+        writer.write_all(&1f32.to_le_bytes())?;
+        assert!(stage.publish(writer).is_err());
+        assert!(LogitStage::prepare(&path).is_err());
+        assert_eq!(fs::read(&path)?, b"another writer");
+        assert!(!stage_dir.exists());
+        Ok(())
+    }
 }

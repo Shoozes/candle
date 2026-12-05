@@ -554,6 +554,10 @@ For a decision-row comparison, give each run a distinct
 `--record-logits <new-file>` path. The file contains little-endian F32 rows in
 decision order, including the row whose argmax is EOS. The example emits
 the number of native packed shared-down matmuls and row hashes in its JSON.
+The destination must be new, and its parent filesystem must support hard
+links. Candle checks the output path before shard authentication. It publishes
+the complete capture after generation and any requested reset check. A
+competing writer keeps its file.
 
 For `Say OK.`, both profiles produced IDs 3793 and 13, decoded as `OK.`,
 then stopped at EOS 248046. The BF16 control reproduced all three pinned
