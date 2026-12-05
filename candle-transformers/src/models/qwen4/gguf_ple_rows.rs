@@ -1,26 +1,14 @@
 //! Bounded CPU reads from the Qwen4-Exp GGUF PLE table.
 
+use super::gguf_split::{BLOCK_BYTES, BLOCK_WIDTH};
 use super::ngram::{self, Layout};
-use candle::quantized::gguf_file::{ContentReadLimits, Directory, Value};
+use candle::quantized::gguf_file::{Directory, Value};
 use candle::{bail, Error, Result};
 use half::f16;
-use std::collections::HashSet;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 
-const TABLE: &str = "per_layer_token_embd.weight";
-const SCALE: &str = "per_layer_token_embd.scale";
-const IQ4_NL: u32 = 20;
-const BLOCK_WIDTH: usize = 32;
-const BLOCK_BYTES: usize = 18;
-const DIRECTORY_LIMITS: ContentReadLimits = ContentReadLimits {
-    max_tensor_count: 4096,
-    max_metadata_count: 256,
-    max_string_length: 1024 * 1024,
-    max_array_elements: 512 * 1024,
-    max_header_bytes: 16 * 1024 * 1024,
-};
 const CODEBOOK: [i8; 16] = [
     -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113,
 ];
@@ -55,7 +43,18 @@ impl RowReader {
         limits: ngram::Limits,
         spec: Spec,
     ) -> Result<Self> {
-        if paths.is_empty() || paths.len() > 16 || config.shard_count != 1 || spec.layer < 0 {
+        let (reader, ()) = Self::open_with(paths, config, limits, spec, |_, _| Ok(()))?;
+        Ok(reader)
+    }
+
+    pub(super) fn open_with<T>(
+        paths: &[PathBuf],
+        config: ngram::Config,
+        limits: ngram::Limits,
+        spec: Spec,
+        load: impl FnOnce(&mut [(File, Directory)], &Layout) -> Result<T>,
+    ) -> Result<(Self, T)> {
+        if config.shard_count != 1 || spec.layer < 0 {
             bail!("qwen4 GGUF PLE: expected an ordered split and one table with a zero-based layer")
         }
         let width = config.row_width;
@@ -72,75 +71,8 @@ impl RowReader {
         if spec.max_decoded_bytes < row_bytes {
             bail!("qwen4 GGUF PLE: decoded byte limit must admit at least one row")
         }
-        let mut parts = Vec::with_capacity(paths.len());
-        let mut total = None;
-        let mut seen = HashSet::new();
-        let mut table = None;
-        for (index, path) in paths.iter().enumerate() {
-            let mut file = File::open(path).map_err(|e| {
-                Error::msg(format!("qwen4 GGUF PLE: opening {}: {e}", path.display()))
-            })?;
-            let directory = Directory::read_with_limits(&mut file, DIRECTORY_LIMITS)?;
-            let metadata = &directory.metadata;
-            if !matches!(metadata.get("split.no"), Some(Value::U16(n)) if usize::from(*n)==index)
-                || !matches!(metadata.get("split.count"), Some(Value::U16(n)) if usize::from(*n)==paths.len())
-            {
-                bail!("qwen4 GGUF PLE: unexpected split ordinal or part count at part {index}")
-            }
-            let Some(Value::I32(count)) = metadata.get("split.tensors.count") else {
-                bail!("qwen4 GGUF PLE: missing I32 total tensor count at part {index}")
-            };
-            if *count <= 0 || total.is_some_and(|expected| expected != *count) {
-                bail!("qwen4 GGUF PLE: inconsistent split tensor counts")
-            }
-            total = Some(*count);
-            let mut entries: Vec<_> = directory.tensor_infos.iter().collect();
-            entries.sort_unstable_by_key(|(_, info)| info.offset);
-            let mut previous_end = directory.tensor_data_offset;
-            for (name, entry) in entries {
-                if name == SCALE {
-                    bail!("qwen4 GGUF PLE: separate table scale is unsupported")
-                }
-                if !seen.insert(name.clone()) {
-                    bail!("qwen4 GGUF PLE: duplicate tensor {name} across split parts")
-                }
-                let start = directory
-                    .tensor_data_offset
-                    .checked_add(entry.offset)
-                    .ok_or_else(|| Error::msg("qwen4 GGUF PLE: tensor offset overflow"))?;
-                let bytes = if name == TABLE {
-                    if entry.ggml_type != IQ4_NL
-                        || entry.shape.dims2()?
-                            != (usize::try_from(padded).map_err(Error::wrap)?, width)
-                    {
-                        bail!(
-                            "qwen4 GGUF PLE: table needs IQ4_NL and the configured padded geometry"
-                        )
-                    }
-                    table = Some((index, start));
-                    padded
-                        .checked_mul(u64::try_from(stride).map_err(Error::wrap)?)
-                        .ok_or_else(|| Error::msg("qwen4 GGUF PLE: packed table size overflow"))?
-                } else {
-                    u64::try_from(entry.packed_size()?).map_err(Error::wrap)?
-                };
-                let end = start
-                    .checked_add(bytes)
-                    .ok_or_else(|| Error::msg("qwen4 GGUF PLE: tensor span overflow"))?;
-                if !entry.offset.is_multiple_of(directory.alignment)
-                    || start < previous_end
-                    || end > directory.file_size
-                {
-                    bail!("qwen4 GGUF PLE: misaligned, overlapping or truncated tensor {name}")
-                }
-                previous_end = end;
-            }
-            parts.push((file, directory.metadata));
-        }
-        if total.and_then(|n| usize::try_from(n).ok()) != Some(seen.len()) {
-            bail!("qwen4 GGUF PLE: split tensor total does not match the directory")
-        }
-        let metadata = &parts[0].1;
+        let (mut parts, table) = super::gguf_split::open(paths)?;
+        let metadata = &parts[0].1.metadata;
         if !matches!(metadata.get("general.architecture"), Some(Value::String(value)) if value=="qwen4exp")
             || !matches!(metadata.get("qwen4exp.ple.layers"), Some(Value::Array(layers)) if matches!(layers.as_slice(), [Value::I32(layer)] if *layer==spec.layer))
             || !matches!(metadata.get("qwen4exp.ple.conv_kernel"), Some(Value::U32(n)) if *n==spec.convolution_kernel && *n>0)
@@ -148,19 +80,23 @@ impl RowReader {
             bail!("qwen4 GGUF PLE: architecture, exact zero-based layer or convolution kernel differs")
         }
         let layout = Layout::from_gguf_metadata(config, metadata, limits)?;
-        let (index, offset) =
-            table.ok_or_else(|| Error::msg("qwen4 GGUF PLE: missing packed table"))?;
-        let (file, _) = parts.swap_remove(index);
-        Ok(Self {
+        let table = table.ok_or_else(|| Error::msg("qwen4 GGUF PLE: missing packed table"))?;
+        if u64::try_from(table.rows).map_err(Error::wrap)? != padded || table.width != width {
+            bail!("qwen4 GGUF PLE: table differs from the configured padded geometry")
+        }
+        let loaded = load(&mut parts, &layout)?;
+        let (file, _) = parts.swap_remove(table.part);
+        let reader = Self {
             layout,
             convolution_kernel: spec.convolution_kernel,
             table: PackedTable {
                 file,
-                offset,
+                offset: table.offset,
                 stride,
                 max_decoded_bytes: spec.max_decoded_bytes,
             },
-        })
+        };
+        Ok((reader, loaded))
     }
 
     pub fn layout(&self) -> &Layout {

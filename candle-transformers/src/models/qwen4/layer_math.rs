@@ -47,26 +47,53 @@ pub(super) fn check_cpu_tensor(
     Ok(())
 }
 
-/// Per-stream RMSNorm with FP32 variance and the Qwen4 one-plus scale.
+/// Per-stream RMSNorm with the checkpoint format's variance and scale rules.
 #[derive(Debug, Clone)]
 pub struct GroupedRmsNorm {
     geometry: Geometry,
     scale_f32: Tensor,
     epsilon: f64,
+    gguf_reduction: bool,
 }
 
 impl GroupedRmsNorm {
     pub fn new(streams: usize, hidden: usize, weight: &Tensor, epsilon: f64) -> Result<Self> {
         let geometry = Geometry::new(streams, hidden, weight.dtype())?;
         geometry.check(weight, &[geometry.channels], "grouped norm weight")?;
+        Self::from_scale(
+            geometry,
+            (weight.to_dtype(DType::F32)? + 1.0)?,
+            epsilon,
+            false,
+        )
+    }
+
+    /// GGUF stores the effective scale rather than the zero-centred parameter.
+    pub(super) fn from_gguf_scale(geometry: Geometry, scale: Tensor, epsilon: f64) -> Result<Self> {
+        Self::from_scale(geometry, scale, epsilon, true)
+    }
+
+    fn from_scale(
+        geometry: Geometry,
+        scale: Tensor,
+        epsilon: f64,
+        gguf_reduction: bool,
+    ) -> Result<Self> {
+        check_cpu_tensor(
+            &scale,
+            &[geometry.channels],
+            DType::F32,
+            "grouped norm scale",
+        )?;
         if !(epsilon as f32).is_finite() || epsilon as f32 <= 0.0 {
             bail!("qwen4 layer: grouped norm epsilon must be positive and finite in F32")
         }
-        let scale_f32 = (weight.to_dtype(DType::F32)? + 1.0)?.reshape((streams, hidden))?;
+        let scale_f32 = scale.reshape((geometry.streams, geometry.hidden))?;
         Ok(Self {
             geometry,
             scale_f32,
             epsilon,
+            gguf_reduction,
         })
     }
 
@@ -78,7 +105,18 @@ impl GroupedRmsNorm {
         let grouped = input
             .to_dtype(DType::F32)?
             .reshape((rows, g.streams, g.hidden))?;
-        let variance = grouped_variance(&grouped, g, false)?;
+        let variance = if self.gguf_reduction {
+            // ggml squares in F32, accumulates the mean in F64, then casts the mean
+            // back before taking the square root. The following Q8 pack depends on
+            // the resulting bits near half-way points.
+            grouped
+                .sqr()?
+                .to_dtype(DType::F64)?
+                .mean_keepdim(2)?
+                .to_dtype(DType::F32)?
+        } else {
+            grouped_variance(&grouped, g, false)?
+        };
         let inverse = ((variance + self.epsilon)?.sqrt()?).recip()?;
         let output = grouped
             .broadcast_mul(&inverse)?
@@ -240,6 +278,54 @@ pub(super) fn silu(input: &Tensor) -> Result<Tensor> {
     input.to_dtype(DType::F32)?.silu()?.to_dtype(input.dtype())
 }
 
+pub(super) fn gguf_silu(input: &Tensor) -> Result<Tensor> {
+    let (_, width) = input.dims2()?;
+    if width == 0 {
+        bail!("qwen4 GGUF: SwiGLU gate width must be positive")
+    }
+    let mut values = input.flatten_all()?.to_vec1::<f32>()?;
+    let vector_width = width / 8 * 8;
+    for row in values.chunks_exact_mut(width) {
+        let (body, tail) = row.split_at_mut(vector_width);
+        for x in body {
+            *x /= 1.0 + ggml_avx2_exp(0.0 - *x);
+        }
+        for x in tail {
+            *x /= 1.0 + (-*x).exp();
+        }
+    }
+    Tensor::from_vec(values, input.shape(), &Device::Cpu)
+}
+
+// Scalar reconstruction of ggml's AVX2 exponential, adapted upstream from
+// Arm's optimized routines. See SOURCES.md for the pinned source and notice.
+pub(super) fn ggml_avx2_exp(x: f32) -> f32 {
+    if !x.is_finite() {
+        return x.exp();
+    }
+    let f = f32::from_bits;
+    let shift = f(0x4b40_0000);
+    let z = x.mul_add(f(0x3fb8_aa3b), shift);
+    let n = z - shift;
+    if n.abs() > 192.0 {
+        return if n < 0.0 { 0.0 } else { f32::INFINITY };
+    }
+    let b = (-n).mul_add(f(0x35bf_be8e), (-n).mul_add(f(0x3f31_7200), x));
+    let u = b * b;
+    let hi = f(0x3c07_2010).mul_add(b, f(0x3d2b_9f17));
+    let lo = f(0x3e2a_af33).mul_add(b, f(0x3eff_fedb));
+    let j = hi.mul_add(u, lo).mul_add(u, f(0x3f7f_fff6) * b);
+    let exponent = z.to_bits() << 23;
+    if n.abs() > 126.0 {
+        let split = if n < 0.0 { 0x8200_0000 } else { 0 };
+        let scale = f(exponent.wrapping_sub(split));
+        scale.mul_add(j, scale) * f(0x7f00_0000_u32.wrapping_add(split))
+    } else {
+        let scale = f(exponent.wrapping_add(0x3f80_0000));
+        j.mul_add(scale, scale)
+    }
+}
+
 pub(super) fn divide(input: &Tensor, divisor: f64) -> Result<Tensor> {
     (input.to_dtype(DType::F32)? / divisor)?.to_dtype(input.dtype())
 }
@@ -252,6 +338,7 @@ pub struct GatedResidual {
     prefill_down: Option<Projection>,
     up: Projection,
     inject_t: Option<Tensor>,
+    gguf_rank: Option<usize>,
 }
 
 /// Per-call mix output and state for the matching residual combine.
@@ -320,29 +407,74 @@ impl GatedResidual {
                 .transpose()?,
             up: Projection::ordered(up, ordered)?,
             inject_t,
+            gguf_rank: None,
         })
     }
 
+    pub(super) fn from_gguf(
+        norm: GroupedRmsNorm,
+        down_inject: Projection,
+        up: Projection,
+        rank: usize,
+    ) -> Self {
+        Self {
+            norm,
+            down: down_inject,
+            prefill_down: None,
+            up,
+            inject_t: None,
+            gguf_rank: Some(rank),
+        }
+    }
+
     pub fn mix(&self, residual: &Tensor) -> Result<MixedResidual> {
+        self.mix_observed(residual, |_, _| {})
+    }
+
+    pub(super) fn mix_observed(
+        &self,
+        residual: &Tensor,
+        mut observe: impl FnMut(&'static str, &Tensor),
+    ) -> Result<MixedResidual> {
         let g = self.norm.geometry;
         let rows = residual.dim(0)?;
         let normalized = self.norm.forward(residual)?;
+        observe("normalized", &normalized);
         let down = if rows > 1 {
             self.prefill_down.as_ref().unwrap_or(&self.down)
         } else {
             &self.down
         };
-        let lowrank = silu(&divide(&down.forward(&normalized)?, g.streams as f64)?)?;
+        let projection = divide(&down.forward(&normalized)?, g.streams as f64)?;
+        observe("low_inject", &projection);
+        let (projection, injection) = if let Some(rank) = self.gguf_rank {
+            let injection = (sigmoid(&projection.narrow(1, rank, g.streams)?)? * 2.0)?;
+            (
+                projection.narrow(1, 0, rank)?.contiguous()?,
+                Some(injection),
+            )
+        } else {
+            let injection = self
+                .inject_t
+                .as_ref()
+                .map(|weight| {
+                    sigmoid(&divide(&linear(&normalized, weight)?, g.streams as f64)?)? * 2.0
+                })
+                .transpose()?;
+            (projection, injection)
+        };
+        let lowrank = if self.gguf_rank.is_some() {
+            gguf_silu(&projection)?
+        } else {
+            silu(&projection)?
+        };
+        observe("lowrank", &lowrank);
         let gate = sigmoid(&self.up.forward(&lowrank)?)?;
+        observe("hc_gate", &gate);
         let weighted = normalized
             .mul(&gate)?
             .reshape((rows, g.streams, g.hidden))?;
         let mixed = weighted.to_dtype(DType::F32)?.mean(1)?.to_dtype(g.dtype)?;
-        let injection = self
-            .inject_t
-            .as_ref()
-            .map(|weight| sigmoid(&divide(&linear(&normalized, weight)?, g.streams as f64)?)? * 2.0)
-            .transpose()?;
         Ok(MixedResidual {
             mixed,
             residual: residual.clone(),

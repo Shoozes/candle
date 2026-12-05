@@ -593,6 +593,132 @@ bit on prefill, cached decode and reset. An over-budget request left both
 caches intact. The full released GGUF model and CUDA remain open.
 [Windows PLE forward verification](D:/Compact_Evidence/candle/runs/qwen4-packed-ple-forward-20261205/verification.json).
 
+The released zero-based layer 1 now loads its six GGUF PLE weights together
+with the IQ4_NL table. The two Q8_0 projections retain 22,282,240 packed
+bytes and use ggml-style activation quantization. The stored F32 norm
+scales are used directly. The BF16 convolution rounds its dot inputs to
+the pinned CPU reference precision.
+
+On identical inputs, the Windows CPU replay matched 96 decoded IQ4_NL
+rows bit-for-bit. One-shot prefill, `5+1`, `3+2+1`, and reset each had
+maximum absolute PLE delta error `2.3841858e-7` against the pinned ggml
+operations. Candle's repeated `5+1` was bit-exact after reset. The isolated
+replay peaked at 87.23 MiB of Job memory.
+[Released PLE layer proof](D:/Compact_Evidence/candle/runs/qwen4-gguf-ple-weights-20261205/verification.json).
+
+### Released GGUF layer-0 attention
+
+`gguf_gdn::LayerZero` reads just the requested Q8_0 token rows and runs
+the released attention hyper-connection and Gated DeltaNet mixer. Its
+packed QKV/gate and output weights stay on the CPU in Q8_0. The GGUF
+F32 hyper-connection norm accumulates squared values in F64 before
+passing the normalized inputs to Q8 activation quantization.
+
+On Windows CPU, all six token rows, standalone mixer outputs, connected
+attention residuals and convolution cache snapshots matched pinned
+ggml bit-for-bit on one-shot prefill, `5+1`, and `3+2+1`. The connected
+recurrent cache max absolute difference was `2.0861626e-7` after
+normalizing its layout. Reset replay matched Candle's prior `5+1` output
+and caches exactly.
+[Windows layer-0 proof](D:/Compact_Evidence/candle/runs/qwen4-gguf-gdn-20261205/verification.json).
+
+### Released GGUF layer-0 MoE and layer-1 PLE
+
+`gguf_prefix::Prefix` runs token IDs through layer 0 and returns the
+wide residual after the layer-1 PLE injection. The Windows CPU replay
+matched all 48 ordered expert selections and the Q8_0 shared branch
+bit-for-bit. Maximum errors against pinned ggml were `3.2782555e-7` for
+router weights, `2.2351742e-7` for the routed branch and `2.0861626e-7`
+for both the layer-0 residual and the connected PLE output.
+
+For six tokens in one chunk, Candle read 65,470,464 packed bytes for
+37 distinct Q4_K experts. The `5+1` and `3+2+1` schedules passed the
+same reference checks. The repeated `5+1` was bit-exact after reset,
+and an expert or PLE budget refusal preserved the following singleton
+output bit-for-bit. Whole-model GGUF inference remains open.
+[Windows prefix proof](D:/Compact_Evidence/candle/runs/qwen4-gguf-moe-20261205/verification.json).
+
+### Released GGUF recurrent layers 1 and 2
+
+The Windows CPU candidate extends the prefix through two more blocks,
+using the same packed weight readers and separate caches. The three
+six-token schedules preserved all 48 ordered selections in each block.
+On identical incoming rows, both attention residuals and convolution
+caches matched pinned ggml bit-for-bit. The recurrent cache errors were
+at most `5.9604645e-8`. The connected run reached layer 3, replayed
+`5+1` exactly after reset, and recovered an exact singleton after a later
+expert-budget refusal. In the initial connected run, the maximum layer-3
+input error was `0.0020294935`, and the early layer-2 convolution cache
+differed by up to `0.018416345` on `3+2+1`.
+
+The first material growth was in the layer-1 FFN hyper-connection.
+Replaying Candle's incoming attention residual in pinned ggml reproduced
+seven normalized values that round differently to BF16 relative to ggml's
+own incoming residual. Candle and ggml matched the normalized values
+exactly on the shared input. Their FFN mix outputs then differed by at
+most `1.1920929e-7`. The original comparison established that the
+incoming residual difference is amplified at BF16 conversion.
+[Windows recurrent prefix receipt](D:/Compact_Evidence/candle/runs/qwen4-gguf-recurrent-20261205/verification.json).
+
+The GGUF PLE now uses the reference's F64 reductions for grouped RMSNorm
+and the gate dot product. Given identical layer-0 residuals, the PLE
+matches through convolution normalization. Its final combined residual
+differs by at most `2.9802322e-8` and causes zero BF16 rounding changes
+at the following FFN input. Pinned ggml reproduces five such changes
+when given the then-current Candle layer-0 FFN residual. That connected
+check failed with maximum layer-3 input error `0.0020294972`.
+
+On identical layer-0 attention and normalized FFN inputs, the first
+divergence is the BF16 `hc_ffn_down_inject.weight` projection. It
+differs in 465 of 1,560 values. A replay of 26 changed values reproduces
+both implementations' bits from the distinct AVX2 horizontal sum order.
+[PLE and reduction trace](D:/Compact_Evidence/candle/runs/qwen4-gguf-ple-bridge-20261205/verification.json).
+
+The GGUF BF16 projections now use the pinned ggml AVX2 reduction order
+and retain BF16 weights. All 1,560 layer-0 down-and-inject outputs, the
+hyper-connection gate and the resulting FFN input matched bit-for-bit.
+The GGUF router reproduced all 1,536 logits, 1,536 probabilities, and
+48 ordered expert selections and their weights on the same input.
+The routed Q4_K branch still differed by up to `1.4901161e-7` while
+the shared branch matched exactly. Across the connected schedules, the
+layer-1 FFN input max error fell from `0.00054866076` to `0.000033140182`.
+The layer-3 entrance still failed that strict comparison. Its maximum
+error was `0.0023314953`.
+[Windows BF16 and routing receipt](D:/Compact_Evidence/candle/runs/qwen4-gguf-bf16-fold-20261205/verification.json).
+
+The GGUF routed branch now uses the generic CPU Q4_K dot path and ggml
+SwiGLU. All 48 selected contributions matched through gate, up,
+activation, down and weighting, and all 12,288 routed output values
+matched bit-for-bit. Applying the same SiLU to GGUF PLE and the
+hyper-connection also matched the layer-0 and PLE residuals exactly.
+The connected `6`, `5+1` and `3+2+1` schedules pass at the layer-3
+entrance with maximum absolute error `4.7683716e-7`. The largest
+recurrent cache error was `7.4505806e-8`. Ordered routing, exact reset
+and expert-budget refusal recovery passed.
+[Windows CPU parity receipt](D:/Compact_Evidence/candle/runs/qwen4-gguf-routed-20261205/verification.json).
+
+### Released GGUF indexed attention at layer 3
+
+The CPU prefix now runs four decoder blocks of the pinned Qwen4-Exp
+Q4_K_M split. Layer 3 admits 36,115,456 bytes across 13 projection and norm
+spans. It uses Q8_0 main projections, the BF16 indexer and text IMRoPE
+with separate main KV, pooled index keys and unpooled tail state.
+
+The Windows CPU replay matched the post-attention and post-MoE residuals
+bit-for-bit against pinned ggml on `6`, `5+1` and `3+2+1`. The
+largest attention-stage difference was `9.536743e-7`. Selected rows,
+pool and tail state, context refusal and exact reset passed. The six-token
+trace completes one group of four. The model-free QSA fixture exercises
+selection when a completed pool falls outside the token budget.
+
+The earlier connected residual had 2,026 values outside tolerance per
+schedule. Feeding Candle and ggml the same input reproduced the FFN mix
+exactly. The first difference in retained connected rows was the layer-1
+shared expert. Using ggml's SwiGLU and F32 gate dot for GGUF shared experts
+removed the upstream difference that crossed BF16 rounding boundaries
+at layer 3.
+[Windows CPU proof](D:/Compact_Evidence/candle/runs/qwen4-gguf-qsa-20261205/verification.json).
+
 ## Reproduction
 
 From the repository root, with an explicitly chosen input directory:
@@ -630,5 +756,6 @@ reference fixtures exist. This queue does not consume another experiment's
 sealed execution allowance or rewrite earlier LFM/Qwen receipts.
 
 ---
+AI-edited: 2026-12-05 | agent=Codex/root | task=qwen4-gguf-prefix | change=qualify the four-block Windows CPU prefix
 AI-edited: 2026-12-05 | agent=Codex/root | task=qwen4-gguf-ple | change=qualify packed PLE rows on the authenticated split
 AI-edited: 2026-12-05T04:48:29-05:00 | agent=Codex/root | task=qwen4-prompt-cpu | change=record bounded BF16 generation and native results

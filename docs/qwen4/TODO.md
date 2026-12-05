@@ -255,14 +255,73 @@ Candle reproduced the four FP32 rows from the full split on Windows CPU.
 [Split authentication](D:/Compact_Evidence/candle/runs/qwen4-q4km-split-intake-20261205/verified-split.json)
 and [PLE range proof](D:/Compact_Evidence/candle/runs/qwen4-q4km-split-intake-20261205/verified-ple-ranges.json).
 
-**Next GGUF batch:** Bind the six verified layer-1 PLE weights to Candle's
-CPU layer. Keep key and value packed Q8_0, consume the three stored
-one-plus F32 RMSNorm scales directly, and restore the singleton input
-axis on the BF16 convolution. Compare a matched-input PLE forward,
-cached decode and exact reset against the pinned llama.cpp path using
-the same IQ4_NL rows. Record packed dispatch and allocation. Whole-model
-token IDs and logits follow the component proof. CUDA, vision, MTP and
-recovery have separate gates.
+**Done locally:** The released layer-1 GGUF PLE path kept both projections
+packed, matched the pinned ggml CPU component through prefill and cached
+decode, and replayed `5+1` bit-for-bit after reset.
+[Windows component proof](D:/Compact_Evidence/candle/runs/qwen4-gguf-ple-weights-20261205/verification.json).
+
+**Done locally:** The released token embedding, zero-based layer-0
+Gated DeltaNet and attention residual pass the pinned ggml CPU replay.
+The six embeddings, mixer outputs, convolution snapshots and connected
+attention residuals match exactly. Both connected caches replay
+bit-for-bit after reset.
+[Windows layer-0 proof](D:/Compact_Evidence/candle/runs/qwen4-gguf-gdn-20261205/verification.json).
+
+**Done locally:** Layer-0 routed and shared experts feed the connected
+layer-1 PLE path on Windows CPU. The six-token replay matched the pinned
+ggml routing order, passed the residual comparison and reset exactly.
+Selected Q4_K expert bytes are bounded per chunk. Expert and PLE
+budget refusals preserve the existing sequence state.
+[Windows prefix proof](D:/Compact_Evidence/candle/runs/qwen4-gguf-moe-20261205/verification.json).
+
+**Done locally:** The packed Gated DeltaNet and MoE
+loaders now run zero-based layers 1 and 2 after PLE. Each block owns its
+convolution and recurrent state. An identical-input replay matched both
+attention outputs and convolution caches bit-for-bit. The connected replay
+retained ordered routing and exact reset. The first connected trace
+recorded the remaining differences before the fixes below.
+[Windows recurrent prefix receipt](D:/Compact_Evidence/candle/runs/qwen4-gguf-recurrent-20261205/verification.json).
+
+**Done locally:** GGUF PLE now uses ggml's FP64 reduction of FP32
+squares and products, returning FP32 after each reduction. The
+identical-input replay matches through convolution normalization. With
+only Candle's layer-0 FFN residual substituted, pinned ggml reproduces
+the five BF16 rounding changes that remain after this repair.
+[Windows PLE and layer-0 trace](D:/Compact_Evidence/candle/runs/qwen4-gguf-ple-bridge-20261205/verification.json).
+
+**Done locally:** The GGUF BF16 hyper-connection projection now follows
+ggml's horizontal dot reduction and matches all 1,560 layer-0 outputs.
+The resulting FFN input, router logits, probabilities, ordered selections
+and 48 router weights match on the same six rows.
+[Windows BF16 and routing receipt](D:/Compact_Evidence/candle/runs/qwen4-gguf-bf16-fold-20261205/verification.json).
+
+**Done locally:** Generic Q4_K CPU dot products and ggml SiLU reproduce
+the pinned layer-0 routed gate, up, activation, down, weighting and sum
+bit-for-bit. With the same SiLU in GGUF PLE and the hyper-connection,
+the connected `6`, `5+1` and `3+2+1` schedules pass at the layer-3
+entrance. The maximum absolute error is `4.7683716e-7`, with exact
+routing, cache reset and budget-refusal recovery.
+[Windows CPU parity receipt](D:/Compact_Evidence/candle/runs/qwen4-gguf-routed-20261205/verification.json).
+
+**Done:** The first GGUF QSA block runs at layer 3 on Windows CPU.
+The three frozen schedules match pinned ggml at the attention and FFN
+residuals, with separate KV and index caches, exact reset and context
+refusal. A model-free bounded-selection control covers an older pool
+falling outside the token budget.
+[Windows QSA proof](D:/Compact_Evidence/candle/runs/qwen4-gguf-qsa-20261205/verification.json).
+
+**Next GGUF batch:** Carry the four-block prefix through recurrent
+layers 4–6 and the second QSA block at layer 7. Use the
+[pinned topology](D:/Compact_Evidence/candle/runs/qwen4-gguf-moe-20261205/text-topology.json)
+and existing packed readers. Authenticate the four blocks' spans before
+execution. Replay the same six tokens on `6`, `5+1` and `3+2+1`,
+comparing each residual and ordered expert selection against pinned ggml
+under the 5 GiB Windows CPU Job cap. Done when the layer-7 boundary
+passes the existing residual tolerance, both QSA caches reset exactly,
+and an over-budget later block leaves earlier caches unchanged. If a
+residual diverges, use identical incoming rows to isolate the first
+operation before changing arithmetic. Whole-model logits, CUDA, vision
+and MTP have separate gates.
 
 ### Follow-on gates
 
@@ -323,5 +382,6 @@ result is never labeled one-bit storage without accounting for three states,
 scales, rotations, retained higher-precision tensors and container overhead.
 
 ---
+AI-edited: 2026-12-05 | agent=Codex/root | task=qwen4-gguf-prefix | change=qualify the four-block Windows CPU prefix
 AI-edited: 2026-12-05 | agent=Codex/root | task=qwen4-gguf-ple | change=qualify packed PLE rows on the authenticated split
 AI-edited: 2026-12-05T02:20:59-05:00 | agent=Codex/root | task=qwen4-layer15-prefill | change=record focused arithmetic and frozen CPU results

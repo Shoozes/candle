@@ -258,9 +258,14 @@ pub struct DirectoryTensor {
 }
 
 impl DirectoryTensor {
+    /// Resolve the GGML type when it has a Candle decoder.
+    pub fn dtype(&self) -> Result<GgmlDType> {
+        GgmlDType::from_u32(self.ggml_type)
+    }
+
     /// Compute the packed size for types supported by Candle.
     pub fn packed_size(&self) -> Result<usize> {
-        super::packed_size(&self.shape, GgmlDType::from_u32(self.ggml_type)?)
+        super::packed_size(&self.shape, self.dtype()?)
     }
 }
 

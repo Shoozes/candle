@@ -1,6 +1,7 @@
 //! Standalone CPU QSA indexer for a contiguous, unpadded text sequence.
 
-use super::layer_math::{check_cpu_tensor, linear, GroupedRmsNorm};
+use super::bf16_projection::Projection;
+use super::layer_math::{check_cpu_tensor, GroupedRmsNorm};
 use candle::{bail, DType, Device, Error, Result, Tensor, D};
 
 #[derive(Clone, Copy, Debug)]
@@ -28,7 +29,7 @@ pub struct Indexer {
     dtype: DType,
     query_width: usize,
     selection_width: usize,
-    query_key_t: Tensor,
+    query_key: Projection,
     query_norm: GroupedRmsNorm,
     key_norm: GroupedRmsNorm,
 }
@@ -66,6 +67,14 @@ impl Cache {
 
 impl Indexer {
     pub fn new(config: Config, weights: Weights) -> Result<Self> {
+        Self::build(config, weights, false)
+    }
+
+    pub(super) fn from_gguf(config: Config, weights: Weights) -> Result<Self> {
+        Self::build(config, weights, true)
+    }
+
+    fn build(config: Config, weights: Weights, gguf: bool) -> Result<Self> {
         let c = config;
         if c.hidden == 0
             || c.query_heads == 0
@@ -89,11 +98,15 @@ impl Indexer {
             .token_budget
             .checked_add(c.group_size - 1)
             .ok_or_else(overflow)?;
-        let dtype = weights.query_key.dtype();
+        let dtype = if gguf {
+            DType::F32
+        } else {
+            weights.query_key.dtype()
+        };
         check_cpu_tensor(
             &weights.query_key,
             &[projection_rows, c.hidden],
-            dtype,
+            if gguf { DType::BF16 } else { dtype },
             "QSA query/key projection",
         )?;
         check_cpu_tensor(
@@ -110,14 +123,27 @@ impl Indexer {
         ] {
             require_finite(tensor, stage)?;
         }
+        let geometry = super::layer_math::Geometry::new(1, c.head_width, dtype)?;
+        let norm = |scale: Tensor| {
+            if gguf {
+                GroupedRmsNorm::from_gguf_scale(geometry, scale, c.rms_epsilon)
+            } else {
+                GroupedRmsNorm::new(1, c.head_width, &scale, c.rms_epsilon)
+            }
+        };
+        let query_key = if gguf {
+            Projection::GgufBf16(weights.query_key)
+        } else {
+            Projection::matmul(&weights.query_key)?
+        };
         Ok(Self {
             config,
             dtype,
             query_width,
             selection_width,
-            query_key_t: weights.query_key.to_dtype(DType::F32)?.t()?,
-            query_norm: GroupedRmsNorm::new(1, c.head_width, &weights.query_norm, c.rms_epsilon)?,
-            key_norm: GroupedRmsNorm::new(1, c.head_width, &weights.key_norm, c.rms_epsilon)?,
+            query_key,
+            query_norm: norm(weights.query_norm)?,
+            key_norm: norm(weights.key_norm)?,
         })
     }
 
@@ -173,7 +199,7 @@ impl State<'_> {
         self.forward_with(hidden, cos, sin, |_, _| {})
     }
 
-    fn forward_with(
+    pub(super) fn forward_with(
         &mut self,
         hidden: &Tensor,
         cos: &Tensor,
@@ -209,7 +235,8 @@ impl State<'_> {
             .map_err(Error::wrap)?;
         selected.resize(selection_size, -1i32);
 
-        let qk = linear(hidden, &indexer.query_key_t)?;
+        let qk = indexer.query_key.forward(hidden)?;
+        observe("query_key", &qk);
         require_finite(&qk, "query/key projection")?;
         let query = qk
             .narrow(1, 0, indexer.query_width)?
@@ -219,6 +246,7 @@ impl State<'_> {
                 .query_norm
                 .forward(&query)?
                 .reshape((tokens, c.query_heads, c.head_width))?;
+        observe("query_norm", &query);
         let query = rotate(
             &query,
             &cos.unsqueeze(1)?,

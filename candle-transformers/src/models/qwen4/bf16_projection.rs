@@ -1,7 +1,10 @@
 //! Ordered BF16 CPU projection used by the released Qwen4 paths.
 
 use super::layer_math::linear;
-use candle::{bail, CpuStorage, DType, Device, Error, Result, Storage, Tensor};
+use candle::quantized::{
+    with_cpu_quantized_matmul_mode, CpuQuantizedMatmulMode, GgmlDType, QMatMul, QTensor,
+};
+use candle::{bail, CpuStorage, DType, Device, Error, Result, Storage, Tensor, WithDType};
 use half::bf16;
 use rayon::prelude::*;
 
@@ -14,9 +17,15 @@ const DECODE_BLOCK: usize = 512;
 pub(super) enum Projection {
     Matmul(Tensor),
     BlockedBf16(Tensor),
+    Gguf(QMatMul),
+    GgufBf16(Tensor),
 }
 
 impl Projection {
+    pub(super) fn gguf(weight: QTensor) -> Self {
+        Self::Gguf(QMatMul::QTensor(std::sync::Arc::new(weight)))
+    }
+
     pub(super) fn matmul(weight: &Tensor) -> Result<Self> {
         Ok(Self::Matmul(weight.to_dtype(DType::F32)?.t()?))
     }
@@ -44,6 +53,14 @@ impl Projection {
                 linear(input, &weight.to_dtype(DType::F32)?.t()?)
             }
             Self::BlockedBf16(weight) => project(input, weight),
+            Self::Gguf(weight @ QMatMul::QTensor(packed)) if packed.dtype() == GgmlDType::Q4K => {
+                // The generic CPU path preserves ggml's packed Q4_K integer groups and dot fold.
+                with_cpu_quantized_matmul_mode(CpuQuantizedMatmulMode::GenericTiled, || {
+                    weight.forward_ggml_q8_0(input)
+                })
+            }
+            Self::Gguf(weight) => weight.forward_ggml_q8_0(input),
+            Self::GgufBf16(weight) => project_gguf(input, weight),
         }
     }
 }
@@ -58,7 +75,9 @@ pub(super) fn project(input: &Tensor, weight: &Tensor) -> Result<Tensor> {
     } else {
         PREFILL_BLOCK
     };
-    project_with(input, weight, |values, weight| dot(values, weight, block))
+    project_with(input, weight, |values, weight| {
+        bf16::from_f32(dot(values, weight, block))
+    })
 }
 
 /// Accumulate a short BF16 expert projection before the FP32 and BF16 casts.
@@ -70,7 +89,7 @@ pub(super) fn expert_down(input: &Tensor, weight: &Tensor) -> Result<Tensor> {
             .fold(0.0f64, |sum, (value, weight)| {
                 sum + f64::from(value.to_f32()) * f64::from(weight.to_f32())
             });
-        sum as f32
+        bf16::from_f32(sum as f32)
     })
 }
 
@@ -105,7 +124,7 @@ pub(super) fn down(input: &Tensor, weight: &Tensor) -> Result<Option<Tensor>> {
         let single = input.dim(0)? == 1;
         // down_eligible checked AVX2/FMA and the width required by the vector loads.
         project_with(input, weight, |values, weight| unsafe {
-            x86::down_dot(values, weight, single)
+            bf16::from_f32(x86::down_dot(values, weight, single))
         })
         .map(Some)
     }
@@ -135,10 +154,10 @@ fn down_cpu_available() -> bool {
     }
 }
 
-fn project_with(
+fn project_with<T: WithDType>(
     input: &Tensor,
     weight: &Tensor,
-    dot: impl Fn(&[bf16], &[bf16]) -> f32 + Sync,
+    dot: impl Fn(&[bf16], &[bf16]) -> T + Sync,
 ) -> Result<Tensor> {
     let (rows, width) = input.dims2()?;
     let (columns, depth) = weight.dims2()?;
@@ -159,26 +178,90 @@ fn project_with(
     output
         .try_reserve_exact(count)
         .map_err(candle::Error::wrap)?;
-    output.resize(count, bf16::ZERO);
+    output.resize(count, T::from_f64(0.0));
     for (values, row) in input
         .chunks_exact(width)
         .zip(output.chunks_exact_mut(columns))
     {
         row.par_iter_mut()
             .zip(weights[start..end].par_chunks_exact(width))
-            .for_each(|(out, weight)| *out = bf16::from_f32(dot(values, weight)));
+            .for_each(|(out, weight)| *out = dot(values, weight));
     }
     Tensor::from_vec(output, (rows, columns), &Device::Cpu)
 }
 
-#[cfg(all(
-    target_arch = "x86_64",
-    not(any(feature = "mkl", feature = "accelerate"))
-))]
+fn project_gguf(input: &Tensor, weight: &Tensor) -> Result<Tensor> {
+    let input = input.to_dtype(DType::BF16)?;
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // Runtime feature admission precedes all parallel dot products.
+        return project_with(&input, weight, |a, b| unsafe { x86::gguf_dot(a, b) });
+    }
+    project_with(&input, weight, gguf_dot)
+}
+
+const GGUF_BF16_STEP: usize = 32;
+
+fn gguf_dot(a: &[bf16], b: &[bf16]) -> f32 {
+    let mut lanes = [0.0f32; GGUF_BF16_STEP];
+    let a = a.chunks_exact(GGUF_BF16_STEP);
+    let b = b.chunks_exact(GGUF_BF16_STEP);
+    let tails = (a.remainder(), b.remainder());
+    for (left, right) in a.zip(b) {
+        for ((sum, left), right) in lanes.iter_mut().zip(left).zip(right) {
+            *sum += left.to_f32() * right.to_f32();
+        }
+    }
+    let vector = std::array::from_fn::<_, 8, _>(|i| {
+        (lanes[i] + lanes[i + 16]) + (lanes[i + 8] + lanes[i + 24])
+    });
+    let halves = std::array::from_fn::<_, 4, _>(|i| vector[i] + vector[i + 4]);
+    let sum = (halves[0] + halves[2]) + (halves[1] + halves[3]);
+    gguf_dot_tail(sum, tails.0, tails.1)
+}
+
+fn gguf_dot_tail(sum: f32, a: &[bf16], b: &[bf16]) -> f32 {
+    a.iter().zip(b).fold(f64::from(sum), |sum, (a, b)| {
+        sum + f64::from(a.to_f32() * b.to_f32())
+    }) as f32
+}
+
+#[cfg(target_arch = "x86_64")]
 mod x86 {
-    use super::bf16;
+    use super::{bf16, gguf_dot_tail, GGUF_BF16_STEP};
     use std::arch::x86_64::*;
 
+    #[target_feature(enable = "avx2")]
+    unsafe fn load_bf16(data: &[bf16], start: usize) -> __m256 {
+        let packed = _mm_loadu_si128(data.as_ptr().add(start).cast());
+        _mm256_castsi256_ps(_mm256_slli_epi32::<16>(_mm256_cvtepu16_epi32(packed)))
+    }
+
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn gguf_dot(a: &[bf16], b: &[bf16]) -> f32 {
+        let mut acc = [_mm256_setzero_ps(); 4];
+        let a = a.chunks_exact(GGUF_BF16_STEP);
+        let b = b.chunks_exact(GGUF_BF16_STEP);
+        let tails = (a.remainder(), b.remainder());
+        for (left, right) in a.zip(b) {
+            for (i, sum) in acc.iter_mut().enumerate() {
+                // Each chunk has 32 elements and each load takes eight.
+                let product = _mm256_mul_ps(load_bf16(left, i * 8), load_bf16(right, i * 8));
+                *sum = _mm256_add_ps(product, *sum);
+            }
+        }
+        let vectors = _mm256_add_ps(_mm256_add_ps(acc[0], acc[2]), _mm256_add_ps(acc[1], acc[3]));
+        let halves = _mm_add_ps(
+            _mm256_castps256_ps128(vectors),
+            _mm256_extractf128_ps::<1>(vectors),
+        );
+        // The pinned ggml AVX2 BF16 dot combines lanes 0+2 and 1+3.
+        let pairs = _mm_add_ps(halves, _mm_movehl_ps(halves, halves));
+        let dot = _mm_cvtss_f32(_mm_add_ss(pairs, _mm_movehdup_ps(pairs)));
+        gguf_dot_tail(dot, tails.0, tails.1)
+    }
+
+    #[cfg(not(any(feature = "mkl", feature = "accelerate")))]
     #[target_feature(enable = "avx2,fma")]
     pub(super) unsafe fn down_dot(values: &[bf16], weights: &[bf16], single: bool) -> f32 {
         if !single {
@@ -192,11 +275,7 @@ mod x86 {
         for (values, weights) in values.chunks_exact(64).zip(weights.chunks_exact(64)) {
             for (i, sum) in acc.iter_mut().enumerate() {
                 // Each chunk has 64 BF16 elements. The last 8-element load starts at 56.
-                let load = |data: &[bf16]| unsafe {
-                    let packed = _mm_loadu_si128(data.as_ptr().add(i * 8).cast());
-                    _mm256_castsi256_ps(_mm256_slli_epi32::<16>(_mm256_cvtepu16_epi32(packed)))
-                };
-                *sum = _mm256_fmadd_ps(load(values), load(weights), *sum);
+                *sum = _mm256_fmadd_ps(load_bf16(values, i * 8), load_bf16(weights, i * 8), *sum);
             }
         }
         let combined = _mm256_add_ps(
@@ -224,6 +303,22 @@ fn dot(values: &[bf16], weights: &[bf16], block: usize) -> f32 {
             });
             sum + tail.map_or(local, |(a, b)| a.to_f32().mul_add(b.to_f32(), local))
         })
+}
+
+#[cfg(test)]
+#[test]
+fn gguf_bf16_projection_preserves_the_horizontal_cancellation_and_tail() -> Result<()> {
+    let mut values = vec![0.0f32; GGUF_BF16_STEP + 1];
+    values[..4].copy_from_slice(&[134_217_728.0, 1.0, -134_217_728.0, 1.0]);
+    values[GGUF_BF16_STEP] = 3.0;
+    let weights = vec![bf16::ONE; values.len()];
+    let converted: Vec<_> = values.iter().copied().map(bf16::from_f32).collect();
+    assert_eq!(gguf_dot(&converted, &weights).to_bits(), 5f32.to_bits());
+    let width = values.len();
+    let input = Tensor::from_vec(values, (1, width), &Device::Cpu)?;
+    let weight = Tensor::from_vec(weights, (1, width), &Device::Cpu)?;
+    assert_eq!(project_gguf(&input, &weight)?.to_vec2::<f32>()?, [[5.0]]);
+    Ok(())
 }
 
 #[cfg(test)]

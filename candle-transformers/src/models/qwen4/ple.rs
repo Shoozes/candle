@@ -2,10 +2,11 @@
 
 use super::bf16_projection::Projection;
 use super::layer_math::{
-    cpu_zeros, divide, sigmoid, silu, sum_activations, Geometry, GroupedRmsNorm,
+    cpu_zeros, divide, gguf_silu, sigmoid, silu, sum_activations, Geometry, GroupedRmsNorm,
 };
 use super::{
     gguf_ple_rows::{self, PackedTable},
+    gguf_ple_weights::LoadedWeights,
     ngram,
     ple_rows::{ReadStats, RowReader},
 };
@@ -33,6 +34,8 @@ pub struct Layer {
     query_norm: GroupedRmsNorm,
     conv_norm: GroupedRmsNorm,
     conv_f32: Tensor,
+    conv_input_dtype: DType,
+    gguf_reductions: bool,
     kernel: usize,
 }
 
@@ -136,7 +139,44 @@ impl Layer {
             query_norm: GroupedRmsNorm::new(streams, hidden, &weights.query_norm, epsilon)?,
             conv_norm: GroupedRmsNorm::new(streams, hidden, &weights.conv_norm, epsilon)?,
             conv_f32: weights.conv.to_dtype(DType::F32)?,
+            conv_input_dtype: DType::F32,
+            gguf_reductions: false,
         })
+    }
+
+    pub(super) fn from_gguf(
+        geometry: Geometry,
+        embedding_width: usize,
+        kernel: usize,
+        epsilon: f64,
+        weights: LoadedWeights,
+    ) -> Result<Self> {
+        let norm = |scale| GroupedRmsNorm::from_gguf_scale(geometry, scale, epsilon);
+        Ok(Self {
+            geometry,
+            embedding_width,
+            kernel,
+            key: Projection::gguf(weights.key),
+            value: Projection::gguf(weights.value),
+            key_norm: norm(weights.key_norm)?,
+            query_norm: norm(weights.query_norm)?,
+            conv_norm: norm(weights.conv_norm)?,
+            conv_f32: weights.conv.reshape((geometry.channels, 1, kernel))?,
+            // ggml's BF16-weight dot converts the im2col input to BF16.
+            conv_input_dtype: DType::BF16,
+            gguf_reductions: true,
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn packed_projections(&self) -> [&candle::quantized::QTensor; 2] {
+        fn weight(projection: &Projection) -> &candle::quantized::QTensor {
+            match projection {
+                Projection::Gguf(candle::quantized::QMatMul::QTensor(tensor)) => tensor.as_ref(),
+                _ => panic!("expected a retained Q8_0 projection"),
+            }
+        }
+        [weight(&self.key), weight(&self.value)]
     }
 
     pub fn start<'layer, 'layout>(
@@ -248,7 +288,16 @@ impl<'layout, R> State<'_, 'layout, R> {
         observe("value", &value);
 
         let products = (keys * query)?.reshape((count, g.streams, g.hidden))?;
-        let score = divide(&sum_activations(&products, 2)?, (g.hidden as f64).sqrt())?;
+        let score = if layer.gguf_reductions {
+            // ggml sum_rows accumulates the FP32 products in F64 and scales the F32 result.
+            (products
+                .to_dtype(DType::F64)?
+                .sum_keepdim(2)?
+                .to_dtype(DType::F32)?
+                * f64::from((g.hidden as f32).sqrt().recip()))?
+        } else {
+            divide(&sum_activations(&products, 2)?, (g.hidden as f64).sqrt())?
+        };
         let signed_root = (score.abs()?.maximum(1e-6f32)?.sqrt()? * score.sign()?)?;
         let gate = sigmoid(&signed_root)?;
         let gated = gate
@@ -259,11 +308,19 @@ impl<'layout, R> State<'_, 'layout, R> {
         observe("conv_norm", &normalized);
 
         let context = Tensor::cat(&[&self.conv, &normalized], 0)?;
-        let input = context.t()?.unsqueeze(0)?.to_dtype(DType::F32)?;
+        let input = context
+            .t()?
+            .unsqueeze(0)?
+            .to_dtype(layer.conv_input_dtype)?
+            .to_dtype(DType::F32)?;
         let conv = input
             .conv1d(&layer.conv_f32, 0, 1, self.dilation, g.channels)?
             .to_dtype(g.dtype)?;
-        let conv = silu(&conv)?.squeeze(0)?.t()?;
+        let conv = if layer.gguf_reductions {
+            gguf_silu(&conv.squeeze(0)?.t()?)?
+        } else {
+            silu(&conv)?.squeeze(0)?.t()?
+        };
         observe("conv", &conv);
         let output = (gated + conv)?;
         // Materialize only the inference tail with no dependency on the chunk.
@@ -313,6 +370,15 @@ impl<'layout, R: BorrowMut<RowReader<'layout>>> State<'_, 'layout, R> {
 impl PackedState<'_, '_> {
     /// Return the PLE delta and commit state only after the complete chunk succeeds.
     pub fn forward(&mut self, tokens: &[u32], hidden: &Tensor) -> Result<Tensor> {
+        self.forward_with(tokens, hidden, |_, _| {})
+    }
+
+    pub(super) fn forward_with(
+        &mut self,
+        tokens: &[u32],
+        hidden: &Tensor,
+        observe: impl FnMut(&'static str, &Tensor),
+    ) -> Result<Tensor> {
         self.inner.forward_rows(
             tokens,
             hidden,
@@ -320,8 +386,23 @@ impl PackedState<'_, '_> {
                 let rows = table.read_rows(layout, ids)?;
                 Tensor::from_vec(rows, shape, &Device::Cpu)
             },
-            |_, _| {},
+            observe,
         )
+    }
+
+    pub(super) fn add_through<T>(
+        &mut self,
+        tokens: &[u32],
+        hidden: &Tensor,
+        next: impl FnOnce(Tensor) -> Result<T>,
+    ) -> Result<T> {
+        let prior = self.inner.snapshot();
+        let delta = self.forward(tokens, hidden)?;
+        let output = (hidden + delta).and_then(next);
+        if output.is_err() {
+            self.inner.restore(prior);
+        }
+        output
     }
 
     pub fn reset(&mut self) -> Result<()> {

@@ -1,7 +1,7 @@
 //! CPU grouped-query attention over the tokens selected by the QSA indexer.
 
 use super::bf16_projection::Projection;
-use super::layer_math::{check_cpu_tensor, sigmoid, GroupedRmsNorm};
+use super::layer_math::{check_cpu_tensor, sigmoid, Geometry, GroupedRmsNorm};
 use super::qsa;
 use candle::{bail, DType, Device, Error, Result, Tensor};
 
@@ -21,6 +21,16 @@ pub struct Weights {
     pub query_norm: Tensor,
     pub key_norm: Tensor,
     pub indexer: qsa::Weights,
+}
+
+pub(super) struct GgufWeights {
+    pub query_gate: Projection,
+    pub key: Projection,
+    pub value: Projection,
+    pub output: Projection,
+    pub query_norm: Tensor,
+    pub key_norm: Tensor,
+    pub indexer: qsa::Indexer,
 }
 
 #[derive(Debug)]
@@ -93,6 +103,26 @@ impl Layer {
         )
     }
 
+    pub(super) fn from_gguf(config: Config, weights: GgufWeights) -> Result<Self> {
+        let dtype = DType::F32;
+        let (query_width, _, _) = widths(config, dtype)?;
+        let geometry = Geometry::new(1, config.head_width, dtype)?;
+        let norm =
+            |scale| GroupedRmsNorm::from_gguf_scale(geometry, scale, config.indexer.rms_epsilon);
+        Ok(Self {
+            config,
+            dtype,
+            query_width,
+            query_gate: weights.query_gate,
+            key: weights.key,
+            value: weights.value,
+            output: weights.output,
+            query_norm: norm(weights.query_norm)?,
+            key_norm: norm(weights.key_norm)?,
+            indexer: weights.indexer,
+        })
+    }
+
     fn build(
         config: Config,
         weights: Weights,
@@ -102,19 +132,7 @@ impl Layer {
         let c = config;
         let h = c.indexer.hidden;
         let dtype = weights.query_gate.dtype();
-        if c.kv_heads == 0
-            || c.query_heads == 0
-            || !c.query_heads.is_multiple_of(c.kv_heads)
-            || c.head_width == 0
-            || c.indexer.rotary_width > c.head_width
-            || !matches!(dtype, DType::F32 | DType::BF16)
-        {
-            bail!("qwen4 attention: unsupported CPU head geometry or dtype")
-        }
-        let width = |heads: usize| heads.checked_mul(c.head_width).ok_or_else(overflow);
-        let query_width = width(c.query_heads)?;
-        let gate_width = query_width.checked_mul(2).ok_or_else(overflow)?;
-        let kv_width = width(c.kv_heads)?;
+        let (query_width, gate_width, kv_width) = widths(c, dtype)?;
         for (weight, shape, name) in [
             (
                 &weights.query_gate,
@@ -167,6 +185,11 @@ impl Layer {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn indexer(&self) -> &qsa::Indexer {
+        &self.indexer
+    }
+
     pub(super) fn resume(&self, Cache { kv, indexer }: Cache) -> State<'_> {
         State {
             layer: self,
@@ -196,6 +219,10 @@ impl State<'_> {
         *self = self.layer.start();
     }
 
+    pub(super) fn position(&self) -> usize {
+        self.kv.as_ref().map_or(0, |kv| kv.key.dims()[0])
+    }
+
     pub fn forward(&mut self, hidden: &Tensor, cos: &Tensor, sin: &Tensor) -> Result<Tensor> {
         self.forward_with(hidden, cos, sin, |_, _| Ok(()))
     }
@@ -210,16 +237,15 @@ impl State<'_> {
         let layer = self.layer;
         let c = layer.config;
         let n = hidden.dim(0)?;
-        let past = self.kv.as_ref().map(|kv| kv.key.dims()[0]).unwrap_or(0);
+        let past = self.position();
 
         // Work against tentative index and KV states until output projection succeeds.
         let mut next_indexer = self.indexer.clone();
         let ids = next_indexer.forward(hidden, cos, sin)?;
         observe("selected_ids", &ids)?;
-        let qg = layer
-            .query_gate
-            .forward(hidden)?
-            .reshape((n, c.query_heads, c.head_width * 2))?;
+        let qg = layer.query_gate.forward(hidden)?;
+        observe("query_gate", &qg)?;
+        let qg = qg.reshape((n, c.query_heads, c.head_width * 2))?;
         let query = qg.narrow(2, 0, c.head_width)?.reshape(((), c.head_width))?;
         let gate = qg
             .narrow(2, c.head_width, c.head_width)?
@@ -228,7 +254,9 @@ impl State<'_> {
             .query_norm
             .forward(&query)?
             .reshape((n, c.query_heads, c.head_width))?;
-        let key = layer.key.forward(hidden)?.reshape(((), c.head_width))?;
+        let key = layer.key.forward(hidden)?;
+        observe("key_raw", &key)?;
+        let key = key.reshape(((), c.head_width))?;
         let key = layer
             .key_norm
             .forward(&key)?
@@ -324,6 +352,25 @@ impl Layer {
 
 fn overflow() -> Error {
     Error::Msg("qwen4 attention: shape overflow".into())
+}
+
+fn widths(c: Config, dtype: DType) -> Result<(usize, usize, usize)> {
+    if c.kv_heads == 0
+        || c.query_heads == 0
+        || !c.query_heads.is_multiple_of(c.kv_heads)
+        || c.head_width == 0
+        || c.indexer.rotary_width > c.head_width
+        || !matches!(dtype, DType::F32 | DType::BF16)
+    {
+        bail!("qwen4 attention: unsupported CPU head geometry or dtype")
+    }
+    let query = c
+        .query_heads
+        .checked_mul(c.head_width)
+        .ok_or_else(overflow)?;
+    let gate = query.checked_mul(2).ok_or_else(overflow)?;
+    let kv = c.kv_heads.checked_mul(c.head_width).ok_or_else(overflow)?;
+    Ok((query, gate, kv))
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 //! Standalone CPU routed and shared experts for Qwen4.
 
 use super::bf16_projection::{self, Projection};
+use super::gguf_router;
 use super::layer_math::{check_cpu_tensor, linear, sigmoid, silu};
 use super::q8::{CpuSlice, RoutedDown};
 use candle::quantized::{with_native_q8_0, GgmlDType, NativeQ8Execution, QMatMul, QTensor};
@@ -48,6 +49,14 @@ impl Router {
 
     /// Route CPU `[tokens, hidden]` input using FP32 probabilities.
     pub fn forward(&self, input: &Tensor) -> Result<Routing> {
+        self.forward_with(input, false)
+    }
+
+    pub(super) fn forward_gguf(&self, input: &Tensor) -> Result<Routing> {
+        self.forward_with(input, true)
+    }
+
+    fn forward_with(&self, input: &Tensor, gguf: bool) -> Result<Routing> {
         let tokens = input.dim(0)?;
         check_cpu_tensor(input, &[tokens, self.hidden], self.dtype, "MoE input")?;
         if tokens == 0 || u32::try_from(tokens).is_err() {
@@ -56,8 +65,13 @@ impl Router {
         let selected = tokens
             .checked_mul(self.top_k)
             .ok_or_else(|| Error::Msg("qwen4 MoE: selection size overflow".into()))?;
-        let logits = linear(input, &self.weight_t)?;
-        let probabilities = candle_nn::ops::softmax_last_dim(&logits.to_dtype(DType::F32)?)?;
+        let (logits, probabilities) = if gguf {
+            gguf_router::scores(input, &self.weight_t.t()?)?
+        } else {
+            let logits = linear(input, &self.weight_t)?;
+            let probabilities = candle_nn::ops::softmax_last_dim(&logits.to_dtype(DType::F32)?)?;
+            (logits, probabilities)
+        };
         let mut ids = Vec::new();
         let mut weights = Vec::new();
         ids.try_reserve_exact(selected).map_err(Error::wrap)?;
@@ -73,7 +87,13 @@ impl Router {
                     .then_with(|| left.cmp(&right))
             });
             let winners = &ranked[..self.top_k];
-            let sum = if self.renormalize {
+            let sum = if self.renormalize && gguf {
+                let total = winners
+                    .iter()
+                    .map(|&expert| f64::from(scores[expert]))
+                    .sum::<f64>();
+                (total as f32).max(2f32.powi(-14))
+            } else if self.renormalize {
                 winners.iter().map(|&expert| scores[expert]).sum::<f32>()
             } else {
                 1.0

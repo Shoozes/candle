@@ -4,6 +4,7 @@ use super::layer_math::{
     check_cpu_tensor, cpu_zeros, grouped_variance, linear, ordered_inverse_l2, sigmoid, silu,
     Geometry,
 };
+use candle::quantized::QTensor;
 use candle::{bail, DType, Device, Error, Result, Tensor};
 
 use super::bf16_projection::Projection;
@@ -43,6 +44,30 @@ pub struct Weights {
     pub out: Tensor,
 }
 
+pub(super) struct GgufWeights {
+    pub qkv_gate: QTensor,
+    pub beta_alpha: Tensor,
+    pub conv: Tensor,
+    pub negative_a: Tensor,
+    pub dt_bias: Tensor,
+    pub norm: Tensor,
+    pub out: QTensor,
+}
+
+#[derive(Debug)]
+enum InputWeights {
+    Split {
+        qkv: Projection,
+        z: Projection,
+        beta: Projection,
+        alpha_t: Tensor,
+    },
+    Gguf {
+        qkv_gate: Projection,
+        beta_alpha_t: Tensor,
+    },
+}
+
 #[derive(Debug)]
 pub struct Layer {
     config: Config,
@@ -50,10 +75,7 @@ pub struct Layer {
     key_features: usize,
     value_features: usize,
     conv_features: usize,
-    qkv: Projection,
-    z: Projection,
-    beta: Projection,
-    alpha_t: Tensor,
+    input: InputWeights,
     conv_f32: Tensor,
     negative_a: Tensor,
     dt_f32: Tensor,
@@ -164,10 +186,12 @@ impl Layer {
             key_features,
             value_features,
             conv_features,
-            qkv: Projection::new(&weights.qkv, config.hidden)?,
-            z: Projection::ordered(&weights.z, released_bf16)?,
-            beta: Projection::ordered(&weights.beta, released_bf16)?,
-            alpha_t: transposed(&weights.alpha)?,
+            input: InputWeights::Split {
+                qkv: Projection::new(&weights.qkv, config.hidden)?,
+                z: Projection::ordered(&weights.z, released_bf16)?,
+                beta: Projection::ordered(&weights.beta, released_bf16)?,
+                alpha_t: transposed(&weights.alpha)?,
+            },
             conv_f32: weights.conv.to_dtype(DType::F32)?,
             negative_a: weights.a_log.to_dtype(DType::F32)?.exp()?.neg()?,
             dt_f32: weights.dt_bias.to_dtype(DType::F32)?,
@@ -183,6 +207,71 @@ impl Layer {
         })
     }
 
+    pub(super) fn from_gguf(config: Config, weights: GgufWeights) -> Result<Self> {
+        // The GGUF loader admitted the tensor shapes before reading the payloads.
+        let key_features = product(config.key_heads, config.key_width)?;
+        let value_features = product(config.value_heads, config.value_width)?;
+        let conv_features = product(key_features, 2)?
+            .checked_add(value_features)
+            .ok_or_else(shape_overflow)?;
+        Ok(Self {
+            config,
+            dtype: DType::F32,
+            key_features,
+            value_features,
+            conv_features,
+            input: InputWeights::Gguf {
+                qkv_gate: Projection::gguf(weights.qkv_gate),
+                beta_alpha_t: weights.beta_alpha.t()?,
+            },
+            conv_f32: weights
+                .conv
+                .reshape((conv_features, 1, config.conv_kernel))?,
+            negative_a: weights.negative_a,
+            dt_f32: weights.dt_bias,
+            norm: weights.norm,
+            out: Projection::gguf(weights.out),
+            released_bf16: false,
+            ordered_prefill_norm: false,
+            ordered_cached_query: false,
+        })
+    }
+
+    fn gguf(&self) -> bool {
+        matches!(self.input, InputWeights::Gguf { .. })
+    }
+
+    fn project_input(&self, input: &Tensor) -> Result<(Tensor, Tensor, Tensor, Tensor)> {
+        match &self.input {
+            InputWeights::Split {
+                qkv,
+                z,
+                beta,
+                alpha_t,
+            } => Ok((
+                qkv.forward(input)?,
+                z.forward(input)?,
+                beta.forward(input)?,
+                linear(input, alpha_t)?,
+            )),
+            InputWeights::Gguf {
+                qkv_gate,
+                beta_alpha_t,
+            } => {
+                let qkv_gate = qkv_gate.forward(input)?;
+                // ggml's BF16 matrix multiply uses BF16 activations with F32 accumulation.
+                let input_bf16 = input.to_dtype(DType::BF16)?.to_dtype(DType::F32)?;
+                let beta_alpha = linear(&input_bf16, beta_alpha_t)?;
+                Ok((
+                    qkv_gate.narrow(1, 0, self.conv_features)?,
+                    qkv_gate.narrow(1, self.conv_features, self.value_features)?,
+                    beta_alpha.narrow(1, 0, self.config.value_heads)?,
+                    beta_alpha.narrow(1, self.config.value_heads, self.config.value_heads)?,
+                ))
+            }
+        }
+    }
+
     pub(super) fn with_ordered_prefill_norm(mut self, enabled: bool) -> Self {
         self.ordered_prefill_norm = self.released_bf16 && enabled;
         self
@@ -192,7 +281,11 @@ impl Layer {
         let c = self.config;
         Ok(State {
             layer: self,
-            conv: cpu_zeros(c.conv_kernel, self.conv_features, self.dtype)?,
+            conv: cpu_zeros(
+                c.conv_kernel - usize::from(self.gguf()),
+                self.conv_features,
+                self.dtype,
+            )?,
             recurrent: Tensor::zeros(
                 (c.value_heads, c.key_width, c.value_width),
                 DType::F32,
@@ -223,6 +316,23 @@ impl Layer {
         let rows = projected
             .to_dtype(DType::F32)?
             .reshape((tokens, c.key_heads, c.key_width))?;
+        if self.gguf() {
+            let width = c.key_width as f32;
+            let inverse = ((rows.sqr()?.mean_keepdim(2)? + f64::from(c.rms_epsilon / width))?
+                .sqrt()?)
+            .recip()?;
+            let rows = (rows.broadcast_mul(&inverse)? * f64::from(width.sqrt().recip()))?;
+            // The GGUF fused kernel tiles the key heads, unlike Safetensors' consecutive repeats.
+            return rows
+                .unsqueeze(1)?
+                .broadcast_as((
+                    tokens,
+                    c.value_heads / c.key_heads,
+                    c.key_heads,
+                    c.key_width,
+                ))?
+                .reshape((tokens, c.value_heads, c.key_width));
+        }
         // The prefill query norm affects reads, while the key norm also updates the cache.
         let ordered_query = query && cached_decode && self.ordered_cached_query;
         let norm = ordered_inverse_l2(
@@ -324,20 +434,18 @@ impl State<'_> {
         let input_rows = tokens
             .checked_add(c.conv_kernel - 1)
             .ok_or_else(shape_overflow)?;
-        let qkv = layer.qkv.forward(input)?;
+        let (qkv, z, beta, alpha) = layer.project_input(input)?;
         observe("qkv", &qkv);
-        let z = layer.z.forward(input)?;
         observe("z", &z);
-        let beta = sigmoid(&layer.beta.forward(input)?)?;
+        let beta = sigmoid(&beta)?;
         observe("beta", &beta);
-        let log_decay = layer.log_decay(&linear(input, &layer.alpha_t)?)?;
+        let log_decay = layer.log_decay(&alpha)?;
         observe("log_decay", &log_decay);
 
         let history = Tensor::cat(&[&self.conv, &qkv], 0)?;
-        // The checkpoint cache retains K rows. A valid convolution needs K-1
-        // prior rows, so skip its oldest row and emit exactly this chunk.
+        // GGUF holds K-1 rows. The Safetensors cache also retains the preceding row.
         let window = history
-            .narrow(0, 1, input_rows)?
+            .narrow(0, usize::from(!layer.gguf()), input_rows)?
             .t()?
             .unsqueeze(0)?
             .to_dtype(DType::F32)?;
@@ -374,7 +482,11 @@ impl State<'_> {
                 cached_decode,
             )?
         };
-        let attention = attention.to_dtype(layer.dtype)?;
+        let attention = if layer.gguf() {
+            (attention * f64::from((c.value_width as f32).sqrt().recip()))?
+        } else {
+            attention.to_dtype(layer.dtype)?
+        };
         observe("attention", &attention);
         let normalized = layer.gated_norm(&attention, &z)?;
         observe("gated_norm", &normalized);
@@ -383,7 +495,7 @@ impl State<'_> {
             .forward(&normalized.reshape((tokens, layer.value_features))?)?;
 
         let next_conv = history
-            .narrow(0, tokens, c.conv_kernel)?
+            .narrow(0, tokens, self.conv.dim(0)?)?
             .detach()
             .force_contiguous()?;
         self.conv = next_conv;

@@ -67,6 +67,13 @@ hashes. [Block decoder](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba
 
 ## CPU layer fixture
 
+The GGUF CPU router reproduces `ggml_vec_dot_f32`, the AVX2 exponential
+and softmax reductions from the pinned ggml `vec.cpp`, `vec.h` and
+`simd-mappings.h`. The exponential follows the ggml adaptation of the
+Arm optimized routine. The [ggml MIT notice](../qwen35/SOURCES.md) applies
+to the adapted arithmetic. Router inputs, scores and selected weights are
+retained in the [Windows CPU router replay](D:/Compact_Evidence/candle/runs/qwen4-gguf-bf16-fold-20261205/router-replay.json).
+
 The Candle implementation follows the pinned Transformers
 [`modeling_qwen4_moe.py`](https://github.com/huggingface/transformers/blob/c7dbc44b01662fbf53f9e39bd0ab1902f3e4a20c/src/transformers/models/qwen4_moe/modeling_qwen4_moe.py).
 The fixture also cross-checks gated mix and combine against the pinned vLLM
@@ -372,5 +379,6 @@ variables enable the Rust test that checks all ten frozen prompt sequences,
 including the 36-ID publisher witness.
 
 ---
+AI-edited: 2026-12-05 | agent=Codex/root | task=qwen4-gguf-prefix | change=qualify the four-block Windows CPU prefix
 AI-edited: 2026-12-05 | agent=Codex/root | task=qwen4-gguf-ple | change=qualify packed PLE rows on the authenticated split
 AI-edited: 2026-12-04T12:23:27-05:00 | agent=Codex/root | task=docs | change=document mixed checkpoint admission and synthetic replay

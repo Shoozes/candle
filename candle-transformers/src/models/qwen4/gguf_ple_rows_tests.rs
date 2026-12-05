@@ -1,4 +1,6 @@
 use super::*;
+use crate::models::qwen4::gguf_split::{DIRECTORY_LIMITS, IQ4_NL, TABLE};
+use candle::quantized::gguf_file::ContentReadLimits;
 use candle::quantized::{gguf_file, GgmlDType, QTensor};
 use candle::{DType, Device, Tensor};
 use std::io::Cursor;
@@ -19,6 +21,13 @@ impl Fixture {
     }
 
     pub(in crate::models::qwen4) fn with_scales(scales: [f32; 4]) -> Result<Self> {
+        Self::with_weights(scales, &[])
+    }
+
+    pub(in crate::models::qwen4) fn with_weights(
+        scales: [f32; 4],
+        weights: &[(&str, &QTensor)],
+    ) -> Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -36,7 +45,7 @@ impl Fixture {
         };
         let metadata = [
             ("split.count", Value::U16(2)),
-            ("split.tensors.count", Value::I32(1)),
+            ("split.tensors.count", Value::I32(1 + weights.len() as i32)),
         ];
         let mut first = metadata.to_vec();
         first.extend([
@@ -64,7 +73,7 @@ impl Fixture {
         let mut second = metadata.to_vec();
         second.push(("split.no", Value::U16(1)));
         let mut header = Cursor::new(Vec::new());
-        gguf_file::write(&mut header, &metadata_refs(&first), &[])?;
+        gguf_file::write(&mut header, &metadata_refs(&first), weights)?;
         std::fs::write(&fixture.parts[0], header.into_inner())?;
 
         let placeholder = Tensor::zeros((4, 32), DType::F32, &Device::Cpu)?;
@@ -95,6 +104,20 @@ impl Fixture {
     }
 
     pub(in crate::models::qwen4) fn open(&self, layer: i32, bound: usize) -> Result<RowReader> {
+        let (paths, config, limits) = self.inputs();
+        RowReader::open(
+            paths,
+            config,
+            limits,
+            Spec {
+                layer,
+                convolution_kernel: 4,
+                max_decoded_bytes: bound,
+            },
+        )
+    }
+
+    pub(in crate::models::qwen4) fn inputs(&self) -> (&[PathBuf], ngram::Config, ngram::Limits) {
         let config = ngram::Config {
             vocab_size: 8,
             eos_token_id: 0,
@@ -112,16 +135,7 @@ impl Fixture {
             max_chunk_tokens: 8,
             max_output_ids: 16,
         };
-        RowReader::open(
-            &self.parts,
-            config,
-            limits,
-            Spec {
-                layer,
-                convolution_kernel: 4,
-                max_decoded_bytes: bound,
-            },
-        )
+        (&self.parts, config, limits)
     }
 }
 
@@ -250,35 +264,15 @@ fn released_iq4_nl_row_witness_matches_reference_bytes() -> Result<()> {
 #[test]
 #[ignore = "requires all three authenticated Qwen4 Q4_K_M parts and the released row witness"]
 fn released_q4km_split_reads_iq4_nl_witness() -> Result<()> {
-    let root = std::env::var_os("QWEN4_Q4KM_SPLIT")
-        .map(PathBuf::from)
-        .ok_or_else(|| Error::msg("QWEN4_Q4KM_SPLIT is missing"))?;
+    let (parts, config, limits) = released_inputs()?;
     let witness = std::env::var_os("QWEN4_IQ4_WITNESS")
         .map(PathBuf::from)
         .ok_or_else(|| Error::msg("QWEN4_IQ4_WITNESS is missing"))?;
-    let parts: Vec<_> = (1..=3)
-        .map(|part| root.join(format!("Qwen4-35B-A3B-Q4_K_M-{part:05}-of-00003.gguf")))
-        .collect();
     let rows = [0, 2_868_500, 152_254_715, 160_003_085];
     let mut reader = RowReader::open(
         &parts,
-        ngram::Config {
-            vocab_size: 248_320,
-            eos_token_id: 248_044,
-            ngram_size: 3,
-            heads_per_ngram: 8,
-            row_width: 128,
-            padded_rows: 160_003_584,
-            shard_count: 1,
-        },
-        ngram::Limits {
-            max_ngram_size: 3,
-            max_heads: 16,
-            max_shards: 1,
-            max_row_width: 128,
-            max_chunk_tokens: 1,
-            max_output_ids: 16,
-        },
+        config,
+        limits,
         Spec {
             layer: 1,
             convolution_kernel: 4,
@@ -294,4 +288,34 @@ fn released_q4km_split_reads_iq4_nl_witness() -> Result<()> {
         .collect();
     assert_eq!(actual, expected);
     Ok(())
+}
+
+pub(in crate::models::qwen4) fn released_inputs(
+) -> Result<(Vec<PathBuf>, ngram::Config, ngram::Limits)> {
+    let root = std::env::var_os("QWEN4_Q4KM_SPLIT")
+        .map(PathBuf::from)
+        .ok_or_else(|| Error::msg("QWEN4_Q4KM_SPLIT is missing"))?;
+    let parts: Vec<_> = (1..=3)
+        .map(|part| root.join(format!("Qwen4-35B-A3B-Q4_K_M-{part:05}-of-00003.gguf")))
+        .collect();
+    Ok((
+        parts,
+        ngram::Config {
+            vocab_size: 248_320,
+            eos_token_id: 248_044,
+            ngram_size: 3,
+            heads_per_ngram: 8,
+            row_width: 128,
+            padded_rows: 160_003_584,
+            shard_count: 1,
+        },
+        ngram::Limits {
+            max_ngram_size: 3,
+            max_heads: 16,
+            max_shards: 1,
+            max_row_width: 128,
+            max_chunk_tokens: 6,
+            max_output_ids: 6 * 16,
+        },
+    ))
 }

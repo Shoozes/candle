@@ -1214,7 +1214,7 @@
       ]
     },
     "feature__qwen4": {
-      "description": "Qwen4-35B-A3B status, pinned metadata and PLE foundation. Open workflow__qwen4_checkpoint_roles for intake. Open feature__qwen4_ple_layer for the PLE row reader. Open feature__qwen4_tiny_cpu, feature__qwen4_attention or feature__qwen4_tokenizer for local synthetic CPU and text-encoding proof.",
+      "description": "Qwen4-35B-A3B status, pinned metadata and PLE foundation. Open workflow__qwen4_checkpoint_roles for intake. Open feature__qwen4_ple_layer for PLE and workflow__qwen4_gguf_ple for the n-gram oracle. Open feature__qwen4_tiny_cpu, feature__qwen4_attention or feature__qwen4_tokenizer for local synthetic CPU and text-encoding proof.",
       "status": "active",
       "paths": [
         "candle-transformers/src/models/qwen4/mod.rs",
@@ -1230,8 +1230,7 @@
         "tests/fixtures/qwen4/README.md",
         "tests/fixtures/qwen4/checkpoint-config.json",
         "tests/fixtures/qwen4/checkpoint-ple-constants.json",
-        "tests/fixtures/qwen4/ngram-golden.json",
-        "tools/qwen4/ngram_oracle.py"
+        "tests/fixtures/qwen4/ngram-golden.json"
       ]
     },
     "feature__qwen4_ple_layer": {
@@ -1249,20 +1248,47 @@
         "docs/qwen4/SOURCES.md",
         "tests/fixtures/qwen4/README.md",
         "tests/fixtures/qwen4/ple-layer-golden.json",
-        "tools/qwen4/ngram_oracle.py",
         "tools/qwen4/ple_oracle.py"
       ]
     },
     "workflow__qwen4_gguf_ple": {
-      "description": "Qwen4-Exp split GGUF directory admission, zero-based PLE binding, and bounded CPU IQ4_NL row decoding and PLE forward.",
+      "description": "Qwen4-Exp split GGUF admission, packed Q8_0 PLE projections, IQ4_NL row reads and pinned CPU proof. Open workflow__qwen4_gguf_gdn for token rows and the first attention block.",
       "status": "active",
       "paths": [
         "candle-core/src/quantized/gguf_file.rs",
+        "candle-transformers/src/models/qwen4/gguf_split.rs",
+        "candle-transformers/src/models/qwen4/gguf_weight.rs",
         "candle-transformers/src/models/qwen4/ngram.rs",
+        "tools/qwen4/ngram_oracle.py",
         "candle-transformers/src/models/qwen4/gguf_ple_rows.rs",
         "candle-transformers/src/models/qwen4/gguf_ple_rows_tests.rs",
+        "candle-transformers/src/models/qwen4/gguf_ple_weights.rs",
+        "candle-transformers/src/models/qwen4/gguf_ple_weights_tests.rs",
         "candle-transformers/src/models/qwen4/ple.rs",
         "candle-transformers/src/models/qwen4/ple_tests.rs"
+      ]
+    },
+    "workflow__qwen4_gguf_gdn": {
+      "description": "Qwen4-Exp GGUF token rows, packed Gated DeltaNet and independent recurrent caches. Open workflow__qwen4_gguf_prefix for routed experts and the layer-3 boundary.",
+      "status": "active",
+      "paths": [
+        "candle-transformers/src/models/qwen4/gguf_gdn.rs",
+        "candle-transformers/src/models/qwen4/gguf_gdn_tests.rs",
+        "candle-transformers/src/models/qwen4/gguf_split.rs",
+        "candle-transformers/src/models/qwen4/gguf_weight.rs"
+      ]
+    },
+    "workflow__qwen4_gguf_prefix": {
+      "description": "Qwen4-Exp GGUF four-block CPU prefix, indexed attention, bounded packed expert reads and transactional caches. Open feature__qwen4 for the verified scope and next gate.",
+      "status": "active",
+      "paths": [
+        "candle-transformers/src/models/qwen4/gguf_moe.rs",
+        "candle-transformers/src/models/qwen4/gguf_prefix.rs",
+        "candle-transformers/src/models/qwen4/gguf_prefix_tests.rs",
+        "candle-transformers/src/models/qwen4/gguf_qsa.rs",
+        "candle-transformers/src/models/qwen4/gguf_qsa_tests.rs",
+        "candle-transformers/src/models/qwen4/gguf_router.rs",
+        "candle-transformers/src/models/qwen4/gguf_weight.rs"
       ]
     },
     "feature__qwen4_moe": {
@@ -1283,7 +1309,7 @@
       ]
     },
     "feature__qwen4_gdn": {
-      "description": "Qwen4 CPU Gated DeltaNet, causal QKV convolution, grouped recurrence, output gate, bounded independent caches and pinned reference traces. Open feature__qwen4 for status and source provenance.",
+      "description": "Qwen4 CPU Gated DeltaNet, causal QKV convolution, grouped recurrence, output gate, bounded independent caches and pinned reference traces. Open workflow__qwen4_gguf_gdn for GGUF and feature__qwen4 for status.",
       "status": "active",
       "paths": [
         "candle-transformers/src/models/qwen4/gdn_prefill.rs",
@@ -1310,7 +1336,6 @@
         "tools/qwen4/gdn_oracle.py",
         "tools/qwen4/intake.py",
         "tools/qwen4/moe_oracle.py",
-        "tools/qwen4/ngram_oracle.py",
         "tools/qwen4/qsa_oracle.py"
       ]
     },
