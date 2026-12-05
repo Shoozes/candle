@@ -1236,10 +1236,9 @@
       ]
     },
     "feature__qwen4_ple_layer": {
-      "description": "Qwen4 CPU grouped RMSNorm, gated residual, PLE projection and convolution, exact reference fixtures and transactional state.",
+      "description": "Qwen4 CPU grouped RMSNorm, gated residual, PLE projection and convolution, exact reference fixtures and transactional state. Open feature__qwen4_moe for the shared BF16 projection.",
       "status": "active",
       "paths": [
-        "candle-transformers/src/models/qwen4/bf16_projection.rs",
         "candle-transformers/src/models/qwen4/mod.rs",
         "candle-transformers/src/models/qwen4/layer_math.rs",
         "candle-transformers/src/models/qwen4/ple.rs",
