@@ -195,8 +195,9 @@ impl Block {
         top_k: usize,
         renormalize: bool,
         q8_shared: bool,
+        released_bf16: bool,
     ) -> Result<Self> {
-        let accurate_bf16 = !q8_shared
+        let accurate_bf16 = released_bf16
             && weights.router.dtype() == DType::BF16
             && cfg!(all(target_os = "windows", target_arch = "x86_64"));
         Self::build(
