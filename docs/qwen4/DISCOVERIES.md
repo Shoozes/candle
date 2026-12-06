@@ -82,11 +82,63 @@ the [status](STATUS.md) states which Candle behavior is actually qualified.
   on an exact gated activation. Whole-vocabulary effects belong to the
   connected controls. [Windows CPU cache and attention receipt](D:/Compact_Evidence/candle/runs/qwen4-cache-attention-20261204/closeout.json).
 
+- Match the shared-expert residual separately from routed expert output
+  on the preceding causal row. At layer 6, the publisher and Candle route
+  IDs and scores were exact. Ordered shared down removed the residual
+  mismatch at column 5558. The paired indexed output change restored
+  both relevant layer-7 rows and reduced split logit error, while full
+  decode exceeded its existing numerical gate. Keep the natural paired
+  schedule guard alongside the component proof. [Windows matched-input and connected CPU proof](D:/Compact_Evidence/candle/runs/qwen4-layer7-split-prefill-20261204/closeout.json).
+
+- Same-cache Gated DeltaNet replay must compare recurrent prediction and
+  readout reductions independently. At layer 5, publisher-order FP32 panels
+  and cached key normalization remove the mixer discrepancy. The prefill key
+  normalization also closes the native-cache replay while retaining the
+  layer-0 witness. Keep the connected logit gate separate from this component
+  proof. [pinned PyTorch CPU sum implementation](https://github.com/pytorch/pytorch/blob/75e7f49f9c70116d7c4f8f86c3d0688ade306284/aten/src/ATen/native/cpu/SumKernel.cpp) · [Windows cached-decode proof](D:/Compact_Evidence/candle/runs/qwen4-layer5-cached-decode-20261204/closeout.json).
+
+- An exact cached-decode input can still produce a different mixer when
+  earlier token rows changed the two cache members. At layer 6, separate
+  convolution and recurrent-state swaps each leave a BF16 mismatch. Their
+  joint swap, and a publisher prefill replay using Candle's cache, close
+  the mixer difference. Trace the prefix projections before changing the
+  recurrent decoder. [Windows layer-6 proof](D:/Compact_Evidence/candle/runs/qwen4-layer6-cached-decode-20261205/closeout.json).
+
+- Layer-12 split decode can carry an exact current hidden row while both
+  cache members retain earlier projection errors. Use separate swaps and
+  matched prefill replays to distinguish the recurrent decoder from the
+  causal prefix. Layer-11 ordered input projections and layer-9 prefix
+  rounding have distinct matched-input evidence. [Windows layer-12 proof](D:/Compact_Evidence/candle/runs/qwen4-layer12-split-decode-20261205/closeout.json).
+
 - Matching selection IDs leaves projection values and cached keys and values
   to check. Full tensors moved the first causal layer-15 mismatch to the
   layer-14 prefix mix-down. Fixing an earlier row can improve its logits and
   change a later top token. Keep both frozen schedules, naturally computed
   caches and complete-logit checks together. [Windows layer-15 receipt](D:/Compact_Evidence/candle/runs/qwen4-layer15-prefill-20261205/closeout.json).
+
+- Released layer-22 gated RMSNorm has 128-wide heads. A whole-tile eligibility
+  condition can silently send this geometry to the ordinary variance reducer.
+  Preserve the existing hyper-connection admission and use complete lane
+  groups for the shorter gated head. Keep the original BF16 casts and direct
+  weight. [Windows layer-22 receipt](D:/Compact_Evidence/candle/runs/qwen4-layer22-prefill-20261205/closeout.json).
+
+- Released arithmetic and shared-down storage are independent. Preserve the
+  BF16 path for identical operands and validate the packed dispatch count
+  in the same forward. Quantization can change later activations and route
+  choices. Grade those as connected error rather than using them as evidence
+  of an arithmetic change before the first packed projection.
+
+- The layer-29 attention mix and layer-15 split tail have independent
+  causes. The first begins at one mix-down value on an identical residual.
+  The second begins in Q/gate, key and value projections with exact
+  current inputs and prior history. Ordered projections removed both
+  mismatches before testing the full schedules.
+- The layer-13 cached query needs direct FP32 division after its ordered
+  norm. Reciprocal multiplication changed 1,656 scaled values even with
+  the correct norm order. With the prior norm order it changed 2,206.
+  Correcting the query made the output mixer exact on native and publisher
+  prior state. Separate decay changes still affect FP32 recurrence values.
+  [Matched-input and connected CPU receipt](D:/Compact_Evidence/candle/runs/qwen4-layer29-split-tail-20261205/closeout-b.json).
 
 ## Rejected assumptions
 
@@ -106,4 +158,4 @@ artifacts out of the source tree and link their exact receipts from status.
 Do not replace a historical receipt with a later source label.
 
 ---
-AI-edited: 2026-12-05T02:20:59-05:00 | agent=Codex/root | task=qwen4-layer15-prefill | change=record focused arithmetic and frozen CPU results
+AI-edited: 2026-12-05T04:03:49-05:00 | agent=Codex/root | task=qwen4-cpu-parity | change=record the sealed six-token CPU gate

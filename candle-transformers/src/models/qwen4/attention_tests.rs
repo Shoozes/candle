@@ -214,3 +214,29 @@ fn gguf_attention_reduces_partial_chunks_in_padded_lanes() -> Result<()> {
     assert_eq!(context.to_vec1::<f32>()?, [0.2]);
     Ok(())
 }
+
+#[test]
+fn gguf_sparse_attention_preserves_positions_across_lane_boundary() -> Result<()> {
+    let query = Tensor::from_vec(vec![0f32, 1., 0., 1.], (2, 2, 1), &Device::Cpu)?;
+    let key = Tensor::zeros((2, 8, 1), DType::F32, &Device::Cpu)?;
+    let value = Tensor::from_vec(
+        vec![
+            1e10f32, 4., 0., -1e10, 0., 0., 0., 0., -1e10, -6., 0., 1e10, 0., 0., 0., 0.,
+        ],
+        (2, 8, 1),
+        &Device::Cpu,
+    )?;
+    let positions = [0, 1, 31, 32, 33, 36, 37, 39];
+    // Pinned ggml softmax and value matmul on a 64-slot mask.
+    let expected = [0.5f32, 0.5, -0.75, -0.75];
+    assert_eq!(
+        attend_gguf(&query, &key, &value, &positions, 40)?.to_vec1::<f32>()?,
+        expected
+    );
+    let compact = [0, 1, 2, 3, 4, 5, 6, 7];
+    assert_ne!(
+        attend_gguf(&query, &key, &value, &compact, 8)?.to_vec1::<f32>()?,
+        expected
+    );
+    Ok(())
+}

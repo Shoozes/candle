@@ -338,7 +338,13 @@ pub struct GatedResidual {
     prefill_down: Option<Projection>,
     up: Projection,
     inject_t: Option<Tensor>,
-    gguf_rank: Option<usize>,
+    gguf_down: Option<GgufDown>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum GgufDown {
+    WithInjection(usize),
+    MixOnly,
 }
 
 /// Per-call mix output and state for the matching residual combine.
@@ -407,7 +413,7 @@ impl GatedResidual {
                 .transpose()?,
             up: Projection::ordered(up, ordered)?,
             inject_t,
-            gguf_rank: None,
+            gguf_down: None,
         })
     }
 
@@ -417,13 +423,25 @@ impl GatedResidual {
         up: Projection,
         rank: usize,
     ) -> Self {
+        Self::gguf(norm, down_inject, up, GgufDown::WithInjection(rank))
+    }
+
+    pub(super) fn from_gguf_mix_only(
+        norm: GroupedRmsNorm,
+        down: Projection,
+        up: Projection,
+    ) -> Self {
+        Self::gguf(norm, down, up, GgufDown::MixOnly)
+    }
+
+    fn gguf(norm: GroupedRmsNorm, down: Projection, up: Projection, format: GgufDown) -> Self {
         Self {
             norm,
-            down: down_inject,
+            down,
             prefill_down: None,
             up,
             inject_t: None,
-            gguf_rank: Some(rank),
+            gguf_down: Some(format),
         }
     }
 
@@ -447,23 +465,27 @@ impl GatedResidual {
         };
         let projection = divide(&down.forward(&normalized)?, g.streams as f64)?;
         observe("low_inject", &projection);
-        let (projection, injection) = if let Some(rank) = self.gguf_rank {
-            let injection = (sigmoid(&projection.narrow(1, rank, g.streams)?)? * 2.0)?;
-            (
-                projection.narrow(1, 0, rank)?.contiguous()?,
-                Some(injection),
-            )
-        } else {
-            let injection = self
-                .inject_t
-                .as_ref()
-                .map(|weight| {
-                    sigmoid(&divide(&linear(&normalized, weight)?, g.streams as f64)?)? * 2.0
-                })
-                .transpose()?;
-            (projection, injection)
+        let (projection, injection) = match self.gguf_down {
+            Some(GgufDown::WithInjection(rank)) => {
+                let injection = (sigmoid(&projection.narrow(1, rank, g.streams)?)? * 2.0)?;
+                (
+                    projection.narrow(1, 0, rank)?.contiguous()?,
+                    Some(injection),
+                )
+            }
+            Some(GgufDown::MixOnly) => (projection, None),
+            None => {
+                let injection = self
+                    .inject_t
+                    .as_ref()
+                    .map(|weight| {
+                        sigmoid(&divide(&linear(&normalized, weight)?, g.streams as f64)?)? * 2.0
+                    })
+                    .transpose()?;
+                (projection, injection)
+            }
         };
-        let lowrank = if self.gguf_rank.is_some() {
+        let lowrank = if self.gguf_down.is_some() {
             gguf_silu(&projection)?
         } else {
             silu(&projection)?
@@ -474,7 +496,16 @@ impl GatedResidual {
         let weighted = normalized
             .mul(&gate)?
             .reshape((rows, g.streams, g.hidden))?;
-        let mixed = weighted.to_dtype(DType::F32)?.mean(1)?.to_dtype(g.dtype)?;
+        let mixed = if matches!(self.gguf_down, Some(GgufDown::MixOnly)) {
+            // The GGUF output mixer uses the unfused, ordered stream sum.
+            let mut sum = weighted.narrow(1, 0, 1)?.squeeze(1)?.contiguous()?;
+            for stream in 1..g.streams {
+                sum = (sum + weighted.narrow(1, stream, 1)?.squeeze(1)?)?;
+            }
+            (sum * f64::from((g.streams as f32).recip()))?
+        } else {
+            weighted.to_dtype(DType::F32)?.mean(1)?.to_dtype(g.dtype)?
+        };
         Ok(MixedResidual {
             mixed,
             residual: residual.clone(),

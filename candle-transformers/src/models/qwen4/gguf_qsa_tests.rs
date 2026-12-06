@@ -186,3 +186,146 @@ fn released_gguf_first_qsa_matches_pinned_attention_and_caches() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the pinned GGUF split and the layer-11 ranked ggml oracle"]
+fn released_gguf_qsa_excludes_a_group_at_the_real_selection_limit() -> Result<()> {
+    const PREFILL: usize = 2044;
+    const TOKENS: usize = 2052;
+    const DECODE: usize = TOKENS - PREFILL;
+    const BUDGET: usize = 2048;
+    const GROUP: usize = 4;
+    const SLOTS: usize = BUDGET + GROUP - 1;
+    let root = reference("QWEN4_GGUF_RANKED_QSA_REFERENCE")?;
+    let wide = read(&root.join("wide.f32"), TOKENS, 8192)?;
+    let fixture =
+        |name: &str, rows, width| read(&root.join(format!("ranked-{name}.bin")), rows, width);
+    let keys = fixture("keys", TOKENS, 512)?;
+    let values = fixture("values", TOKENS, 512)?;
+    let pooled = fixture("index_pool", TOKENS / GROUP, 128)?;
+    let raw = fixture("index_raw", TOKENS, 128)?;
+    let rotary = fixture("rotary", TOKENS, 64)?;
+    let cos = rotary.narrow(1, 0, 32)?;
+    let sin = rotary.narrow(1, 32, 32)?;
+    let raw_tail = Tensor::cat(&[&raw, &cos, &cos, &sin, &sin], 1)?;
+    let contexts = fixture("context", DECODE, 4096)?;
+    let projected = fixture("projected", DECODE, 2048)?;
+    let residuals = fixture("attention", DECODE, 8192)?;
+    let ids = std::fs::read(root.join("ranked-selected.bin"))?;
+    assert_eq!(ids.len(), DECODE * SLOTS * size_of::<i32>());
+    let ids: Vec<_> = ids
+        .chunks_exact(size_of::<i32>())
+        .map(|word| i32::from_le_bytes(word.try_into().unwrap()))
+        .collect();
+
+    let (paths, _, _) = released_inputs()?;
+    let (mut parts, _) = gguf_split::open(&paths)?;
+    let layer = Layer::open(&mut parts, 11, 36_115_456, TOKENS)?;
+    let mut state = layer.start();
+    let mut max_error = [0f32; 3];
+    let mut ordered_rows = 0;
+    let mut selection_bytes = 0;
+    let started = std::time::Instant::now();
+    for end in PREFILL..=TOKENS {
+        let start = state.attention.position();
+        let mut selected = None;
+        let output = state.forward_with(&wide.narrow(0, start, end - start)?, |stage, value| {
+            if stage == "selected_ids" {
+                selection_bytes = selection_bytes.max(value.elem_count() * size_of::<i32>());
+                if end != PREFILL {
+                    selected = Some(value.flatten_all()?.to_vec1::<i32>()?);
+                }
+            }
+            if end != PREFILL {
+                let (reference, measure) = match stage {
+                    "context" => (&contexts, 0),
+                    "projected" => (&projected, 1),
+                    _ => return Ok(()),
+                };
+                let expected = reference.narrow(0, end - PREFILL - 1, 1)?;
+                let error = compare(stage, value, &expected)?;
+                max_error[measure] = max_error[measure].max(error);
+            }
+            Ok(())
+        })?;
+        if end != PREFILL {
+            let selected = selected.expect("attention must report selected IDs");
+            let row = end - PREFILL - 1;
+            let expected = &ids[row * SLOTS..(row + 1) * SLOTS];
+            assert_eq!(selected.len(), SLOTS);
+            assert!(selected
+                .iter()
+                .map(|id| *id == -1)
+                .eq(expected.iter().map(|id| *id == -1)));
+            assert_eq!(&selected[BUDGET..], &expected[BUDGET..], "raw IDs at {end}");
+            ordered_rows += usize::from(selected == expected);
+            let mut sorted = selected;
+            sorted.sort_unstable();
+            let mut reference = expected.to_vec();
+            reference.sort_unstable();
+            assert!(sorted == reference, "selected ID membership at {end}");
+            let visible: Vec<_> = sorted.into_iter().filter(|id| *id != -1).collect();
+            assert!(visible.windows(2).all(|pair| pair[0] < pair[1]));
+            assert!(visible.iter().all(|&id| (0..end as i32).contains(&id)));
+            assert_eq!(visible.len(), end.min(BUDGET + end % GROUP));
+            if end == TOKENS {
+                let missing: Vec<_> = (0..end as i32)
+                    .filter(|id| visible.binary_search(id).is_err())
+                    .collect();
+                assert_eq!(missing.len(), GROUP);
+                assert_eq!(missing[0] % GROUP as i32, 0);
+                assert!(missing.windows(2).all(|pair| pair[1] == pair[0] + 1));
+                println!("visible={end} excluded_group={}", missing[0] / GROUP as i32);
+            }
+            let expected = residuals.narrow(0, row, 1)?;
+            max_error[2] = max_error[2].max(compare("decode residual", &output, &expected)?);
+        }
+
+        let (kv, index) = state.attention.cache_tensors();
+        let (position, pool, tail) = index.cache_tensors();
+        assert_eq!(position, end);
+        let (k, v) = kv.unwrap();
+        assert_eq!(k.dim(0)?, end);
+        assert_eq!(v.dim(0)?, end);
+        let pool = pool.unwrap();
+        assert_eq!(pool.dim(0)?, end / GROUP);
+        assert_eq!(tail.map_or(0, |tensor| tensor.dims()[0]), end % GROUP);
+        let cache_start = if end == TOKENS { 0 } else { start };
+        let cache_rows = end - cache_start;
+        for (actual, expected, label) in [(k, &keys, "main keys"), (v, &values, "main values")] {
+            compare(
+                label,
+                &actual.narrow(0, cache_start, cache_rows)?,
+                &expected.narrow(0, cache_start, cache_rows)?,
+            )?;
+        }
+        compare("index pool", pool, &pooled.narrow(0, 0, end / GROUP)?)?;
+        if let Some(tail) = tail {
+            compare(
+                "raw index tail",
+                tail,
+                &raw_tail.narrow(0, end / GROUP * GROUP, end % GROUP)?,
+            )?;
+        }
+    }
+    let mut observed = false;
+    let error = state
+        .forward_with(&wide.narrow(0, 0, 1)?, |_, _| {
+            observed = true;
+            Ok(())
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("context exceeds"), "{error}");
+    assert!(!observed);
+    assert_eq!(state.attention.position(), TOKENS);
+    state.reset();
+    let (kv, index) = state.attention.cache_tensors();
+    let (position, pool, tail) = index.cache_tensors();
+    assert!(kv.is_none() && pool.is_none() && tail.is_none());
+    assert_eq!(position, 0);
+    println!(
+        "ranked QSA prefill={PREFILL} decode={DECODE} ordered_rows={ordered_rows} selection_bytes={selection_bytes} elapsed_ms={} output_abs={max_error:?}",
+        started.elapsed().as_millis()
+    );
+    Ok(())
+}

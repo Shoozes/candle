@@ -143,9 +143,166 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         for part in &self.parts {
             let _ = std::fs::remove_file(part);
+            let _ = std::fs::remove_file(part.with_extension("retained"));
         }
         let _ = std::fs::remove_dir(&self.root);
     }
+}
+
+fn fixture_pins(paths: &[PathBuf]) -> Result<Vec<gguf_split::PartPin>> {
+    use sha2::{Digest, Sha256};
+    paths
+        .iter()
+        .map(|path| {
+            let bytes = std::fs::read(path)?;
+            Ok(gguf_split::PartPin {
+                path: path.clone(),
+                bytes: bytes.len() as u64,
+                sha256: Sha256::digest(&bytes).into(),
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn authenticated_prefix_checks_all_pins_before_parsing() -> Result<()> {
+    use crate::models::qwen4::{
+        gguf_ple_weights::LayerSpec,
+        gguf_prefix::{Limits, Prefix},
+        gguf_weight::read_attempts,
+    };
+    let fixture = Fixture::new()?;
+    let (paths, config, limits) = fixture.inputs();
+    // The later part's pin must fail even when the first authenticated part
+    // could not be parsed as a GGUF directory.
+    std::fs::write(&paths[0], b"not a GGUF directory")?;
+    let pins = fixture_pins(paths)?;
+    let mut wrong_size = pins.clone();
+    wrong_size[1].bytes += 1;
+    let mut wrong_digest = pins;
+    wrong_digest[1].sha256[0] ^= 1;
+    for (pins, error) in [
+        (wrong_size, "must be a regular file of"),
+        (wrong_digest, "SHA-256 mismatch"),
+    ] {
+        let reads = read_attempts::snapshot();
+        let result = Prefix::open_authenticated(
+            &pins,
+            Limits {
+                attention_weight_bytes: 1024,
+                fixed_expert_weight_bytes: 1024,
+                selected_expert_bytes: 1024,
+                max_tokens: 4,
+            },
+            config.clone(),
+            limits,
+            Spec {
+                layer: 1,
+                convolution_kernel: 4,
+                max_decoded_bytes: 128,
+            },
+            LayerSpec {
+                streams: 1,
+                hidden: 32,
+                epsilon: 1e-6,
+                max_weight_bytes: 1024,
+            },
+        );
+        let message = result
+            .err()
+            .expect("invalid pin must be refused")
+            .to_string();
+        assert!(
+            message.contains(error) && message.contains("1.gguf"),
+            "{message}"
+        );
+        assert_eq!(read_attempts::snapshot(), reads);
+    }
+    Ok(())
+}
+
+#[test]
+fn authenticated_split_keeps_sparse_reads_on_retained_files() -> Result<()> {
+    use crate::models::qwen4::gguf_weight::{read_attempts, Location};
+    let token = |value| {
+        QTensor::quantize(
+            &Tensor::full(value, (2, 32), &Device::Cpu)?,
+            GgmlDType::Q8_0,
+        )
+    };
+    let expert = |value| {
+        let mixed = (0..512)
+            .map(|index| value * ((index % 29) as f32 - 14.0) / 7.0)
+            .collect::<Vec<_>>();
+        QTensor::quantize(
+            &Tensor::from_vec(mixed, (2, 1, 256), &Device::Cpu)?,
+            GgmlDType::Q4K,
+        )
+    };
+    let (original_token, alternate_token) = (token(1f32)?, token(2f32)?);
+    let (original_expert, alternate_expert) = (expert(1f32)?, expert(2f32)?);
+    let fixture = Fixture::with_weights(
+        [1., 2., 3., 4.],
+        &[
+            ("token_embd.weight", &original_token),
+            ("expert.weight", &original_expert),
+        ],
+    )?;
+    let alternate = Fixture::with_weights(
+        [5., 6., 7., 8.],
+        &[
+            ("token_embd.weight", &alternate_token),
+            ("expert.weight", &alternate_expert),
+        ],
+    )?;
+    let (paths, config, limits) = fixture.inputs();
+    let pins = fixture_pins(paths)?;
+    let before = read_attempts::snapshot();
+    let (mut parts, table) = gguf_split::open_authenticated(&pins)?;
+    for (path, replacement) in paths.iter().zip(&alternate.parts) {
+        #[cfg(windows)]
+        assert!(std::fs::OpenOptions::new().write(true).open(path).is_err());
+        std::fs::rename(path, path.with_extension("retained"))?;
+        std::fs::rename(replacement, path)?;
+    }
+    let (mut reader, ()) = RowReader::from_split(
+        &mut parts,
+        table,
+        config,
+        limits,
+        Spec {
+            layer: 1,
+            convolution_kernel: 4,
+            max_decoded_bytes: 128,
+        },
+        |_, _| Ok(()),
+    )?;
+    let token = Location::find(
+        &parts,
+        "token_embd.weight".into(),
+        GgmlDType::Q8_0,
+        &[2, 32],
+    )?;
+    let expert = Location::find(&parts, "expert.weight".into(), GgmlDType::Q4K, &[2, 1, 256])?;
+    let unpack = |weight: &QTensor| {
+        weight
+            .dequantize(&Device::Cpu)?
+            .narrow(0, 0, 1)?
+            .to_vec2::<f32>()
+    };
+    let result = token.embedding(&mut parts, &[0])?.to_vec2::<f32>()?;
+    assert_eq!(result, unpack(&original_token)?);
+    assert_ne!(result, unpack(&alternate_token)?);
+    assert_eq!(&reader.read_rows(&[0])?[..16], &[-127.0; 16]);
+    let expected = original_expert.data()?;
+    let replacement = alternate_expert.data()?;
+    let retained = expert.read_q4k_expert(&mut parts, 1)?;
+    let bytes = retained.data()?;
+    assert_eq!(bytes.as_ref(), &expected[expected.len() / 2..]);
+    assert_ne!(bytes.as_ref(), &replacement[replacement.len() / 2..]);
+    assert_eq!(read_attempts::snapshot(), before.map(|count| count + 1));
+    assert!(gguf_split::open_authenticated(&pins).is_err());
+    Ok(())
 }
 
 #[test]

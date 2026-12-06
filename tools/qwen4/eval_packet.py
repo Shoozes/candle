@@ -1,0 +1,269 @@
+"""Verify frozen Qwen4 BF16 captures and grade one compression split."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+from pathlib import Path
+import re
+import struct
+import sys
+import unicodedata
+
+from intake import publish_bytes, read_bounded, reject_constant, require, sha256, unique_object
+
+
+VOCAB = 248320
+STOP_IDS = (248044, 248046)
+METADATA_BYTES = 256 * 1024
+SPLITS = ("calibration", "holdout")
+Q8_PREFILL_CHUNK = 5
+
+
+def json_value(raw):
+    return json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant)
+
+
+def packet_cases(packet_path, digest, split):
+    require(split in SPLITS, f"Unsupported evaluation split: {split}")
+    raw = read_bounded(packet_path, METADATA_BYTES)
+    require(sha256(raw) == digest, "Frozen evaluation packet digest differs")
+    packet = json_value(raw)
+    require(packet["schema"] == "candle.qwen4.compression-eval.v1", "Unknown evaluation schema")
+    pin = packet["splits"][split]
+    require(pin["path"] == f"{split}.json", "Unexpected split filename")
+    cases_raw = read_bounded(packet_path.with_name(pin["path"]), METADATA_BYTES)
+    require(sha256(cases_raw) == pin["sha256"], f"Frozen {split} split digest differs")
+    cases = json_value(cases_raw)
+    expected = [case["id"] for case in cases]
+    require(expected and expected == pin["ids"] and len(set(expected)) == len(expected),
+            f"{split} case membership differs")
+    for case_id in expected:
+        require(re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", case_id), f"Invalid case ID: {case_id}")
+    other_ids = {case_id for name, item in packet["splits"].items() if name != split
+                 for case_id in item["ids"]}
+    require(not set(expected) & other_ids, "Evaluation case appears in multiple splits")
+    ids_path = packet_path.with_name(f"{split}-prompt-ids.json")
+    reference_raw = read_bounded(ids_path, METADATA_BYTES)
+    reference = json_value(reference_raw)
+    require(reference["packet_sha256"] == digest and reference["split_sha256"] == pin["sha256"],
+            "Publisher tokenizer reference is for a different packet")
+    require(reference["tokenizer"]["vocabulary_size"] == VOCAB, "Wrong reference vocabulary width")
+    require(reference["tokenizer"]["model_revision"] == packet["assets"]["model_revision"]
+            and reference["tokenizer"]["vocabulary_sha256"] == packet["assets"]["vocab_sha256"],
+            "Publisher tokenizer identity differs")
+    require(set(reference["ids"]) == set(expected), "Publisher prompt ID membership differs")
+    for case in cases:
+        require(sha256(case["prompt"].encode("utf-8")) == case["prompt_utf8_sha256"],
+                f"{case['id']}: frozen prompt bytes differ")
+        require(len(reference["ids"][case["id"]]) == case["prompt_positions"],
+                f"{case['id']}: frozen prompt position count differs")
+    return packet, cases, reference["ids"], sha256(reference_raw)
+
+
+def normalized(text, rule):
+    text = unicodedata.normalize("NFC", text).strip()
+    if rule == "literal":
+        return text
+    require(rule == "word", f"Unknown evaluation rule: {rule}")
+    return text.casefold().removesuffix(".")
+
+
+def q8_profile(capture, prompt_tokens, decision_count, stem):
+    # Earlier single-layer captures reported dispatches without a layer map.
+    # Keep those receipts replayable without equating them with an explicit map.
+    layer_bytes = None
+    if "persisted_q8_layer_bytes" in capture:
+        layer_bytes = capture["persisted_q8_layer_bytes"]
+        require(isinstance(layer_bytes, dict) and layer_bytes
+                and all(re.fullmatch(r"0|[1-9][0-9]*", layer)
+                        and type(size) is int and size > 0 for layer, size in layer_bytes.items()),
+                f"{stem}: invalid persisted Q8 layer byte map")
+    layers = 1 if layer_bytes is None else len(layer_bytes)
+    forwards = (prompt_tokens + Q8_PREFILL_CHUNK - 1) // Q8_PREFILL_CHUNK + decision_count - 1
+    require(capture["packed_shared_down_matmuls"] == layers * forwards,
+            f"{stem}: packed dispatch count differs from the persisted Q8 profile")
+    return {"format": "persisted_q8", "layer_bytes": layer_bytes}
+
+
+def read_capture(directory, case, prompt_ids, context, job_bytes, *, teacher):
+    stem = directory / case["id"]
+    log_raw = read_bounded(stem.with_suffix(".log"), METADATA_BYTES)
+    reports = [json_value(line) for line in log_raw.decode("utf-8-sig").splitlines()
+               if line.startswith("{")]
+    require(len(reports) == 1, f"{stem}: expected one complete native capture")
+    capture = reports[0]
+    require(capture["prompt_token_ids"] == prompt_ids, f"{stem}: prompt token IDs differ")
+    budget = case["max_new_tokens"]
+    require(0 < budget <= context and capture["max_new_tokens"] == budget
+            and len(prompt_ids) + budget <= context and capture["context_limit"] == context,
+            f"{stem}: generation budget or bounded context differs")
+    persisted = capture["persisted_q8_shared_down"]
+    gguf = capture.get("gguf_q4_k_m")
+    # The original single-layer Q8 capture predates the GGUF mode flag.
+    if ("gguf_q4_k_m" not in capture and persisted is True
+            and "persisted_q8_layer_bytes" not in capture):
+        gguf = False
+    dispatches = capture["packed_shared_down_matmuls"]
+    require(type(dispatches) is int and dispatches >= 0, f"{stem}: invalid packed dispatch count")
+    if teacher:
+        require(persisted is False and gguf is False and dispatches == 0,
+                f"{stem}: teacher capture is not the BF16 path")
+    else:
+        require((persisted is False and gguf is True and dispatches == 0)
+                or (persisted is True and gguf is False and dispatches > 0),
+                f"{stem}: candidate capture is not a qualified packed mode")
+    if persisted is False:
+        require("persisted_q8_layer_bytes" not in capture,
+                f"{stem}: persisted Q8 layer bytes reported without a packed sidecar")
+    generated, eos = capture["generated_token_ids"], capture["stop_token"]
+    require(all(type(i) is int and 0 <= i < VOCAB and i not in STOP_IDS for i in generated),
+            f"{stem}: generated IDs contain invalid or terminal tokens")
+    if eos is None:
+        require(capture["stop_reason"] == "max_new_tokens" and len(generated) == budget,
+                f"{stem}: invalid generation budget stop")
+        decisions = list(generated)
+    else:
+        require(type(eos) is int and eos in STOP_IDS
+                and capture["stop_reason"] == "eos" and len(generated) < budget,
+                f"{stem}: invalid EOS stop")
+        decisions = [*generated, eos]
+    require(capture["forwarded_positions"] == len(prompt_ids) + len(decisions) - 1,
+            f"{stem}: forwarded position count differs")
+
+    width = VOCAB * 4
+    raw = read_bounded(stem.with_suffix(".f32"), width * budget)
+    require(len(raw) == width * len(decisions), f"{stem}: missing or excess full logits rows")
+    rows = []
+    for pos, (chosen, digest) in enumerate(zip(decisions, capture["logits_sha256"], strict=True)):
+        row_bytes = raw[pos * width : (pos + 1) * width]
+        require(sha256(row_bytes) == digest, f"{stem}: logits digest differs at decision {pos + 1}")
+        row = struct.unpack(f"<{VOCAB}f", row_bytes)
+        require(all(map(math.isfinite, row)), f"{stem}: nonfinite logits at decision {pos + 1}")
+        require(max(range(VOCAB), key=row.__getitem__) == chosen,
+                f"{stem}: greedy argmax differs at decision {pos + 1}")
+        rows.append(row)
+
+    job_raw = read_bounded(stem.with_suffix(".job.json"), METADATA_BYTES)
+    job = json_value(job_raw)
+    require(job["child_exit_code"] == job["runner_exit_code"] == 0 and job["cleanup_verified"]
+            and not job["timed_out"] and not job["cleanup_forced"]
+            and job["job_processes"]["active_after_wait"] == [],
+            f"{stem}: missing successful Job and cleanup evidence")
+    require(job["limits"]["job_memory_bytes"] == job_bytes
+            and 0 < job["peak_job_memory_bytes"] <= job_bytes,
+            f"{stem}: Job memory evidence differs from the frozen cap")
+    evidence = {
+        "text": capture["text"], "decision_ids": decisions, "stop_reason": capture["stop_reason"],
+        "correct": normalized(capture["text"], case["rule"]) == normalized(case["expected"], case["rule"]),
+        "log_sha256": sha256(log_raw), "logits_sha256": sha256(raw), "job_sha256": sha256(job_raw),
+        "peak_job_memory_bytes": job["peak_job_memory_bytes"],
+    }
+    if not teacher:
+        evidence["candidate_profile"] = (
+            {"format": "q4_k_m"} if gguf else q8_profile(capture, len(prompt_ids), len(decisions), stem)
+        )
+    return evidence, rows
+
+
+def common_history(teacher, candidate, teacher_rows, candidate_rows):
+    results = []
+    for step, (a, b) in enumerate(zip(teacher_rows, candidate_rows)):
+        differences = [a_i - b_i for a_i, b_i in zip(a, b, strict=True)]
+        first = teacher["decision_ids"][step]
+        second = candidate["decision_ids"][step]
+        results.append({
+            "decision": step + 1, "compared_logits": len(differences),
+            "max_abs_error": max(map(abs, differences)),
+            "rmse": math.sqrt(math.fsum(d * d for d in differences) / len(differences)),
+            "teacher_id": first, "candidate_id": second,
+        })
+        if first != second:
+            break
+    return results
+
+
+def evaluate(packet_path, packet_digest, split, candidate=None, teacher_digest=None):
+    packet, cases, tokens, ids_digest = packet_cases(packet_path, packet_digest, split)
+    bounds = packet["teacher"]
+    context, job_bytes = bounds["total_context_positions"], bounds["job_bytes"]
+    teacher_dir = packet_path.parent / split
+    if candidate is not None:
+        frozen = read_bounded(packet_path.with_name(f"{split}-teacher.json"), METADATA_BYTES)
+        require(sha256(frozen) == teacher_digest,
+                f"{split} teacher captures differ from the verified receipt")
+
+    baselines = {}
+    for case in cases:
+        name = case["id"]
+        teacher, _ = read_capture(teacher_dir, case, tokens[name], context, job_bytes, teacher=True)
+        baselines[name] = teacher
+    teacher_correct = sum(item["correct"] for item in baselines.values())
+    receipt = {
+        "schema": "candle.qwen4.teacher-eval.v1",
+        "packet_sha256": packet_digest, "split": split, "prompt_ids_sha256": ids_digest,
+        "correct": teacher_correct, "cases": baselines,
+    }
+    if candidate is None:
+        return receipt
+    require(json_value(frozen) == receipt,
+            f"{split} teacher captures differ from the verified receipt")
+
+    comparisons = {}
+    candidate_profile = None
+    for case in cases:
+        name = case["id"]
+        # Keep only one case's full rows resident and recheck the teacher on readback.
+        teacher, teacher_rows = read_capture(teacher_dir, case, tokens[name], context, job_bytes,
+                                             teacher=True)
+        require(teacher == baselines[name], f"{name}: teacher capture changed during grading")
+        result, rows = read_capture(candidate, case, tokens[name], context, job_bytes, teacher=False)
+        profile = result.pop("candidate_profile")
+        if candidate_profile is None:
+            candidate_profile = profile
+        require(profile == candidate_profile, f"{name}: candidate profile differs within {split}")
+        comparisons[name] = {
+            **result, "common_history": common_history(teacher, result, teacher_rows, rows),
+        }
+    candidate_correct = sum(item["correct"] for item in comparisons.values())
+    regressions = [name for name, item in baselines.items()
+                   if item["correct"] and not comparisons[name]["correct"]]
+    return {
+        "schema": "candle.qwen4.candidate-eval.v1",
+        "packet_sha256": packet_digest, "split": split, "teacher_receipt_sha256": teacher_digest,
+        "candidate_profile": candidate_profile,
+        "teacher_correct": teacher_correct, "candidate_correct": candidate_correct,
+        "regressions": regressions,
+        "holdout_pass": teacher_correct >= 2 and not regressions and candidate_correct >= teacher_correct
+                        if split == "holdout" else None,
+        "cases": comparisons,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--packet", type=Path, required=True)
+    parser.add_argument("--packet-sha256", required=True)
+    parser.add_argument("--split", choices=SPLITS, default="calibration")
+    parser.add_argument("--candidate", type=Path, help="Directory of captures for the selected split")
+    parser.add_argument("--teacher-receipt-sha256", help="Required when grading a candidate")
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    if bool(args.candidate) != bool(args.teacher_receipt_sha256):
+        parser.error("--candidate and --teacher-receipt-sha256 must be used together")
+    try:
+        report = evaluate(args.packet, args.packet_sha256, args.split, args.candidate,
+                          args.teacher_receipt_sha256)
+        result = (json.dumps(report, ensure_ascii=True, indent=2) + "\n").encode("utf-8")
+        if args.output is not None:
+            publish_bytes(args.output, result)
+        else:
+            sys.stdout.write(result.decode("utf-8"))
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        parser.exit(2, f"Qwen4 evaluation: {error}\n")
+    return 1 if report.get("holdout_pass") is False else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

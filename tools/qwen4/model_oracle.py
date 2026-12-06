@@ -183,13 +183,14 @@ def evaluate(model, indexed, linear):
                 cache_rows[f"gdn_recurrent_{i}"] = samples(cache.get_recurrent_state(i))
             cache_rows["ple_conv"] = samples(cache.lexical.history.transpose(1, 2))
             cache_rows["ple_history"] = cache.lexical.tokens[-1:]
-            cache_rows["main_key"] = samples(cache.indexed.key.transpose(1, 2))
-            cache_rows["main_value"] = samples(cache.indexed.value.transpose(1, 2))
+            indexed_layer = CONFIG["layer_types"].index("full_attention")
+            cache_rows[f"main_key_{indexed_layer}"] = samples(cache.indexed.key.transpose(1, 2))
+            cache_rows[f"main_value_{indexed_layer}"] = samples(cache.indexed.value.transpose(1, 2))
             group = CONFIG["indexer_compress_ratio"]
             pooled = cache.indexed.compressed_states["indexer"][:, :end // group]
             tail = cache.indexed.get_compression_tail(0)[:, :end % group]
-            cache_rows["index_pool"] = samples(pooled) if pooled.numel() else []
-            cache_rows["index_tail"] = samples(tail) if tail.numel() else []
+            cache_rows[f"index_pool_{indexed_layer}"] = samples(pooled) if pooled.numel() else []
+            cache_rows[f"index_tail_{indexed_layer}"] = samples(tail) if tail.numel() else []
             yield {"logits": flat(logits), "top_ids": logits.argmax(dim=-1)[0].tolist(),
                    "stages": dict(observed), "caches": cache_rows}
             start = end

@@ -487,6 +487,24 @@ fn qwen4_packed_ple_matches_dense_forward_and_preserves_cache_on_failure() -> Re
 }
 
 #[test]
+fn gguf_ple_preserves_the_third_dilated_tap_before_rounding() -> Result<()> {
+    // Only two taps have support through position 5. At position 6, the
+    // middle contribution must survive addition between the large values.
+    let mut samples = vec![0.0f32; 16];
+    samples[9] = 134_217_728.0;
+    samples[12] = 1.0;
+    samples[15] = -134_217_728.0;
+    let input = Tensor::from_vec(samples, (1, 1, 16), &Device::Cpu)?;
+    let weights = Tensor::from_vec(vec![1.0f32; 4], (1, 1, 4), &Device::Cpu)?;
+    let output = gguf_short_conv(&input, &weights, 9, 3)?.flatten_all()?;
+    assert_eq!(
+        output.get(6)?.to_scalar::<f32>()?.to_bits(),
+        1.0f32.to_bits()
+    );
+    Ok(())
+}
+
+#[test]
 fn qwen4_ple_cache_owns_only_the_detached_convolution_tail() {
     let data = fixture();
     let table = Table::new(&data);

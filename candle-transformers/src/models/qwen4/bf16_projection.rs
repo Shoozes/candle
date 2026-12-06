@@ -200,7 +200,7 @@ fn project_gguf(input: &Tensor, weight: &Tensor) -> Result<Tensor> {
     project_with(&input, weight, gguf_dot)
 }
 
-const GGUF_BF16_STEP: usize = 32;
+pub(super) const GGUF_BF16_STEP: usize = 32;
 
 fn gguf_dot(a: &[bf16], b: &[bf16]) -> f32 {
     let mut lanes = [0.0f32; GGUF_BF16_STEP];

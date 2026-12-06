@@ -6,6 +6,86 @@
     "purpose": "Pinned inference-repository implementation and regression-test map for Candle Qwen4 work. Source review only; no upstream tests or model inference executed.",
     "repositories": [
       {
+        "repository": "EricLBuehler/mistral.rs",
+        "commit": "3de766de0d2742f8362eef532d76f2be354bf9aa",
+        "license": "MIT",
+        "scope": "Flash-Next-era Qwen4-Exp source. Released Qwen4 compatibility and CUDA parity require independent qualification.",
+        "sources": [
+          {
+            "path": "LICENSE",
+            "git_blob_sha": "4543526959bd11e24b2d66a8fbf29b7f0a44717f",
+            "url": "https://github.com/EricLBuehler/mistral.rs/blob/3de766de0d2742f8362eef532d76f2be354bf9aa/LICENSE",
+            "notes": [
+              "MIT, copyright Eric Buehler. Preserve file-specific notices for any later direct port."
+            ]
+          },
+          {
+            "path": "Cargo.toml",
+            "git_blob_sha": "2963d228fa18e51980d57494bcc1c107c6e7573e",
+            "url": "https://github.com/EricLBuehler/mistral.rs/blob/3de766de0d2742f8362eef532d76f2be354bf9aa/Cargo.toml",
+            "notes": [
+              "Workspace targets Candle 0.11.1. This is a source donor; the workspace and app dependencies are outside the Candle port."
+            ]
+          },
+          {
+            "path": "mistralrs-core/src/gguf/qwen4exp.rs",
+            "git_blob_sha": "eb0c8aeeb08e6ee92c5ec5537992303ff8dd811e",
+            "url": "https://github.com/EricLBuehler/mistral.rs/blob/3de766de0d2742f8362eef532d76f2be354bf9aa/mistralrs-core/src/gguf/qwen4exp.rs",
+            "notes": [
+              "Map GGUF names and layouts, avoid applying the stored 1+w norm offset twice, verify GDN head permutation and bind raw PLE separately."
+            ]
+          },
+          {
+            "path": "mistralrs-core/src/vision_models/qwen4_exp/text.rs",
+            "git_blob_sha": "d826bf7cc0b23ba9bf4c5a57902bce89fd80e737",
+            "url": "https://github.com/EricLBuehler/mistral.rs/blob/3de766de0d2742f8362eef532d76f2be354bf9aa/mistralrs-core/src/vision_models/qwen4_exp/text.rs",
+            "notes": [
+              "Compare layer order, GDN/attention/PLE state, routed and shared experts, tied output, cached decode and partial rollback. Preserve Candle's existing graph and HF arithmetic."
+            ]
+          },
+          {
+            "path": "mistralrs-core/src/vision_models/qwen4_exp/ple.rs",
+            "git_blob_sha": "d8fa4e8c5f43dd0a294add178475fdcab60f2a6d",
+            "url": "https://github.com/EricLBuehler/mistral.rs/blob/3de766de0d2742f8362eef532d76f2be354bf9aa/mistralrs-core/src/vision_models/qwen4_exp/ple.rs",
+            "notes": [
+              "Adapt bounded page/row reads and separate convolution/history rollback after the GGUF tensor is admitted. Reuse ngram.rs, ple.rs and ple_rows.rs."
+            ]
+          },
+          {
+            "path": "mistralrs-core/src/vision_models/qwen4_exp/qsa.rs",
+            "git_blob_sha": "3e3528673bf3ba6926e45cff9449da235b0b66ed",
+            "url": "https://github.com/EricLBuehler/mistral.rs/blob/3de766de0d2742f8362eef532d76f2be354bf9aa/mistralrs-core/src/vision_models/qwen4_exp/qsa.rs",
+            "notes": [
+              "Match paged and unpaged complete-block, tail and reopened-block behavior against Candle qsa.rs and attention.rs."
+            ]
+          },
+          {
+            "path": "mistralrs-core/src/cuda/qwen4_exp.cu",
+            "git_blob_sha": "659542af11f040cb4fafb5ea935dbae248c177f4",
+            "url": "https://github.com/EricLBuehler/mistral.rs/blob/3de766de0d2742f8362eef532d76f2be354bf9aa/mistralrs-core/src/cuda/qwen4_exp.cu",
+            "notes": [
+              "Candidate CUDA primitives for PLE hash/history, gate, convolution, auxiliary cache writes, compressed-key finalization, sparse selection and attention. Check CUDA/CUB headers and shape/precision contracts."
+            ]
+          },
+          {
+            "path": "mistralrs-core/src/cuda/qwen4_exp.rs",
+            "git_blob_sha": "d206faf2bcc5929a01063f15b94d9795a548f8bb",
+            "url": "https://github.com/EricLBuehler/mistral.rs/blob/3de766de0d2742f8362eef532d76f2be354bf9aa/mistralrs-core/src/cuda/qwen4_exp.rs",
+            "notes": [
+              "Candidate launches define token layout, paged memory and selection counts. Exclude app-specific paging and cuTile JIT from the first port."
+            ]
+          },
+          {
+            "path": "mistralrs-core/src/cuda/qwen4_exp_tests.rs",
+            "git_blob_sha": "3c9d13f8d80e86d46ab1a94b674a7a5314b2efc9",
+            "url": "https://github.com/EricLBuehler/mistral.rs/blob/3de766de0d2742f8362eef532d76f2be354bf9aa/mistralrs-core/src/cuda/qwen4_exp_tests.rs",
+            "notes": [
+              "Retain reopened compressed-block parity and unused-page isolation scenarios using Candle-owned CUDA fixtures."
+            ]
+          }
+        ]
+      },
+      {
         "repository": "vllm-project/vllm",
         "commit": "a3c49484e71c8ade419e2a202c09ee28c04a00a1",
         "commit_date_utc": "2026-12-04T04:58:12Z",
@@ -209,6 +289,295 @@
       "Then add QSA complete-group selection, partial tail, GQA8 and chunked state equivalence with tiny budgets before full checkpoint execution.",
       "Distinguish exact integer/token-ID proofs, numerical tensor tolerances, and generation/quality metrics.",
       "Freeze quantization of router/indexer/norm/gates until baseline parity and per-component sensitivity measurements exist."
+    ]
+  },
+  "q4_4_harvesting": {
+    "checklist_source_revisions": {
+      "mistralrs-core/": {
+        "repository": "EricLBuehler/mistral.rs",
+        "commit": "3de766de0d2742f8362eef532d76f2be354bf9aa",
+        "license": "MIT"
+      },
+      "conversion/": {
+        "repository": "ggml-org/llama.cpp",
+        "commit": "59b716523f1ba73be12a9f0f51eb4c072b7fa523",
+        "license": "MIT"
+      }
+    },
+    "adoption_checklist": [
+      {
+        "id": "gguf_hash_metadata",
+        "source_refs": [
+          {
+            "path": "mistralrs-core/src/gguf/qwen4exp.rs",
+            "symbols": [
+              "ple_hash",
+              "u64_array"
+            ]
+          },
+          {
+            "path": "conversion/qwen4exp.py",
+            "symbols": [
+              "set_gguf_parameters",
+              "_read_hash_constants"
+            ]
+          }
+        ],
+        "local": [
+          "ngram.rs:Layout::from_gguf_metadata"
+        ],
+        "disposition": "reuse_covered",
+        "review": "Keep the Candle U32 geometry and U64 arrays. Retain the external logical row limit and verify tensor presence through the split directory.",
+        "contract": "Released qwen4exp CPU metadata; exact U64 hash buffers and independently admitted table geometry.",
+        "proof": "The shipped tensor-free Q4_K_M first shard matches pinned Transformers hash IDs and synthetic type/refusal fixtures.",
+        "evidence_status": "component_tested"
+      },
+      {
+        "id": "native_gguf_bindings",
+        "source_refs": [
+          {
+            "path": "mistralrs-core/src/gguf/qwen4exp.rs",
+            "symbols": [
+              "synthesize_config",
+              "build_qwen4exp_bindings",
+              "bind_shifted_norm",
+              "bind_merged_projections"
+            ]
+          },
+          {
+            "path": "conversion/qwen4exp.py",
+            "symbols": [
+              "modify_tensors",
+              "set_gguf_parameters"
+            ]
+          }
+        ],
+        "local": [
+          "config.rs",
+          "serial_files.rs",
+          "gdn_qkv.rs",
+          "q8.rs"
+        ],
+        "disposition": "adapt_rust",
+        "review": "Select the Rust binder as the next persisted-load donor. Translate names, merged row groups and GDN head ordering through Candle types. Apply the stored 1+w convention once. Keep tied and explicit output as separate admission cases.",
+        "contract": "Pinned qwen4exp aliases and actual checkpoint tensor inventory. Read exact named dtype/shape, preserve released GDN head groups and select validated packed roles explicitly.",
+        "proof": "A tiny multi-part package and one authenticated real projection must match pinned converter/readback and publisher operands before a real packed CPU replay.",
+        "evidence_status": "inspected"
+      },
+      {
+        "id": "ple_storage",
+        "source_refs": [
+          {
+            "path": "mistralrs-core/src/vision_models/qwen4_exp/ple.rs",
+            "symbols": [
+              "table_source",
+              "host_embeddings",
+              "rollback",
+              "verify_hash_buffers"
+            ]
+          },
+          {
+            "path": "conversion/qwen4exp.py",
+            "symbols": [
+              "set_gguf_parameters",
+              "modify_tensors"
+            ]
+          }
+        ],
+        "local": [
+          "ngram.rs",
+          "ple_rows.rs",
+          "ple.rs",
+          "serial_files.rs"
+        ],
+        "disposition": "adapt_rust",
+        "review": "Reuse existing explicit native shard validation. Adopt lazy packed row access through the logical row boundary and translate GGUF layer 1 to HF layer 2. Require the complete pinned part inventory.",
+        "contract": "Complete split directory, 128-wide released rows, bounded ranges, IQ4_NL block stride, exact hash/EOS state and atomic convolution rollback.",
+        "proof": "Reject missing and duplicated parts, offsets and past-end rows. Compare selected packed rows to the same llama.cpp rows, then test chunked/reset readback and resident memory.",
+        "evidence_status": "inspected"
+      },
+      {
+        "id": "qsa_cpu_state",
+        "source_refs": [
+          {
+            "path": "mistralrs-core/src/vision_models/qwen4_exp/qsa.rs",
+            "symbols": [
+              "forward_unpaged",
+              "forward_paged",
+              "selection_mask",
+              "mode_is_dense_until_the_budget_is_exceeded"
+            ]
+          }
+        ],
+        "local": [
+          "qsa.rs",
+          "attention.rs",
+          "serial.rs"
+        ],
+        "disposition": "reuse_covered_and_translate_regression",
+        "review": "Use existing Candle state and deterministic ordering. Translate complete and incomplete group controls and reopened-block regressions. Keep Candle's explicit secondary block-ID key.",
+        "contract": "16 query heads, 2 KV heads, width 256, four indexer heads of width 128. Selection keeps complete-group IDs in Candle's tie order with an independent incomplete tail.",
+        "proof": "Pinned publisher/llama.cpp aligned inputs; compare exact selected IDs, tail and rebuilt caches at 2048\u20132053, particularly the first dropped complete group at 2052.",
+        "evidence_status": "source_inspected_existing_cpu_components_tested"
+      },
+      {
+        "id": "qwen4_cuda_ple_qsa",
+        "source_refs": [
+          {
+            "path": "mistralrs-core/src/cuda/qwen4_exp.cu",
+            "symbols": [
+              "qwen4_ple_hash",
+              "qwen4_ple_hist_update",
+              "qwen4_ple_gate",
+              "qwen4_ple_conv",
+              "qwen4_qsa_aux_write",
+              "qwen4_qsa_finalize",
+              "qwen4_qsa_select",
+              "qwen4_qsa_attention"
+            ]
+          },
+          {
+            "path": "mistralrs-core/src/cuda/qwen4_exp.rs",
+            "symbols": [
+              "ple_hash",
+              "ple_gate",
+              "ple_conv",
+              "qsa_aux_write",
+              "qsa_finalize",
+              "qsa_select",
+              "qsa_attention"
+            ]
+          },
+          {
+            "path": "mistralrs-core/src/cuda/qwen4_exp_tests.rs",
+            "symbols": [
+              "qsa_reopened_block_matches_fresh_prefill",
+              "qsa_scored_topk_graph_ignores_poisoned_unused_pages_across_requests"
+            ]
+          }
+        ],
+        "local": [
+          "candle-core CUDA tensor operations",
+          "candle-kernels",
+          "ple.rs",
+          "qsa.rs",
+          "attention.rs",
+          "serial.rs"
+        ],
+        "disposition": "port_cuda_after_cpu",
+        "review": "Port ordinary kernels before cuTile or graph capture. Rework stream ownership, typed contiguous buffers and in-place updates for Candle's transactional state. Keep the app scheduler and page framework outside Candle.",
+        "contract": "Qualify BF16/F32/index dtypes, physical layouts and capacities, released 16Q/2KV geometry, exact tokens/selection IDs and state lifetime. Donor graph test uses 24Q/one indexer head.",
+        "proof": "Windows 4090 components on matched CPU inputs, reopened blocks, unused pages, cutoff ties, 2048\u20132053 and prefill/decode/reset/rollback. Then qualify connected GPU tolerances and measured hybrid residency.",
+        "evidence_status": "inspected_cuda_held"
+      }
+    ],
+    "released_gguf_reference": {
+      "repository": "ggml-org/Qwen4-35B-A3B-GGUF",
+      "revision": "06c1bf24df22f0045948928730f4ac8169a81f30",
+      "license": "Apache-2.0",
+      "card_url": "https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/blob/06c1bf24df22f0045948928730f4ac8169a81f30/README.md",
+      "llama_cpp_admission": {
+        "pull_request": "https://github.com/ggml-org/llama.cpp/pull/33626",
+        "merge_commit": "74e7f44650e264c311e777cd894e24f9847dc050",
+        "license": "MIT",
+        "license_git_blob_sha": "e7dca554bcb802f98408383a864404e3aa4eacca",
+        "license_url": "https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/LICENSE"
+      },
+      "gguf_writer": {
+        "path": "gguf-py/gguf/gguf_writer.py",
+        "git_blob_sha": "ba7e4c7737e8b3a083a8ff5937b401d82893ec12",
+        "url": "https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/gguf-py/gguf/gguf_writer.py"
+      },
+      "q4_k_m_files": [
+        {
+          "path": "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf",
+          "bytes": 10948032,
+          "declared_sha256": "3541f3a49fa532033534566924d059f408365636fb0bb7e43743e3a1868e972c",
+          "verified_here": "metadata_only_file"
+        },
+        {
+          "path": "Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf",
+          "bytes": 27989660224,
+          "declared_sha256": "5adee87dac6970b651dae0221d822f8ffbe99f3dbd49b9f654c750ae091a0634",
+          "verified_here": "publisher_declaration"
+        },
+        {
+          "path": "Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf",
+          "bytes": 4897230240,
+          "declared_sha256": "70d8ede707bb6c36bdd91c3d728b76378e61a991177cdcc7b65bee70dde5f5e7",
+          "verified_here": "publisher_declaration"
+        }
+      ],
+      "header_witness": "Shard 1 has zero tensors and 63 metadata keys. PLE layers are zero-based I32 (layer 1 is HF layer 2). Order, heads and hash EOS are U32; hash arrays are U64. Candle read this exact file and matched the pinned publisher hash IDs.",
+      "release_policy": "The pinned card lists Q8_0, Q4_K_M and Q2_K text profiles, IQ4_NL PLE rows, BF16 hyper-connections, a Q8_0 projector and separate MTP sidecars. The card associates the imatrix with Q2_K gate/up experts.",
+      "measurement_boundary": "Header proof only. No tensor payload was acquired and no integrated llama.cpp inference or reported KL improvement was reproduced."
+    },
+    "gaps": [
+      {
+        "classification": "reuse_candle",
+        "capability": "CPU text graph, BF16 layer repairs, tokenizer, cache and transactional reset",
+        "action": "Reuse the existing Candle model, serial, tokenizer, GDN, attention, MoE and PLE owners. Keep publisher traces as semantic acceptance and finish layer 29 plus the separate layer-15 split-tail trace."
+      },
+      {
+        "classification": "reuse_candle",
+        "capability": "PLE hash and bounded row access",
+        "action": "Reuse ngram::Layout and existing EOS/chunk/reset fixtures. Retain current BF16 Safetensors row reads as an independent storage path."
+      },
+      {
+        "classification": "reuse_candle",
+        "capability": "Packed Q8 CPU projections",
+        "action": "Reuse Candle GGUF/QTensor readers and Qwen4 q8 bindings. The released serial session dispatches 40 Q8 shared-down matmuls per forward with temporary packing. Next qualify persisted packing, then expand to scale/role-bound routed experts and output."
+      },
+      {
+        "classification": "adapt_rust",
+        "capability": "GGUF PLE hash metadata and layer binding",
+        "action": "The metadata-to-Layout adapter is implemented and tested. Next admit zero-based PLE layer IDs, convolution geometry and the actual split-directory IQ4_NL row tensor; keep table reads bounded."
+      },
+      {
+        "classification": "adapt_rust",
+        "capability": "GGUF model binding and tensor geometry",
+        "action": "Use mistral.rs qwen4exp.rs to map tied/explicit output, merged projections, GDN head layout, shifted norms, and shared/routed experts. Build a tiny multi-part directory + readback fixture with Candle-owned readers before loading real weights."
+      },
+      {
+        "classification": "adapt_rust",
+        "capability": "Sparse scheduling and state orchestration",
+        "action": "Compare unpaged and paged paths, preserve completed-group selection, partial tail, checkpoint rollback and cache position. Use local QSA and serial primitives before considering a page-table backend."
+      },
+      {
+        "classification": "translate_compare",
+        "capability": "Integrated released Q4_K_M behavior and precision policy",
+        "action": "Use the pinned llama.cpp integration and exact three GGUF parts as an independent CPU trace. Compare one-shard versus separate compatible PLE loading, selected rows, cache and actual token IDs. Compare quantized runs against their matching baseline; retain HF for BF16 semantics."
+      },
+      {
+        "classification": "translate_compare",
+        "capability": "CUDA optimization and other backends",
+        "action": "After correctness, compare vLLM and SGLang host PLE, fused projection/norm/RoPE/cache and overlap designs. Gate Metal independently. ik_llama.cpp and Halocline are source leads only; their reported profiles do not establish Windows RTX 4090 performance."
+      },
+      {
+        "classification": "port_cuda_and_qualify",
+        "capability": "PLE and QSA CUDA primitives",
+        "action": "Qualify hash/history, gate/convolution, raw key/RoPE cache writes, compressed-key construction, top-k and sparse attention in that order on Candle-controlled buffers. Replay reopened block, unused pages, ties, partial tails, resets and released indexer/GQA geometry before hybrid execution."
+      },
+      {
+        "classification": "port_cuda_and_qualify",
+        "capability": "GDN, packed MoE and memory pressure",
+        "action": "Use existing Candle device kernels and upstream selective GDN/expert offload references after CPU parity. Measure packed expert residency, conversion, transfers and cache separately before fused scheduling."
+      },
+      {
+        "classification": "upstream_failure_regression",
+        "capability": "Sparse cutoff ties and tentative cache commits",
+        "action": "Reuse Candle's older-group tie rule in repeated device fixtures (llama.cpp #28497). Carry a synthetic tentative-state rollback invariant for GDN/QSA/PLE before accepting MTP (#33673)."
+      },
+      {
+        "classification": "translate_compare",
+        "capability": "Vision and MTP optional profiles",
+        "action": "Treat the published projector and MTP parts as separate contracts. Compare admitted projector preprocessing/embeddings and speculative commit/reset to pinned references in separate gates."
+      },
+      {
+        "classification": "original_research",
+        "capability": "Compression, recovery and edge efficiency",
+        "action": "Measure the quality and memory frontier for scoped Q8/Q6/Q4 baselines, then trial one role/block at a time with Prism formats and GenUni recovery. Keep held-out quality, throughput and packed CPU/CUDA residency tied to each candidate."
+      }
     ]
   },
   "llama_cpp": {

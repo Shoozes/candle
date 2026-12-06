@@ -25,7 +25,15 @@ impl LayerZero {
         if max_tokens == 0 {
             bail!("qwen4 GGUF GDN: token limit must be positive")
         }
-        let (mut parts, _) = gguf_split::open(paths)?;
+        let (parts, _) = gguf_split::open(paths)?;
+        Self::from_split(parts, max_weight_bytes, max_tokens)
+    }
+
+    pub(super) fn from_split(
+        mut parts: Parts,
+        max_weight_bytes: usize,
+        max_tokens: usize,
+    ) -> Result<Self> {
         let attention = Recurrent::open(&mut parts, 0, max_weight_bytes)?;
         let metadata = &parts[0].1.metadata;
         let vocab = match metadata.get("tokenizer.ggml.tokens") {
@@ -82,6 +90,11 @@ pub struct State<'a> {
 }
 
 impl State<'_> {
+    #[cfg(test)]
+    pub(super) fn cache_tensors(&self) -> (&Tensor, &Tensor) {
+        self.attention.cache_tensors()
+    }
+
     /// Return the wide residual with the causal mixer contribution applied.
     pub fn forward(&mut self, tokens: &[u32]) -> Result<Tensor> {
         self.forward_through(tokens, |_, residual| Ok(residual))

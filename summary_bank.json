@@ -599,6 +599,23 @@
         "candle-transformers/src/models/lfm2_vl/weights/safetensors.rs"
       ]
     },
+    "workflow__qwen4_compression_eval": {
+      "description": "Qwen4 frozen calibration and held-out text evaluation, native BF16 capture verification, and matched-history logit comparisons. Open feature__qwen4 for the owning queue and retained packet.",
+      "status": "active",
+      "paths": [
+        "tools/qwen4/eval_packet.py",
+        "tools/qwen4/test_eval_packet.py"
+      ]
+    },
+    "workflow__qwen4_upstream": {
+      "description": "Pinned Qwen4 donor implementations, releases, licenses, regression discoveries and adoption checks.",
+      "status": "active",
+      "paths": [
+        "docs/qwen4/upstream-reuse.json",
+        "docs/qwen4/DISCOVERIES.md",
+        "docs/qwen4/SOURCES.md"
+      ]
+    },
     "workflow__reference_fixtures": {
       "description": "Pinned source identities, config inspection, deterministic fixture exporters, bundle helpers, and focused fixture tests.",
       "status": "active",
@@ -1214,19 +1231,17 @@
       ]
     },
     "feature__qwen4": {
-      "description": "Qwen4-35B-A3B status, pinned metadata and PLE foundation. Open workflow__qwen4_checkpoint_roles for intake. Open feature__qwen4_ple_layer for PLE and workflow__qwen4_gguf_ple for the n-gram oracle. Open feature__qwen4_tiny_cpu, feature__qwen4_attention or feature__qwen4_tokenizer for local synthetic CPU and text-encoding proof.",
+      "description": "Qwen4-35B-A3B status, pinned metadata and PLE foundation. Use workflow__qwen4_upstream for discoveries and reference sources.",
       "status": "active",
       "paths": [
         "candle-transformers/src/models/qwen4/mod.rs",
         "candle-transformers/src/models/qwen4/ngram.rs",
         "candle-transformers/src/models/qwen4/ngram_tests.rs",
+        "candle-transformers/src/models/qwen4/ple_rows.rs",
         "candle-transformers/src/models/qwen4/ple_rows_tests.rs",
-        "docs/qwen4/DISCOVERIES.md",
-        "docs/qwen4/SOURCES.md",
         "docs/qwen4/STATUS.md",
         "docs/qwen4/TODO.md",
         "docs/qwen4/sources.lock.json",
-        "docs/qwen4/upstream-reuse.json",
         "tests/fixtures/qwen4/README.md",
         "tests/fixtures/qwen4/checkpoint-config.json",
         "tests/fixtures/qwen4/checkpoint-ple-constants.json",
@@ -1234,7 +1249,7 @@
       ]
     },
     "feature__qwen4_ple_layer": {
-      "description": "Qwen4 CPU grouped RMSNorm, gated residual, PLE projection and convolution, exact reference fixtures and transactional state. Open workflow__qwen4_gguf_ple for packed rows. Open feature__qwen4_moe for the shared BF16 projection.",
+      "description": "Qwen4 CPU grouped RMSNorm, gated residual, PLE projection and convolution, and reference fixtures. Open feature__qwen4 for the queue and workflow__qwen4_gguf_ple for packed rows.",
       "status": "active",
       "paths": [
         "candle-transformers/src/models/qwen4/mod.rs",
@@ -1244,7 +1259,6 @@
         "candle-transformers/src/models/qwen4/ngram.rs",
         "candle-transformers/src/models/qwen4/ple_rows.rs",
         "docs/qwen4/STATUS.md",
-        "docs/qwen4/TODO.md",
         "docs/qwen4/SOURCES.md",
         "tests/fixtures/qwen4/README.md",
         "tests/fixtures/qwen4/ple-layer-golden.json",
@@ -1280,11 +1294,12 @@
       ]
     },
     "workflow__qwen4_gguf_prefix": {
-      "description": "Qwen4-Exp GGUF eight-block CPU prefix, indexed attention, bounded packed expert reads and transactional caches. Open feature__qwen4 for the verified scope and next gate.",
+      "description": "Qwen4-Exp authenticated forty-block GGUF CPU decoder, aggregate memory admission, packed expert reads and QSA rollback. Use workflow__qwen4_gguf_ple for retained file and PLE reads and workflow__qwen4_gguf_text for the output head.",
       "status": "active",
       "paths": [
         "candle-transformers/src/models/qwen4/gguf_moe.rs",
         "candle-transformers/src/models/qwen4/gguf_prefix.rs",
+        "candle-transformers/src/models/qwen4/gguf_prefix_memory.rs",
         "candle-transformers/src/models/qwen4/gguf_prefix_tests.rs",
         "candle-transformers/src/models/qwen4/gguf_qsa.rs",
         "candle-transformers/src/models/qwen4/gguf_qsa_tests.rs",
@@ -1310,7 +1325,7 @@
       ]
     },
     "feature__qwen4_gdn": {
-      "description": "Qwen4 CPU Gated DeltaNet, causal QKV convolution, grouped recurrence, output gate, bounded independent caches and pinned reference traces. Open workflow__qwen4_gguf_gdn for GGUF and feature__qwen4 for status.",
+      "description": "Qwen4 CPU Gated DeltaNet, causal QKV convolution, grouped recurrence, output gate and cache proof. Open workflow__qwen4_gguf_gdn for GGUF and feature__qwen4 for status.",
       "status": "active",
       "paths": [
         "candle-transformers/src/models/qwen4/gdn_prefill.rs",
@@ -1383,7 +1398,7 @@
       ]
     },
     "workflow__qwen4_serial_cpu": {
-      "description": "Qwen4 staged CPU weights, released shard admission, transactional caches and bounded BF16 and persisted layer-39 Q8_0 prompt-to-answer generation.",
+      "description": "Qwen4 staged CPU weights, released shard admission, transactional caches and bounded BF16 prompt-to-answer generation.",
       "status": "active",
       "paths": [
         "candle-transformers/src/models/qwen4/config.rs",
@@ -1447,6 +1462,16 @@
         "candle-transformers/src/models/qwen4/q8_routed_probe_tests.rs",
         "tools/qwen4/inventory.py",
         "tests/fixtures/qwen4/checkpoint-ple-constants.json"
+      ]
+    },
+    "workflow__qwen4_gguf_text": {
+      "description": "Qwen4-Exp GGUF output mixer, packed vocabulary head and CPU generation integration. Open workflow__qwen4_gguf_prefix for decoder admission, feature__qwen4_ple_layer for shared mixer arithmetic, and feature__qwen4_tokenizer for the pinned tokenizer.",
+      "status": "active",
+      "paths": [
+        "candle-transformers/src/models/qwen4/gguf_text.rs",
+        "candle-transformers/src/models/qwen4/serial.rs",
+        "candle-examples/examples/qwen4/main.rs",
+        "docs/qwen4/GGUF_CPU_REPLAY.md"
       ]
     }
   },

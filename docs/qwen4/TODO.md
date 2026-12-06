@@ -1,10 +1,13 @@
 # Qwen4 implementation queue
 
-The goal is correct Candle inference for the selected Qwen4-35B-A3B checkpoint,
-followed by measured backend and low-bit profiles. Ternary training/conversion
-is a later experiment against an established teacher and runtime baseline.
-The [status](STATUS.md) is authoritative for completed evidence; source work
-must not be reported as native qualification.
+Qualify Qwen4-35B-A3B inference, backends and low-bit profiles. Ternary
+experiments follow a verified teacher and runtime. [Status](STATUS.md)
+records completed qualification.
+
+The published GGUF CPU prefix reaches block 7 on `3880cc39`. The local
+Q4_K_M CPU text path reaches bounded prompt generation.
+[Status and proof](STATUS.md#bounded-gguf-cpu-prompt-to-answer).
+[Next CPU batch](#next-cpu-batch-integrate-the-reviewed-qwen4-cpu-patch).
 
 ## Q4-3: Tiny complete CPU model and tokenizer
 
@@ -181,6 +184,87 @@ The forced-state and forced-output controls stay in scratch. After the
 layer-4 substitution, `5+1` decode first diverges again at layer 5. Its
 input is exact and 1,197 mixer values differ. [Windows CPU cache and attention receipt](D:/Compact_Evidence/candle/runs/qwen4-cache-attention-20261204/closeout.json).
 
+### Native split-prefill control at `70d1353a`
+
+The preceding visible row first changes in layer 6 at the shared-expert
+down projection. On identical publisher inputs the ordered reducer removes
+the residual mismatch at column 5558. The routed-down differences do not
+contribute to that row's residual. Applying ordered shared down and indexed
+output projection makes the two causal rows at layer 7 bit-exact. The
+connected `3+2+1` position-1 error falls from 0.451171875 to
+0.28125 and its schedule maximum
+falls to 0.3203125. All six tokens, including 198
+fifth, the layer-0 witness and exact reset pass on both schedules.
+On `5+1` the fifth-position logits for 198 and 3296 are tied. The
+existing top-token rule selects 198.
+
+The candidate stays in scratch because `5+1` cached decode increases the
+schedule maximum from 0.625 to 1. Keeping
+the established single-row projection order reproduces the same logits.
+Ordering the separate layer-5 mix-down removes its matched-input prefill
+difference, but the connected maxima are
+0.9375 and 0.453125.
+The shared-down-only control loses token 198 at the fifth position.
+All model Jobs stayed below the 5 GiB cap. [Windows matched-input and connected CPU proof](D:/Compact_Evidence/candle/runs/qwen4-layer7-split-prefill-20261204/closeout.json).
+
+### Native cached-decode control at `70d1353a`
+
+With identical publisher input and cache, layer 5 now matches bit-for-bit.
+Its cached key normalization matches the reference, and recurrent prediction
+and readout add FP32 partial sums in 16-row panels. Using the same key
+normalization in prefill also makes the layer-5 mixer exact with Candle's own
+cache. Both connected layer-7 rows remain exact. The layer-5 mixer matched on
+both connected schedules. The one-row routed down projection, using the
+publisher's accumulation order, also restores the layer-5 residual. [Windows cached-decode proof](D:/Compact_Evidence/candle/runs/qwen4-layer5-cached-decode-20261204/closeout.json).
+
+The combined candidate's maximum logit errors were 0.3984375 on
+`5+1` and 0.5625 on `3+2+1`. Both schedules kept all six top tokens
+and selected 198 fifth. The existing tie rule selected 198 on `5+1`.
+The layer-0 witness and bit-exact reset passed under the 5 GiB cap.
+The combined runtime candidate stays in scratch because `3+2+1` exceeded
+its 0.451171875 bound.
+
+### Layer-6 cached-decode control at `70d1353a`
+
+The identical layer-6 decode row produced 792 BF16 mixer differences with
+Candle's prefix cache. Swapping ShortConv alone left 561, swapping recurrent
+state alone left 722, and swapping both removed all differences. Replaying
+publisher prefill rows through Candle also produces the exact BF16 mixer.
+
+The first causal prefix difference is one rounded layer-5 mix-down value.
+Publisher-order mix-down reduced the connected mixer differences to 365.
+Publisher-order routed down projection removed the remaining layer-5 residual
+difference. The selected candidate has exact layer-5 and layer-6 cached
+mixers with Candle's own cache. The layer-7 causal rows, layer-0 witness, and
+byte-exact reset passed under 5 GiB. [Windows layer-6 proof](D:/Compact_Evidence/candle/runs/qwen4-layer6-cached-decode-20261205/closeout.json).
+
+`5+1` selected 198 fifth with max logit error 0.4921875 against 0.625.
+`3+2+1` selected 198 fifth with max logit error 0.640625 against 0.451171875.
+
+The candidate remains in scratch while the connected gate is open.
+
+### Layer-12 split-decode control at `70d1353a`
+
+The layer-12 split-decode input is bit-exact. With Candle's earlier prefix,
+its cached mixer differs at 1,034 values. Swapping convolution alone leaves
+988 differences, and swapping recurrence alone leaves 713. Both publisher
+cache members restore exact output. Replaying publisher prefill rows also
+restores the mixer using Candle's own cache.
+
+Layer 11's BF16 input projections account for the largest causal prefill
+difference. Matching their accumulation order fixes the layer-11 mixer
+on the publisher inputs and reduces the connected layer-12 discrepancy
+to 859 values. A separate layer-9 prefill test isolates the remaining
+residual difference to the routed down projection. Full prefill also
+requires the publisher-order layer-9 attention mix-down. The candidate closes the split mixer with Candle's own cache. [Windows layer-12 proof](D:/Compact_Evidence/candle/runs/qwen4-layer12-split-decode-20261205/closeout.json).
+
+The maximum logit errors were 0.25 on `5+1` and
+0.46875 on `3+2+1`. Both schedules kept all six top tokens and selected 198 fifth.
+Both schedules preserved the layer-5/6 cached mixers, layer-7 causal rows,
+the layer-0 witness, and byte-exact reset under 5 GiB.
+
+The combined runtime candidate remains in scratch while the connected gate is open.
+
 ### Layer-15 Windows CPU probe
 
 The retained layer-12 candidate preserves all six top tokens and exact reset.
@@ -197,7 +281,30 @@ The layer-14-only control returned `5+1` peak 0.5625, fifth token 198. `3+2+1` p
 Both experiments preserved the layer-0 witness and exact reset.
 The experimental runtime patches stay in scratch while the frozen CPU gate is open.
 
-### Qualified Windows CPU profiles
+### Layer-22 prefill control at `17b1df7a`
+
+On identical publisher inputs, position 1's attention tensor matches bit
+for bit. The gated RMSNorm variance reduction changes one BF16 value and
+leaves 69 differences after the output projection. The publisher's reduction
+order over complete lane groups restores the exact layer-22 prefill mixer
+and residual at position 1. The existing whole-tile admission remains for
+hyper-connections. The short-head path has a 128-element regression test.
+[Windows layer-22 receipt](D:/Compact_Evidence/candle/runs/qwen4-layer22-prefill-20261205/closeout.json).
+
+The layer-22-only control met the two whole-logit limits with peaks of
+0.458984375 and 0.34375. Both runs selected 3296 fifth. Turning off the
+new reduction on the second split chunk gave identical outputs and caches
+in a matched replay. Full tensors locate the first subsequent prefill
+difference at layer 23. Its ordered input projections make the matched
+split mixer exact.
+
+`5+1` peak 0.3125, fifth token 198. `3+2+1` peak 0.375, fifth token 3296.
+The layer-0 cache witness and byte-exact reset passed under 5 GiB.
+
+This layer-22-only candidate did not close the fifth-token guard. The later
+BF16 replay below closed it for both tested schedules.
+
+### BF16 connected replay and initial Q8 qualification
 
 **Done locally:** The arithmetic/storage repair reproduced the accepted BF16
 profile byte-for-byte and executed 40 native packed shared-down matmuls per
@@ -233,6 +340,20 @@ native matmul per forward. The text and EOS matched the BF16 prompt at all
 three decisions. Maximum absolute logit error was 0.125. The same-size
 tampered package failed before shard access.
 [Windows receipt](D:/Compact_Evidence/candle/runs/qwen4-persisted-shared-down-20261205/closeout.json).
+
+### Upstream implementation harvesting
+
+**Done locally:** The Qwen4-Exp GGUF hash adapter reuses Candle's PLE layout
+and validates U32 geometry and exact U64 arrays. The independent Q4_K_M
+release's metadata-only first part matched the publisher hash IDs. The
+[source map](upstream-reuse.json) pins the Rust/CUDA sources, licenses, the
+three release files and the per-operation reuse decisions.
+
+The [adoption checklist](upstream-reuse.json) names the upstream symbols,
+Candle ownership, compatibility constraints and independent proof for each
+selected port. Start persisted loading with the Rust binding transformations
+and llama.cpp conversion cross-checks. Use Candle's existing deterministic
+tie and cache-commit rules for QSA.
 
 **Done locally:** The Qwen4-Exp CPU reader admits the split directory, binds
 the zero-based PLE layer and convolution geometry, and decodes only requested
@@ -310,34 +431,107 @@ refusal. A model-free bounded-selection control covers an older pool
 falling outside the token budget.
 [Windows QSA proof](D:/Compact_Evidence/candle/runs/qwen4-gguf-qsa-20261205/verification.json).
 
-**Done locally:** The eight-block Q4_K_M prefix matched pinned ggml
-through layers 4–7 for `6`, `5+1`, and `3+2+1`. The residuals were
-bit-exact, the ordered routing and weights matched, and cache reset
-and continuation after a layer-7 expert-budget refusal were exact.
-[Windows CPU proof](D:/Compact_Evidence/candle/runs/qwen4-gguf-layers4-7-20261205/verification.json).
+**Published at `3880cc39`:** The eight-block Q4_K_M prefix matched pinned
+ggml through layers 4–7 for `6`, `5+1`, and `3+2+1`. The residuals, ordered
+routes and weights matched bit-for-bit. Reset and continuation after
+a layer-7 expert-budget refusal were exact.
+[Windows CPU proof](D:/Compact_Evidence/candle/runs/qwen4-gguf-layers4-7-20261205/verification.json)
+· [Guarded publication receipt](D:/Compact_Evidence/candle/runs/qwen4-gguf-layers4-7-publish-20261205/publication-closeout.json).
 
-**Next GGUF batch:** Extend the prefix through recurrent layers 8–10
-and indexed attention at layer 11. Authenticate the weight spans against
-the [pinned topology](D:/Compact_Evidence/candle/runs/qwen4-gguf-moe-20261205/text-topology.json).
-Under the 5 GiB Windows CPU Job cap, repeat the same three schedules
-against pinned ggml. Done when the new per-layer residuals and ordered
-routing pass their existing gates, and reset and refusal recovery
-preserve the checked caches exactly. If residuals diverge, compare the
-first mismatching operation on identical inputs before changing the
-arithmetic. Whole-model logits, CUDA, vision and MTP have separate gates.
+**Done locally:** Prefix-wide context admission refuses excess before
+file reads. Optimized Windows CPU proof covers rollback after tentative
+updates at layers 3 and 7, exact continuation and reset, and an unchanged
+six-token parity result. The receipt records fixed weights, caches,
+temporary experts, packed reads and measured Job peak.
+[Admission and rollback proof](D:/Compact_Evidence/candle/runs/qwen4-gguf-prefix-admission-20261205/verification.json).
+
+**Done locally:** Layers 8–11 passed the three six-token schedules on the
+pinned Q4_K_M split under the 5 GiB Windows CPU Job cap. The residuals,
+expert IDs and weights matched pinned ggml exactly. Main KV, index pools
+and raw tails passed independent checks at 3, 7 and 11. Early refusal
+attempted zero reads. The post-attention layer-11 refusal preserved all
+live state and reset and continuation were exact.
+[Qualification and memory receipt](D:/Compact_Evidence/candle/runs/qwen4-gguf-layers8-11-20261205/verification.json).
+
+**Done locally:** The released layer-11 QSA component matched ggml's
+selection membership and padding at all eight cached decode positions
+from 2,045 through 2,052. Both omitted group 104 at the cutoff. Cache
+checks passed, and decode attention output had zero measured error under
+the 5 GiB Windows CPU cap. [QSA cutoff proof](STATUS.md#released-qsa-selection-limit).
+
+**Done locally:** The CPU prefix authenticates its retained files.
+Fixtures passed early wrong-pin refusal and sparse PLE, embedding and
+expert readback after path replacement. The authenticated layer-11
+control retained exact CPU parity and reset.
+[Authentication proof](STATUS.md#authenticated-gguf-split-handles).
+
+**Done locally:** Aggregate admission rejected overflow and a one-byte
+shortfall before weight loading. The authenticated layer-11 replay
+passed with a seven-position sequence ceiling and a six-token chunk.
+[CPU memory proof](STATUS.md#aggregate-gguf-cpu-memory-admission).
+
+**Done locally:** The pinned CPU decoder matched through block 39 on
+all three six-token schedules. All ten QSA cache checks, reset and
+rollback at block 39 passed under the 5 GiB Windows CPU Job cap.
+[Decoder qualification](STATUS.md#forty-block-gguf-cpu-decoder).
+
+**Done locally:** The released Q4_K_M output mixer and Q8_0 vocabulary
+projection matched all 18 ggml rows bit-for-bit. The Windows CPU example
+passed EOS, budget stop, early context refusal and exact reset under
+the 5 GiB cap. [Text qualification](STATUS.md#bounded-gguf-cpu-prompt-to-answer).
+
+**Done locally:** The Windows CPU Q4_K_M example passed the 32-, 128-,
+and 256-position requests with exact reset and complete decision-logit
+readback under the 5 GiB Job cap. The 257-position control was refused
+before GGUF access. The receipt records load, first and warm prefill,
+cached decode, reset, expert payload reads and peak memory.
+[Context qualification](STATUS.md#windows-cpu-gguf-context-profile).
+
+**Done locally:** The persisted layers 38 and 39 shared-down packages
+passed packed readback and native dispatch on the Windows CPU example.
+The three frozen prompts measured full output rows at 6
+matched-input decisions against BF16. Reset and early refusal passed
+under the 5 GiB Job cap.
+[Two-layer qualification](STATUS.md#persisted-layers-38-and-39-shared-down-on-windows-cpu).
+
+**Done locally:** The Qwen4 compression packet binds six new BF16 teacher
+captures and three retained lifecycle controls to separate frozen splits,
+publisher prompt IDs and quality rules. The BF16 held-out score was 2/3.
+[Evaluation qualification](STATUS.md#frozen-cpu-compression-evaluation).
+
+**Done locally:** Both packed CPU profiles were compared on calibration
+and Q4_K_M was frozen before held-out. It failed the held-out
+gate at 2/3 correct. [CPU compression comparison](STATUS.md#packed-cpu-compression-comparison).
+
+### Localized held-out regression
+
+**Done locally:** The aligned llama.cpp reference reproduces token 16
+on the first decision of the exposed 28-token subtraction prompt. BF16
+selects 22. The frozen Q4_K_M quality gate remains failed. Full-row
+Candle/reference error is 6.3371, so longer-prompt runtime parity is open.
+The AVX2 generic BF16 dot and fused four-tap ShortConv restore exact
+control on all 40 residuals and 1,489,920 logits.
+[Independent Windows CPU proof](D:/Compact_Evidence/candle/runs/qwen4-heldout-reference-20261205/avx2-control/fma-control/decision-witness/verification.json).
+
+### Longer-prompt PLE convolution
+
+**Done locally:** FP64 accumulation repairs layer-1 GGUF PLE at token 6,
+where the third dilated BF16 tap first contributes. The fresh 30-token
+run matches top ID 550 after reset and 990/1,200 block rows. The six-token
+control stays exact. Maximum logit error fell from 4.2300 to 1.9330.
+[Local proof](D:/Compact_Evidence/candle/runs/qwen4-long-prompt-parity-20261205/ple-fix/verification.json).
 
 ### GGUF attention precision
 
-**Verified on Windows CPU:** Match pinned ggml RoPE rounding and masked reduction.
+**Done locally:** Match pinned ggml RoPE rounding and masked reduction.
 Layer-27 parity, all final logits at 30 tokens, six-token logits and exact
 reset pass under 5 GiB with the local PLE repair. [Windows CPU proof](D:/Compact_Evidence/candle/runs/qwen4-long-prompt-parity-20261205/qsa-fix/verification.json).
 
-### Next CPU batch: Bind full GGUF source
+### Next CPU batch: Integrate the reviewed Qwen4 CPU patch
 
-Isolate the full decoder and PLE changes on the published base. Done when
-a reviewed CPU source candidate reproduces six- and 30-token logits,
-routing and exact reset under 5 GiB. Keep CUDA on hold. Use fresh quality
-cases for any new compression candidate.
+The review fix binds one packed profile per verdict. After approval,
+integrate the exact patch in the original checkout and preserve owner
+edits. Hold CUDA and publication.
 
 ### Follow-on gates
 
@@ -346,11 +540,11 @@ gate checks early collision refusal, failed-run cleanup, a racing writer,
 and exact readback and reset on the pinned packed layer.
 [Capture and reset receipt](D:/Compact_Evidence/candle/runs/qwen4-logit-record-closeout-20261205/capture-proof.json).
 
-Extend persisted Q8 CPU proof only after selecting a layer set and pinning
-its package identity. Compare multiple prompt decisions against the BF16
-profile, including context boundaries and exact reset. Use the recorded
-shard load, prefill and decode costs for a separate context expansion.
-Evaluate Q6 and Q4 after the Q8 CPU baseline.
+**Done locally:** The fixed layer-39 Windows CPU profile matched BF16 across
+six decisions on three prompts. Both modes passed budget stops, EOS, exact
+reset and the 32-position admission boundary, and refused 33 positions
+before shard access. Maximum absolute logit difference was 0.125 under the
+5 GiB Job cap. [Prompt profile receipt](D:/Compact_Evidence/candle/runs/qwen4-layer39-prompt-profile-20261205/comparison.json).
 
 Port the required operations and replay matching fixtures on CUDA after CPU
 qualification. Use llama.cpp indexer and attention references where their
@@ -398,4 +592,4 @@ result is never labeled one-bit storage without accounting for three states,
 scales, rotations, retained higher-precision tensors and container overhead.
 
 ---
-AI-edited: 2026-12-05T22:03:48-05:00 | agent=Codex/root | task=docs | change=record Qwen4 GGUF attention parity scope
+AI-edited: 2026-12-06 | agent=Codex/root | task=docs | change=record profile-bound compression grading

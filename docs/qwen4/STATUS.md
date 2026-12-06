@@ -13,9 +13,23 @@ Released BF16 CPU qualification covers one Gated DeltaNet layer and one
 layer each of routed/shared MoE and indexed attention. The released layer-39
 shared-expert branch has mixed BF16 and packed Q8_0 CPU proof. The released
 Safetensors checkpoint matches all six publisher top tokens on Windows
-BF16 CPU for both `5+1` and `3+2+1`. The bounded Windows CPU prompt example is qualified in BF16 and with one
-persisted layer-39 Q8_0 shared-down projection. Full GGUF loading, wider CPU
-profiles and CUDA remain open.
+BF16 CPU for both `5+1` and `3+2+1`. The bounded BF16 prompt path
+and persisted layers 38 and 39 shared-down path passed their Windows CPU
+profiles. [Persisted Q8 qualification](#persisted-layers-38-and-39-shared-down-on-windows-cpu).
+The released Q4_K_M Windows CPU prefix through zero-based block 7 shipped
+at `3880cc39`. The six-token replay matched pinned ggml on `6`, `5+1`, and
+`3+2+1`. [Published GGUF qualification](#released-gguf-layers-47-on-windows-cpu).
+The local authenticated Windows CPU decoder reaches block 39 with the
+same three schedules. It preserves zero-read context refusal and exact
+rollback, continuation and reset in the 40-block prefix.
+[Local decoder proof](#forty-block-gguf-cpu-decoder).
+The isolated [layer-11 QSA proof](#released-qsa-selection-limit) also
+matched ggml selection membership and decode output through 2,052 tokens.
+The local Q4_K_M CPU text path also matches the pinned final vocabulary
+rows and supports bounded prompt generation through the qwen4 example.
+[Local text qualification](#bounded-gguf-cpu-prompt-to-answer).
+The CPU context profile reaches 256 positions on the tested host.
+[Context qualification](#windows-cpu-gguf-context-profile). CUDA remains on hold.
 
 ## Implemented
 
@@ -440,9 +454,9 @@ The experimental runtime patches stay in scratch while the frozen CPU gate is op
 Qwen4 selects released arithmetic from the admitted checkpoint profile.
 The independent shared-down storage choice dispatches the packed Q8_0
 matmul while leaving routed and other BF16 operations on the released
-arithmetic path. The six-token diagnostic packs the shared weights from authenticated BF16
-weights on every forward. Prompt generation can instead load the pinned
-persisted layer-39 weight described below.
+arithmetic path. The serial executor still packs the shared weights from
+authenticated BF16 tensors on every forward. Persisted packed loading
+has its own gate.
 
 A clean Windows x64 replay at the published `17b1df7a` base plus the local
 repair authenticated all 33 shards. Each BF16 forward dispatched zero packed
@@ -504,39 +518,46 @@ model run on this composed source remains a separate gate.
 
 ### Bounded BF16 prompt-to-answer
 
-The `qwen4` example runs one text prompt with the pinned publisher template
-and thinking disabled. The profile allows up to 32 positions across the
-encoded prompt and requested answer. The chat template counts toward this
-limit. Prefill uses chunks of at most five tokens. Greedy decode stops on
-the configured budget or on token 248046 (`<|im_end|>`) or 248044
-(`<|endoftext|>`). EOS is reported separately from the decoded answer.
-The existing six-token numerical diagnostic remains a separate profile.
+`qwen4` uses the pinned template with thinking disabled. Prompt and answer
+share 32 positions by default. Use `--bf16-context 48` for dense BF16.
+Prefill uses five-token chunks. EOS IDs 248046 and 248044 are reported
+separately. The six-token diagnostic remains a separate profile.
 
-Set `$inputs` to the pinned intake directory, `$vocab` to the pinned
-`tiktoken.model`, and `$shards` to the directory with all 33 pinned shards.
-Run from the Candle checkout.
+In the Candle checkout, set `$inputs` to the pinned intake, `$vocab` to
+`tiktoken.model`, and `$shards` to the directory of 33 pinned shards.
 
 ```powershell
 cargo run --release --locked --offline -p candle-examples --example qwen4 -- --inputs $inputs --vocab $vocab --shards $shards --prompt "Say OK." --max-new-tokens 5 --verify-reset
 ```
 
-The example emits JSON with the answer, token IDs, stop reason, stage
-timings, and the SHA-256 of each next-token logit row. With `--verify-reset`,
-it runs the same request again after resetting the same session and checks
-exact logits and answer equality. Oversized requests fail before shard
-authentication.
+JSON reports the answer, token IDs, stop reason, timings and each logit
+row SHA-256. `--verify-reset` replays the same session and checks exact
+logits and answer. Oversized requests fail before shard authentication.
 
-The native Windows BF16 run used a 26-token encoded
-prompt and returned `OK.` before EOS 248046. Reset reproduced
-all 3 decision rows and the answer exactly. The publisher
-tokenizer decoded the same returned IDs to the same text. A 31-token
-prompt with one requested token filled the bound. The same prompt with
-two requested tokens failed before shard authentication. Peak Job memory
-was 3.05 GiB under 5 GiB with verified cleanup. In the short measured
-run, shard authentication took 48.6 s
-and prefill took 101.2 s. These timings are for the
-locally measured BF16 CPU profile.
+At 32 positions, the 26-token BF16 prompt returned `OK.` with EOS 248046,
+exact reset and matching publisher decode. 31+2 failed before shard access.
+The receipt includes the 31+1 boundary, timing and 3.05 GiB Job peak.
 [Generation receipt](D:/Compact_Evidence/candle/runs/qwen4-prompt-cpu-20261205/closeout.json).
+
+The BF16 36+4 pilot passed early refusal, three cached steps and exact reset
+at 3.05 GiB peak.
+[48-position proof](D:/Compact_Evidence/candle/runs/qwen4-bf16-context48-20261206/runtime-verification.json).
+
+Both CPU modes passed 46+2 with exact reset and early refusal at 49.
+[Boundary proof](D:/Compact_Evidence/candle/runs/qwen4-context48-boundary-20261206/verification.json).
+
+The scoped CPU tree `8d27b337` passed the Windows build, tests and strict
+Clippy. The re-run scored BF16 4/4 (sealed teacher)
+and scoped Q4_K_M 4/4.
+[Scoped proof](D:/Compact_Evidence/candle/runs/qwen4-scoped-cpu-candidate-win-20261206/closeout.json).
+
+The 48-position gate failed at BF16 4/4 and Q4_K_M 3/4.
+Pinned ggml matched all nine rows of the Unicode-copy miss.
+[Verdict](D:/Compact_Evidence/candle/runs/qwen4-bf16-context48-20261206/quality/verification.json)
+· [ggml](D:/Compact_Evidence/candle/runs/qwen4-unicode-ggml-replay-20261206/verification.json).
+
+The fresh framing gate scored BF16 4/4 and Q4_K_M 4/4.
+[Fresh verdict](D:/Compact_Evidence/candle/runs/qwen4-unicode-copy-development-20261206/fresh-quality/verification.json).
 
 ### Persisted layer-39 Q8_0 shared down on Windows CPU
 
@@ -567,8 +588,44 @@ absolute logit difference was 0.125 across the three 248,320-entry rows.
 The Q8 process peaked at 3.05 GiB under the 5 GiB Job cap and released
 all owned processes. A same-length one-byte GGUF edit failed before shard
 access. This qualifies one persisted layer on the 32-position Windows CPU
-prompt path. CUDA and wider packed profiles remain held.
+prompt path on that receipt's source.
 [Windows proof](D:/Compact_Evidence/candle/runs/qwen4-persisted-shared-down-20261205/closeout.json).
+
+The Windows CPU profile at `22d36d0a` covered natural EOS, a Unicode
+prompt with a two-token budget, and a 31-token prompt with one token
+of available context. All six next-token decisions matched BF16.
+Both modes reset exactly, and both refused the 33-position request
+before shard authentication or output creation. The maximum absolute
+logit difference was 0.125 and peak Job memory was 3.05 GiB under the
+5 GiB cap. Broader prompt quality and additional packed layers need
+separate proof. [Prompt profile receipt](D:/Compact_Evidence/candle/runs/qwen4-layer39-prompt-profile-20261205/comparison.json).
+
+### Persisted layers 38 and 39 shared down on Windows CPU
+
+Supply `--q8-shared-down-layer38-dir <package>` together with the
+existing `--q8-shared-down-dir <layer39-package>` option. Candle
+checks each package and reads back 1,114,112 packed weight bytes per
+layer. Every successful forward checks one native shared-down dispatch
+at each selected layer. Existing BF16 tensors provide the router, PLE,
+routed experts and remaining projections. The packed-weight payload is
+2,228,224 bytes across both layers.
+
+All six greedy decisions matched the pinned BF16 captures. Full-row comparison covered
+1,489,920 logits and measured maximum absolute error 0.125
+on the 32-position Windows CPU profile. All three prompts reset to the
+same answer, dispatch count and complete decision-logit hashes.
+
+| Case | Native packed matmuls | Max absolute error | Peak Job memory |
+| --- | ---: | ---: | ---: |
+| EOS | 16 | 0.125 | 3.06 GiB |
+| 31-token prompt | 14 | 0.125 | 3.06 GiB |
+| Unicode | 14 | 0.125 | 3.06 GiB |
+
+The two-layer runs used four Rayon threads under the 5 GiB cap. The
+retained BF16 captures came from two-thread runs. Candle rejected a
+layer-39 package in the layer-38 slot and a 33-position request before
+opening checkpoint shards. CUDA remains on hold.
+[Windows CPU qualification](D:/Compact_Evidence/candle/runs/qwen4-q8-layers38-39-20261205/verification.json).
 
 ### Split GGUF PLE row reader
 
@@ -699,8 +756,8 @@ and expert-budget refusal recovery passed.
 
 ### Released GGUF indexed attention at layer 3
 
-The first qualified CPU prefix ran four decoder blocks of the pinned
-Qwen4-Exp Q4_K_M split. Layer 3 admits 36,115,456 bytes across 13 projection and norm
+The CPU prefix now runs four decoder blocks of the pinned Qwen4-Exp
+Q4_K_M split. Layer 3 admits 36,115,456 bytes across 13 projection and norm
 spans. It uses Q8_0 main projections, the BF16 indexer and text IMRoPE
 with separate main KV, pooled index keys and unpooled tail state.
 
@@ -721,9 +778,8 @@ at layer 3.
 
 ### Released GGUF layers 4–7 on Windows CPU
 
-The local candidate based on `0c18525e` extends the pinned Q4_K_M prefix
-through three more recurrent blocks and the second indexed-attention
-block. The replay verified 87 weight spans from the authenticated split
+The change published at `3880cc39` extends the pinned Q4_K_M prefix through
+three more recurrent blocks and a second indexed-attention block. The replay verified 87 weight spans from the authenticated split
 under a 5 GiB Windows CPU Job cap.
 
 On `6`, `5+1` and `3+2+1`, all four attention and MoE residuals, the
@@ -735,21 +791,218 @@ preserved earlier caches and the exact following singleton output.
 
 The first mismatch on shared layer-4 inputs was the BF16 alpha/beta
 projection. The GGUF recurrence now follows ggml's packed BF16 dot,
-fused ShortConv tap fold, RMS reduction and F32 state update. At layer 7,
-the main attention uses ggml's fused IMRoPE and masked F32 reductions
-before the packed Q8_0 output. Whole-model logits and CUDA qualification
-remain open.
+fused ShortConv tap fold, RMS reduction and F32 state update. That layer-7
+checkpoint used fused IMRoPE. The current path rounds its products
+separately and preserves positions in the padded masked reduction.
 [Windows CPU proof](D:/Compact_Evidence/candle/runs/qwen4-gguf-layers4-7-20261205/verification.json).
 
-### GGUF CPU attention precision
+#### Prefix context admission and two-QSA rollback
 
-Separate FP32 RoPE products and padded attention reduction restore exact
-layer-27 Q/K, context and output on the first 15 tokens. The local full
-decoder with the PLE repair matches all 248,320 final logits at 30 tokens
-(top ID 550), the six-token control and exact reset under 5 GiB.
-[Windows CPU proof](D:/Compact_Evidence/candle/runs/qwen4-long-prompt-parity-20261205/qsa-fix/verification.json).
+On the local candidate based on `3880cc39`, the prefix checks the chunk
+limit and cumulative sequence limit before cloning state or reading weights.
+Every QSA uses the same sequence limit. A successful chunk commits position,
+caches and charged expert bytes together. Reset clears them together.
+
+Windows optimized CPU tests measured zero attempted embedding, PLE and
+expert reads on early refusal. Separate expert-budget failures after
+tentative QSA updates at layers 3 and 7 preserved both main KV, index
+pool and raw-tail caches, all recurrent state, PLE history and convolution,
+position, and the committed counter. Each valid continuation and reset
+matched its control. The same three six-token schedules reported zero
+maximum absolute error at the layer-7 residual with identical ordered
+routing.
+
+The fixed tensor payload is 449,636,864 bytes. Logical cache payload at
+six positions is 13,521,928 bytes, and the largest temporary selected-expert
+payload was 65,470,464 bytes for one block in one chunk. Packed expert
+read totals are recorded by schedule and chunk. The optimized runtime-only
+Job peaked at 616 MiB under its 5 GiB cap. One measured run loaded in
+3,126 ms, prefilled five tokens in 236 ms and decoded one in 69 ms.
+Reset took less than one millisecond at the timer's resolution.
+[Admission, timing and memory receipt](D:/Compact_Evidence/candle/runs/qwen4-gguf-prefix-admission-20261205/verification.json).
+
+### Local GGUF layers 8–11 on Windows CPU
+
+The local candidate on `3880cc39` uses the same pinned Q4_K_M split and
+existing prefix builder through recurrent layers 8–10 and indexed layer
+11. The Windows proof authenticated 87 weight spans and matched ggml for
+all 12 new layer/schedule residuals, including ordered expert IDs and
+weights. Main KV, index pools and raw tails passed independent comparisons
+at 3, 7 and 11. A layer-11 expert-budget refusal after tentative attention
+preserved all caches, position and read counters. The valid next token
+and reset matched exactly. Early context refusal attempted zero reads.
+
+The fixed tensor payload was 663,199,488 bytes and the six-token logical
+cache was 20,135,432 bytes. The largest temporary selected-expert payload
+was 65,470,464 bytes. The runtime Job peaked at 863.4 MiB under its 5 GiB
+cap. Measured load, five-token prefill and singleton decode took 3,369,
+342 and 104 ms. [Windows CPU qualification](D:/Compact_Evidence/candle/runs/qwen4-gguf-layers8-11-20261205/verification.json).
+
+### Authenticated GGUF split handles
+
+`Prefix::open_authenticated` checks the ordered file sizes and SHA-256s
+before parsing or loading weights. Embeddings, PLE and routed experts use
+those retained files. Windows fixtures passed replacement of both fixture
+paths and refusal of concurrent write opens. The authenticated Q4_K_M
+prefix matched all three published ggml schedules through block 11.
+[Windows proof](D:/Compact_Evidence/candle/runs/qwen4-gguf-authenticated-split-20261205/verification.json).
+
+### Aggregate GGUF CPU memory admission
+
+`Prefix::open_authenticated_with_budget` bounds fixed tensors, both
+cache generations and peak workspace before weight loading. The pinned
+12-block profile admitted seven sequence positions and a six-token chunk
+with a payload plan of 877,155,856 bytes. Its Windows runtime Job peaked
+at 833.1 MiB under the 5 GiB cap. All three schedules retained exact
+ggml parity and reset. The payload plan leaves process overhead and
+caller-retained outputs to the host budget.
+[Admission and Windows replay](D:/Compact_Evidence/candle/runs/qwen4-gguf-cpu-memory-20261205/verification.json).
+
+### Forty-block GGUF CPU decoder
+
+The authenticated Q4_K_M prefix matched the pinned ggml reference on
+all 84 new block/schedule pairs at layers 12–39, with bit-exact residuals,
+expert IDs and routing weights. The earlier pairs also matched, and all
+ten QSA cache witnesses passed. Reset reproduced the three runs.
+A forced layer-39 expert-budget refusal preserved live caches and
+counters, and the following valid token matched its control exactly.
+
+The seven-position, six-token-chunk payload plan required 2,464,754,960
+bytes. The parity Job peaked at 2.44 GiB and rollback peaked at 2.54 GiB
+under the 5 GiB Windows cap. This profile exercises the decoder output
+at block 39. See the bounded text qualification for the separate output-head gate.
+[Windows CPU decoder receipt](D:/Compact_Evidence/candle/runs/qwen4-gguf-decoder-20261205/verification.json).
+
+### Bounded GGUF CPU prompt-to-answer
+
+The authenticated forty-block decoder, final hyper-connection and packed
+Q8_0 vocabulary head matched pinned ggml bit-for-bit on all 18 rows across
+the 6, 5+1, and 3+2+1 schedules. The match covers all 4,469,760 logits
+and every selected ID. A forced final-head refusal left position and
+causal state intact. Retry and reset reproduced the exact reference rows.
+The seven-position comparison planned 3,562,286,352 bytes and peaked at
+3.08 GiB under the 5 GiB Windows Job cap.
+
+On `5cc3edc6`, “Say OK.” matched 26 publisher tokenizer IDs and all
+three pinned ggml decision rows, covering two cached decode steps, EOS
+248046 and exact reset. Peak Job memory was 3.12 GiB under 5 GiB.
+[CLI proof](D:/Compact_Evidence/candle/runs/qwen4-gguf-cli-qualification-20261205/verification.json).
+The earlier CPU profile admitted 31+1 positions and refused 33 before
+GGUF reads. [Historical proof](D:/Compact_Evidence/candle/runs/qwen4-gguf-generation-20261205/verification.json).
+
+### Windows CPU GGUF context profile
+
+The pinned Q4_K_M split passed at 32, 128 and 256 positions on the
+Ryzen 9 7950X with two Rayon threads and a 5 GiB Windows process Job.
+The default 32-position run reproduced the earlier decision logits
+byte-for-byte. Each run reproduced the generated tokens and the full
+decision-logit digests after reset, with the same packed expert reads.
+
+| Context (prompt + budget) | Load and authentication (s) | Prefill first / warm (s) | Cached decode first / warm (ms) | Job peak (GiB) |
+| --- | ---: | ---: | ---: | ---: |
+| 32 (26 + 6) | 17.73 | 4.81 / 4.37 | 234, 232 / 227, 225 | 3.12 |
+| 128 (125 + 3) | 17.61 | 20.44 / 19.34 | 237, 228 / 231, 231 | 3.12 |
+| 256 (253 + 3) | 17.68 | 43.67 / 42.08 | 253, 260 / 237, 231 | 3.12 |
+
+Warm timings come from replay in the same session after reset. The OS
+file cache may already be warm on the first pass. For 256 positions the
+payload plan was 3,563,706,384 bytes. The decoder
+requested 68.95 GiB of packed routed-expert
+payload during prefill and 1.05 GiB during
+cached decode. These totals describe requested weight bytes. The OS can
+serve those reads from its file cache. Exact reset and readback are
+recorded for each case.
+
+The example defaults to 32 positions. Use `--gguf-context 128` or
+`--gguf-context 256` with the recorded prompt and generation budget.
+A 253-token prompt with four generation positions was refused at the
+256-position boundary before GGUF access or logit capture. The 256
+positions are the longest tested here. CUDA remains on hold.
+[Profile inputs](D:/Compact_Evidence/candle/runs/qwen4-gguf-context-20261205/profile-inputs.json) · [Windows CPU receipt](D:/Compact_Evidence/candle/runs/qwen4-gguf-context-20261205/verification.json).
+
+### Released QSA selection limit
+
+The pinned layer-11 GGUF component passed 2,044 prefill rows and eight
+cached decode rows on Windows CPU. At position 2,052, Candle and ggml
+excluded group 104 (IDs 416–419) from the 513 eligible groups. Selected
+membership, padding and causal visibility matched on all eight decode
+rows. The intermediate ranking order matched on four rows. Candle sorts
+selected keys by token position before attention reduction.
+
+Main K/V, pooled keys and the raw key/rotary tail passed their reference
+checks. Decode context, projection and attention residual had zero maximum
+absolute error. Attempting position 2,053 was refused, and reset cleared
+the caches. Prefill selection scratch was 16,768,976 bytes, and the
+runtime Job peaked at 555.2 MiB under the 5 GiB cap.
+[Windows CPU receipt](D:/Compact_Evidence/candle/runs/qwen4-gguf-qsa-selection-20261205/verification.json).
+
+### Frozen CPU compression evaluation
+
+The packet separates three calibration prompts, three held-out prompts,
+and three retained lifecycle controls. Each new BF16 capture includes every
+vocabulary value for each decision (19 decision rows across the six
+prompts). The pinned publisher tokenizer independently bound all nine
+prompt ID sequences. The lifecycle receipts cover EOS, reset, the
+31+1 admission boundary and early refusal above it.
+
+The BF16 teacher passed 1/3 calibration labels and 2/3 held-out labels.
+The grader verifies full logits and scores one split at a time. The
+held-out gate requires preserving every teacher-correct case and at
+least the teacher's total correct count. The pilot requires a teacher
+floor of two held-out successes. This packet meets that floor.
+[Frozen packet](D:/Compact_Evidence/candle/runs/qwen4-compression-eval-20261205/packet.json), [Verification](D:/Compact_Evidence/candle/runs/qwen4-compression-eval-20261205/verification.json).
+
+Pass the packet digest, candidate capture directory and sealed teacher
+digest. Each verdict records one packed profile and refuses mixed
+modes or Q8 layer maps. Calibration is the default split.
+[Profile tests and archived replays](D:/Compact_Evidence/candle/runs/qwen4-eval-profile-binding-20261206/verification.json).
+
+```powershell
+python -B tools/qwen4/eval_packet.py --packet "D:/Compact_Evidence/candle/runs/qwen4-compression-eval-20261205/packet.json" --packet-sha256 86f19a3036ca8764b001e0c7bff6e55278c177affa800463bee8d39d4b258a60
+```
+
+### Packed CPU compression comparison
+
+The locked calibration comparison used the same Windows example,
+tokenizer, four Rayon threads and 5 GiB Job cap for both profiles.
+Model bytes include the assets each profile needs. Native time sums
+load, prefill and cached decode across the three calibration cases.
+
+| Profile | Correct | Regressions | Native time (s) | Required model (GiB) | Job peak (GiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Q4_K_M | 1/3 | 0 | 68.1 | 30.64 | 3.12 |
+| Two-layer Q8_0 | 1/3 | 0 | 469.8 | 105.85 | 3.06 |
+
+Calibration selected Q4_K_M. BF16 and Q4_K_M scored 2/3 on held-out.
+Q4_K_M lost the BF16-correct subtraction case and failed the quality gate.
+An independent AVX2 GGUF replay with fused ShortConv verified all 40
+residuals and all six logit rows on the control. It then reproduced
+Candle's incorrect first decision on the 28-token prompt, selecting
+token 16 while BF16 selected 22. The same-GGUF full-row difference
+reached 6.3371 on the longer prompt. CUDA remains on hold.
+[Comparison receipt](D:/Compact_Evidence/candle/runs/qwen4-compression-comparison-20261205/verification.json)
+· [Independent replay](D:/Compact_Evidence/candle/runs/qwen4-heldout-reference-20261205/avx2-control/fma-control/decision-witness/verification.json).
+
+Fresh `5cc3edc6` CPU holdout after the BF16 seal scored 0/4 BF16
+and 2/4 Q4_K_M. BF16 missed the teacher floor.
+[Fresh verdict and Job proof](D:/Compact_Evidence/candle/runs/qwen4-fresh-quality-20261205/verification.json).
+Short-answer arithmetic held-out scored 4/4 BF16 and 4/4 Q4_K_M.
+[CPU proof](D:/Compact_Evidence/candle/runs/qwen4-short-answer-quality-20261206/verification.json).
+
+### Integrated GGUF decoder and PLE
+
+The local candidate matches all 36 vocabulary rows and 1,440 expert routes
+against pinned ggml, including weights and reset. Zero-read admission,
+late layer-39 refusal and refusal after finite logits preserve session state
+and continuation. [Replay and proof](GGUF_CPU_REPLAY.md).
 
 ## Reproduction
+
+Run the pinned Q4_K_M split with the pinned tokenizer and chat template:
+
+```powershell
+cargo run --release --locked --offline -p candle-examples --example qwen4 -- --gguf-dir "D:/Models/Qwen4-35B-A3B/gguf/06c1bf24df22f0045948928730f4ac8169a81f30/Q4_K_M" --inputs "path/to/pinned/intake" --vocab "path/to/tiktoken.model" --prompt "Say OK." --max-new-tokens 5 --verify-reset
+```
 
 From the repository root, with an explicitly chosen input directory:
 
@@ -786,4 +1039,4 @@ reference fixtures exist. This queue does not consume another experiment's
 sealed execution allowance or rewrite earlier LFM/Qwen receipts.
 
 ---
-AI-edited: 2026-12-05T22:03:48-05:00 | agent=Codex/root | task=docs | change=record Qwen4 GGUF attention parity scope
+AI-edited: 2026-12-06 | agent=Codex/root | task=docs | change=record profile-bound compression grading

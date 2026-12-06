@@ -1,11 +1,13 @@
 use anyhow::Context;
 use candle_transformers::models::qwen4::{
-    model::serial::{Generation, Model, Session, GENERATION_CONTEXT},
+    gguf_text,
+    model::serial::{self, Generation, GENERATION_CONTEXT, MAX_BF16_GENERATION_CONTEXT},
     tokenizer::Tokenizer,
 };
 use clap::Parser;
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -13,14 +15,39 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const SOURCE_LOCK: &[u8] = include_bytes!("../../../docs/qwen4/sources.lock.json");
+const GGUF_CHUNK_TOKENS: usize = 5;
+const GGUF_MAX_BYTES: usize = 5 * 1024 * 1024 * 1024;
 
 #[derive(Parser)]
 #[command(about = "Run bounded greedy Qwen4-35B-A3B text generation on CPU")]
 struct Args {
     /// Pinned directory containing all 33 Safetensors shards.
+    #[arg(
+        long,
+        required_unless_present = "gguf_dir",
+        conflicts_with = "gguf_dir"
+    )]
+    shards: Option<PathBuf>,
+    /// Pinned directory containing the three released Q4_K_M GGUF parts.
     #[arg(long)]
-    shards: PathBuf,
-    /// Pinned intake directory containing checkpoint files and PLE constants.
+    gguf_dir: Option<PathBuf>,
+    /// GGUF prompt plus generation positions. The default is 32.
+    #[arg(
+        long,
+        requires = "gguf_dir",
+        conflicts_with = "shards",
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    gguf_context: Option<u32>,
+    /// BF16 prompt plus generation positions (32 through 48). The default is 32.
+    #[arg(
+        long,
+        requires = "shards",
+        conflicts_with_all = ["gguf_dir", "q8_shared_down_dir"],
+        value_parser = clap::value_parser!(u32).range(GENERATION_CONTEXT as i64..=MAX_BF16_GENERATION_CONTEXT as i64)
+    )]
+    bf16_context: Option<u32>,
+    /// Pinned tokenizer config and, for Safetensors, checkpoint config and PLE constants.
     #[arg(long)]
     inputs: PathBuf,
     /// Pinned tiktoken.model file.
@@ -29,18 +56,61 @@ struct Args {
     /// One user message, encoded with thinking disabled.
     #[arg(long)]
     prompt: String,
-    /// Prompt tokens plus this budget must fit in 32 positions.
+    /// Prompt tokens plus this budget must fit in the selected context.
     #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u32).range(1..=32))]
     max_new_tokens: u32,
     /// Replay in the same session and compare the answer and each decision's logits.
     #[arg(long)]
     verify_reset: bool,
     /// Directory with the pinned layer-39 shared-down.gguf and retained.safetensors.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "gguf_dir")]
     q8_shared_down_dir: Option<PathBuf>,
+    /// Directory with the pinned layer-38 package. Requires the layer-39 package.
+    #[arg(long, requires = "q8_shared_down_dir", conflicts_with = "gguf_dir")]
+    q8_shared_down_layer38_dir: Option<PathBuf>,
     /// Publish the complete little-endian F32 decision rows to a new parity file.
     #[arg(long)]
     record_logits: Option<PathBuf>,
+}
+
+enum Session<'a> {
+    Safetensors(Box<serial::Session<'a>>),
+    Gguf(Box<gguf_text::Session<'a>>),
+}
+
+impl Session<'_> {
+    fn generate_observed(
+        &mut self,
+        input: &[u32],
+        limit: usize,
+        observe: impl FnMut(&candle::Tensor) -> candle::Result<()>,
+    ) -> candle::Result<(Generation, Option<gguf_text::ExpertReads>)> {
+        match self {
+            Self::Safetensors(session) => session
+                .generate_observed(input, limit, observe)
+                .map(|generation| (generation, None)),
+            Self::Gguf(session) => session
+                .generate_observed_with_expert_reads(input, limit, observe)
+                .map(|(generation, reads)| (generation, Some(reads))),
+        }
+    }
+
+    fn reset(&mut self) -> candle::Result<()> {
+        match self {
+            Self::Safetensors(session) => {
+                session.reset();
+                Ok(())
+            }
+            Self::Gguf(session) => session.reset(),
+        }
+    }
+
+    fn position(&self) -> usize {
+        match self {
+            Self::Safetensors(session) => session.position(),
+            Self::Gguf(session) => session.position(),
+        }
+    }
 }
 
 struct LogitStage {
@@ -132,16 +202,30 @@ fn read_pin(path: &Path, limit: u64) -> anyhow::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+struct GenerationRun {
+    answer: Generation,
+    digests: Vec<String>,
+    timings: Vec<u128>,
+    expert_reads: Option<gguf_text::ExpertReads>,
+}
+
+fn read_shared_down_package(directory: &Path) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
+    Ok((
+        read_pin(&directory.join("shared-down.gguf"), 2 * 1024 * 1024)?,
+        read_pin(&directory.join("retained.safetensors"), 2 * 1024 * 1024)?,
+    ))
+}
+
 fn run_generation(
     session: &mut Session<'_>,
     input: &[u32],
     limit: usize,
     mut record: Option<&mut BufWriter<File>>,
-) -> anyhow::Result<(Generation, Vec<String>, Vec<u128>)> {
+) -> anyhow::Result<GenerationRun> {
     let mut digests = Vec::new();
     let mut timings = Vec::new();
     let mut start = Instant::now();
-    let output = session.generate_observed(input, limit, |logits| {
+    let (answer, expert_reads) = session.generate_observed(input, limit, |logits| {
         timings.push(start.elapsed().as_millis());
         let mut digest = Sha256::new();
         for value in logits.to_dtype(candle::DType::F32)?.to_vec1::<f32>()? {
@@ -155,7 +239,12 @@ fn run_generation(
         start = Instant::now();
         Ok(())
     })?;
-    Ok((output, digests, timings))
+    Ok(GenerationRun {
+        answer,
+        digests,
+        timings,
+        expert_reads,
+    })
 }
 
 fn main() -> anyhow::Result<()> {
@@ -172,76 +261,215 @@ fn main() -> anyhow::Result<()> {
         })
         .to_string(),
     )?;
-    let mut model = Model::released_for_generation(
-        SOURCE_LOCK,
-        &read_pin(&args.inputs.join("checkpoint/config.json"), 1024 * 1024)?,
-        &read_pin(
-            &args.inputs.join("checkpoint-ple-constants.json"),
-            1024 * 1024,
-        )?,
-    )?;
     let limit = args.max_new_tokens as usize;
-    model.validate_generation(&input, limit)?;
-    if let Some(directory) = &args.q8_shared_down_dir {
-        model = model.with_persisted_shared_down(
-            &read_pin(&directory.join("shared-down.gguf"), 2 * 1024 * 1024)?,
-            &read_pin(&directory.join("retained.safetensors"), 2 * 1024 * 1024)?,
+    let context_limit = args
+        .gguf_context
+        .or(args.bf16_context)
+        .map_or(GENERATION_CONTEXT, |n| n as usize);
+    let gguf_limits = gguf_text::Limits {
+        max_tokens: context_limit,
+        max_chunk_tokens: GGUF_CHUNK_TOKENS.min(context_limit),
+        max_bytes: GGUF_MAX_BYTES,
+    };
+    let serial_model = if args.shards.is_some() {
+        let mut model = serial::Model::released_for_generation_with_context(
+            SOURCE_LOCK,
+            &read_pin(&args.inputs.join("checkpoint/config.json"), 1024 * 1024)?,
+            &read_pin(
+                &args.inputs.join("checkpoint-ple-constants.json"),
+                1024 * 1024,
+            )?,
+            context_limit,
         )?;
-    }
+        model.validate_generation(&input, limit)?;
+        if let Some(directory) = &args.q8_shared_down_dir {
+            let (packed, retained) = read_shared_down_package(directory)?;
+            model = model.with_persisted_shared_down(&packed, &retained)?;
+        }
+        if let Some(directory) = &args.q8_shared_down_layer38_dir {
+            let (packed, retained) = read_shared_down_package(directory)?;
+            model = model.with_persisted_shared_down_layer(38, &packed, &retained)?;
+        }
+        Some(model)
+    } else {
+        gguf_limits.validate_generation(input.len(), limit)?;
+        None
+    };
     let mut record = args
         .record_logits
         .as_deref()
         .map(LogitStage::prepare)
         .transpose()?;
     let metadata_ms = start.elapsed().as_millis();
+    let packed_layer_bytes: BTreeMap<_, _> = serial_model
+        .iter()
+        .flat_map(serial::Model::persisted_shared_down_weights)
+        .collect();
     let start = Instant::now();
-    let mut session = model.start(&args.shards)?;
+    let mut gguf_model;
+    let mut gguf_plan = None;
+    let mut session = if let (Some(model), Some(shards)) = (serial_model.as_ref(), &args.shards) {
+        Session::Safetensors(Box::new(model.start(shards)?))
+    } else {
+        let directory = args.gguf_dir.as_deref().context("missing GGUF directory")?;
+        gguf_model = gguf_text::Model::open_released(directory, gguf_limits)?;
+        gguf_plan = Some(gguf_model.memory_plan());
+        Session::Gguf(Box::new(gguf_model.start()?))
+    };
     let authentication_ms = start.elapsed().as_millis();
-    let (answer, logits, timings) = run_generation(
+    let first = run_generation(
         &mut session,
         &input,
         limit,
         record.as_mut().map(|(writer, _)| writer),
     )?;
-    if args.verify_reset {
-        session.reset();
-        let (repeat, repeat_logits, _) = run_generation(&mut session, &input, limit, None)?;
+    let replay = if args.verify_reset {
+        let reset_started = Instant::now();
+        session.reset()?;
+        let reset_ms = reset_started.elapsed().as_millis();
+        let repeat = run_generation(&mut session, &input, limit, None)?;
         anyhow::ensure!(
-            answer == repeat && logits == repeat_logits,
+            first.answer == repeat.answer
+                && first.digests == repeat.digests
+                && first.expert_reads == repeat.expert_reads,
             "reset replay changed"
         );
-    }
+        Some((reset_ms, repeat))
+    } else {
+        None
+    };
+    let answer = &first.answer;
     let text = tokenizer.decode(&answer.tokens)?;
     if let Some((writer, stage)) = record {
         stage.publish(writer)?;
     }
-    println!(
-        "{}",
-        json!({
+    let mut report = json!({
             "text": text,
             "prompt_token_ids": input,
             "generated_token_ids": answer.tokens,
             "stop_reason": if answer.stop_token.is_some() { "eos" } else { "max_new_tokens" },
             "stop_token": answer.stop_token,
-            "context_limit": GENERATION_CONTEXT,
+            "context_limit": context_limit,
             "max_new_tokens": limit,
             "forwarded_positions": session.position(),
             "reset_verified": args.verify_reset,
-            "persisted_q8_shared_down": args.q8_shared_down_dir.is_some(),
+            "gguf_q4_k_m": args.gguf_dir.is_some(),
+            "persisted_q8_shared_down": !packed_layer_bytes.is_empty(),
             "packed_shared_down_matmuls": answer.packed_shared_down_matmuls,
-            "logits_sha256": logits,
+            "logits_sha256": first.digests,
             "metadata_ms": metadata_ms,
             "shard_authentication_ms": authentication_ms,
-            "prefill_ms": timings.first(),
-            "decode_step_ms": &timings[1..],
-        })
-    );
+            "prefill_ms": first.timings.first(),
+            "decode_step_ms": &first.timings[1..],
+    });
+    if !packed_layer_bytes.is_empty() {
+        report["persisted_q8_layer_bytes"] = json!(packed_layer_bytes);
+    }
+    if let (Some(plan), Some(reads)) = (gguf_plan, first.expert_reads) {
+        report["gguf_profile"] = json!({
+            "memory_plan": {
+                "required_bytes": plan.required_bytes,
+                "fixed_weight_bytes": plan.fixed_weight_bytes,
+                "committed_cache_bytes": plan.committed_cache_bytes,
+                "tentative_cache_bytes": plan.tentative_cache_bytes,
+                "peak_workspace_bytes": plan.peak_workspace_bytes,
+                "max_chunk_tokens": plan.max_chunk_tokens,
+            },
+            "packed_expert_reads": {
+                "prefill_bytes": reads.prefill_bytes,
+                "decode_bytes": reads.decode_bytes,
+            },
+            "warm_replay": replay.as_ref().map(|(reset_ms, repeat)| json!({
+                "reset_ms": reset_ms,
+                "prefill_ms": repeat.timings.first(),
+                "decode_step_ms": &repeat.timings[1..],
+            })),
+        });
+    }
+    println!("{report}");
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn second_packed_layer_requires_the_original_package() {
+        let args = [
+            "qwen4",
+            "--inputs",
+            "inputs",
+            "--vocab",
+            "vocab",
+            "--prompt",
+            "Say OK.",
+            "--q8-shared-down-layer38-dir",
+            "layer38",
+        ];
+        let serial = args.into_iter().chain(["--shards", "weights"]);
+        let Err(err) = Args::try_parse_from(serial.clone()) else {
+            panic!("accepted layer 38 without the canonical layer-39 package");
+        };
+        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+        assert!(Args::try_parse_from(serial.chain(["--q8-shared-down-dir", "layer39"])).is_ok());
+        let Err(err) = Args::try_parse_from(args.into_iter().chain(["--gguf-dir", "weights"]))
+        else {
+            panic!("accepted a Safetensors sidecar with GGUF");
+        };
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
+    fn context_override_requires_the_gguf_source() {
+        let args = [
+            "qwen4",
+            "--inputs",
+            "inputs",
+            "--vocab",
+            "vocab",
+            "--prompt",
+            "Say OK.",
+            "--gguf-context",
+            "256",
+        ];
+        let Err(err) = Args::try_parse_from(args.into_iter().chain(["--shards", "weights"])) else {
+            panic!("accepted a GGUF context override with Safetensors");
+        };
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+        let parsed =
+            Args::try_parse_from(args.into_iter().chain(["--gguf-dir", "weights"])).unwrap();
+        assert_eq!(parsed.gguf_context, Some(256));
+    }
+
+    #[test]
+    fn bf16_context_override_is_bounded_and_requires_dense_safetensors() {
+        let args = [
+            "qwen4", "--inputs", "inputs", "--vocab", "vocab", "--prompt", "Say OK.",
+        ];
+        let shards = args.into_iter().chain(["--shards", "weights"]);
+        let parsed = Args::try_parse_from(shards.clone().chain(["--bf16-context", "48"])).unwrap();
+        assert_eq!(parsed.bf16_context, Some(48));
+        for refused in ["31", "49"] {
+            assert!(
+                Args::try_parse_from(shards.clone().chain(["--bf16-context", refused])).is_err()
+            );
+        }
+        assert!(Args::try_parse_from(shards.chain([
+            "--bf16-context",
+            "48",
+            "--q8-shared-down-dir",
+            "layer39"
+        ]))
+        .is_err());
+        assert!(Args::try_parse_from(args.into_iter().chain([
+            "--bf16-context",
+            "48",
+            "--gguf-dir",
+            "weights"
+        ]))
+        .is_err());
+    }
 
     struct TestDir(PathBuf);
 

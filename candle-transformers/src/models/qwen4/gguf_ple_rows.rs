@@ -1,6 +1,6 @@
 //! Bounded CPU reads from the Qwen4-Exp GGUF PLE table.
 
-use super::gguf_split::{BLOCK_BYTES, BLOCK_WIDTH};
+use super::gguf_split::{self, Table, BLOCK_BYTES, BLOCK_WIDTH};
 use super::ngram::{self, Layout};
 use candle::quantized::gguf_file::{Directory, Value};
 use candle::{bail, Error, Result};
@@ -43,12 +43,15 @@ impl RowReader {
         limits: ngram::Limits,
         spec: Spec,
     ) -> Result<Self> {
-        let (reader, ()) = Self::open_with(paths, config, limits, spec, |_, _| Ok(()))?;
+        let (mut parts, table) = gguf_split::open(paths)?;
+        let (reader, ()) =
+            Self::from_split(&mut parts, table, config, limits, spec, |_, _| Ok(()))?;
         Ok(reader)
     }
 
-    pub(super) fn open_with<T>(
-        paths: &[PathBuf],
+    pub(super) fn from_split<T>(
+        parts: &mut [(File, Directory)],
+        table: Option<Table>,
         config: ngram::Config,
         limits: ngram::Limits,
         spec: Spec,
@@ -71,7 +74,6 @@ impl RowReader {
         if spec.max_decoded_bytes < row_bytes {
             bail!("qwen4 GGUF PLE: decoded byte limit must admit at least one row")
         }
-        let (mut parts, table) = super::gguf_split::open(paths)?;
         let metadata = &parts[0].1.metadata;
         if !matches!(metadata.get("general.architecture"), Some(Value::String(value)) if value=="qwen4exp")
             || !matches!(metadata.get("qwen4exp.ple.layers"), Some(Value::Array(layers)) if matches!(layers.as_slice(), [Value::I32(layer)] if *layer==spec.layer))
@@ -84,8 +86,10 @@ impl RowReader {
         if u64::try_from(table.rows).map_err(Error::wrap)? != padded || table.width != width {
             bail!("qwen4 GGUF PLE: table differs from the configured padded geometry")
         }
-        let loaded = load(&mut parts, &layout)?;
-        let (file, _) = parts.swap_remove(table.part);
+        let loaded = load(parts, &layout)?;
+        // Every sparse reader seeks before reading, including when a Prefix
+        // alternates PLE reads with embedding and expert reads on this file.
+        let file = parts[table.part].0.try_clone()?;
         let reader = Self {
             layout,
             convolution_kernel: spec.convolution_kernel,
@@ -136,6 +140,8 @@ impl PackedTable {
         let stride = u64::try_from(self.stride).map_err(Error::wrap)?;
         for &row in rows {
             let start = row_offset(self.offset, stride, row)?;
+            #[cfg(test)]
+            super::gguf_weight::read_attempts::record(super::gguf_weight::read_attempts::Kind::Ple);
             self.file.seek(SeekFrom::Start(start))?;
             self.file.read_exact(&mut bytes)?;
             decode_row(&bytes, &mut output)?;

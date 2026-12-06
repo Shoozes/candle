@@ -139,13 +139,13 @@ pub(super) fn cache_contents(session: &Session<'_>) -> BTreeMap<String, Vec<f32>
             Cache::Indexed(state) => {
                 let (kv, index) = state.cache_tensors();
                 if let Some((key, value)) = kv {
-                    values.insert("main_key".into(), vec(key));
-                    values.insert("main_value".into(), vec(value));
+                    values.insert(format!("main_key_{i}"), vec(key));
+                    values.insert(format!("main_value_{i}"), vec(value));
                 }
                 let (position, pooled, tail) = index.cache_tensors();
                 assert_eq!(position, session.position());
                 for (name, item) in [("index_pool", pooled), ("index_tail", tail)] {
-                    values.insert(name.into(), item.map(vec).unwrap_or_default());
+                    values.insert(format!("{name}_{i}"), item.map(vec).unwrap_or_default());
                 }
             }
         }

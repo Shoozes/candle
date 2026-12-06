@@ -1,14 +1,49 @@
 //! A bounded Qwen4-Exp GGUF CPU decoder prefix.
 
-use super::{gguf_gdn, gguf_moe, gguf_ple_rows, gguf_ple_weights, gguf_qsa, ngram, ple};
+pub use super::gguf_split::PartPin;
+use super::{
+    gguf_gdn, gguf_moe, gguf_ple_rows, gguf_ple_weights, gguf_qsa, gguf_split, ngram, ple,
+};
 use candle::{bail, Error, Result, Tensor};
 use std::path::PathBuf;
 
+#[path = "gguf_prefix_memory.rs"]
+pub(super) mod memory;
+pub use memory::{MemoryLimits, MemoryPlan};
+
+#[derive(Clone, Copy)]
 pub struct Limits {
     pub attention_weight_bytes: usize,
     pub fixed_expert_weight_bytes: usize,
     pub selected_expert_bytes: usize,
+    /// Total tokens admitted in one prefix session, across all chunks.
     pub max_tokens: usize,
+}
+
+#[derive(Clone, Copy)]
+struct TokenLimits {
+    chunk: usize,
+    sequence: usize,
+}
+
+impl TokenLimits {
+    fn end(self, position: usize, tokens: usize) -> Result<usize> {
+        if tokens == 0 || tokens > self.chunk {
+            bail!(
+                "qwen4 GGUF prefix: chunk needs 1 to {} tokens, got {tokens}",
+                self.chunk
+            );
+        }
+        position
+            .checked_add(tokens)
+            .filter(|end| *end <= self.sequence)
+            .ok_or_else(|| {
+                Error::msg(format!(
+                    "qwen4 GGUF prefix: context exceeds the {} token limit at position {position} with a {tokens} token chunk",
+                    self.sequence
+                ))
+            })
+    }
 }
 
 pub struct Prefix {
@@ -16,6 +51,8 @@ pub struct Prefix {
     experts: gguf_moe::Layer,
     ple: gguf_ple_weights::GgufLayer,
     following: Vec<Block>,
+    token_limits: TokenLimits,
+    memory_plan: Option<MemoryPlan>,
 }
 
 struct Block {
@@ -57,7 +94,7 @@ impl MixerState<'_> {
 
 impl Prefix {
     /// Open the first complete decoder block followed by PLE at zero-based layer 1.
-    /// The caller supplies authenticated GGUF paths and the admitted PLE metadata.
+    /// Use this path-based constructor when the caller already controls file integrity.
     pub fn open(
         paths: &[PathBuf],
         limits: Limits,
@@ -66,24 +103,180 @@ impl Prefix {
         rows: gguf_ple_rows::Spec,
         weights: gguf_ple_weights::LayerSpec,
     ) -> Result<Self> {
+        Self::open_with(
+            || gguf_split::open(paths),
+            limits,
+            hash,
+            hash_limits,
+            rows,
+            weights,
+        )
+    }
+
+    /// Authenticate all split parts before reading any weights.
+    ///
+    /// A prefix reads from the same opened files for its lifetime, including
+    /// sparse PLE, embedding, and expert reads. Keep the backing files immutable.
+    pub fn open_authenticated(
+        pins: &[PartPin],
+        limits: Limits,
+        hash: ngram::Config,
+        hash_limits: ngram::Limits,
+        rows: gguf_ple_rows::Spec,
+        weights: gguf_ple_weights::LayerSpec,
+    ) -> Result<Self> {
+        Self::open_with(
+            || gguf_split::open_authenticated(pins),
+            limits,
+            hash,
+            hash_limits,
+            rows,
+            weights,
+        )
+    }
+
+    /// Authenticate and admit the entire requested CPU prefix before loading weights.
+    /// The selected block range and maximum chunk length are bound by the plan.
+    pub fn open_authenticated_with_budget(
+        pins: &[PartPin],
+        limits: Limits,
+        memory: MemoryLimits,
+        hash: ngram::Config,
+        hash_limits: ngram::Limits,
+        rows: gguf_ple_rows::Spec,
+        weights: gguf_ple_weights::LayerSpec,
+    ) -> Result<Self> {
+        Self::check_open(&rows, limits.max_tokens)?;
+        memory::validate_limits(memory, limits.max_tokens)?;
+        Self::from_budgeted_split(
+            gguf_split::open_authenticated(pins)?,
+            limits,
+            memory,
+            hash,
+            hash_limits,
+            rows,
+            weights,
+        )
+    }
+
+    pub(super) fn from_budgeted_split(
+        split: (gguf_split::Parts, Option<gguf_split::Table>),
+        limits: Limits,
+        memory_limits: MemoryLimits,
+        hash: ngram::Config,
+        hash_limits: ngram::Limits,
+        rows: gguf_ple_rows::Spec,
+        weights: gguf_ple_weights::LayerSpec,
+    ) -> Result<Self> {
+        let (plan, interval) = memory::admit(
+            &split.0,
+            limits,
+            memory_limits,
+            &hash,
+            hash_limits,
+            &rows,
+            &weights,
+        )?;
+        let mut prefix = Self::from_split(split, limits, hash, hash_limits, rows, weights)?;
+        for layer in 1..memory_limits.blocks {
+            prefix = if layer % interval == interval - 1 {
+                prefix.through_qsa(limits)?
+            } else {
+                prefix.through_recurrent(
+                    layer + 1,
+                    limits.attention_weight_bytes,
+                    limits.fixed_expert_weight_bytes,
+                    limits.selected_expert_bytes,
+                )?
+            };
+        }
+        prefix.token_limits.chunk = memory_limits.max_chunk_tokens;
+        prefix.memory_plan = Some(plan);
+        Ok(prefix)
+    }
+
+    /// Returns the aggregate payload plan for a prefix opened with a memory budget.
+    pub fn memory_plan(&self) -> Option<MemoryPlan> {
+        self.memory_plan
+    }
+
+    pub(super) fn retained_parts(&mut self) -> &mut gguf_split::Parts {
+        self.attention.borrow_split()
+    }
+
+    fn open_with(
+        split: impl FnOnce() -> Result<(gguf_split::Parts, Option<gguf_split::Table>)>,
+        limits: Limits,
+        hash: ngram::Config,
+        hash_limits: ngram::Limits,
+        rows: gguf_ple_rows::Spec,
+        weights: gguf_ple_weights::LayerSpec,
+    ) -> Result<Self> {
+        Self::check_open(&rows, limits.max_tokens)?;
+        Self::from_split(split()?, limits, hash, hash_limits, rows, weights)
+    }
+
+    fn check_open(rows: &gguf_ple_rows::Spec, max_tokens: usize) -> Result<()> {
         if rows.layer != 1 {
             bail!("qwen4 GGUF prefix: expected PLE at zero-based layer 1")
         }
-        let mut attention =
-            gguf_gdn::LayerZero::open(paths, limits.attention_weight_bytes, limits.max_tokens)?;
+        if max_tokens == 0 {
+            bail!("qwen4 GGUF GDN: token limit must be positive")
+        }
+        Ok(())
+    }
+
+    fn from_split(
+        (parts, table): (gguf_split::Parts, Option<gguf_split::Table>),
+        limits: Limits,
+        hash: ngram::Config,
+        hash_limits: ngram::Limits,
+        rows: gguf_ple_rows::Spec,
+        weights: gguf_ple_weights::LayerSpec,
+    ) -> Result<Self> {
+        let mut attention = gguf_gdn::LayerZero::from_split(
+            parts,
+            limits.attention_weight_bytes,
+            limits.max_tokens,
+        )?;
+        let parts = attention.borrow_split();
         let experts = gguf_moe::Layer::open(
-            attention.borrow_split(),
+            parts,
             0,
             limits.fixed_expert_weight_bytes,
             limits.selected_expert_bytes,
         )?;
-        let ple = gguf_ple_weights::GgufLayer::open(paths, hash, hash_limits, rows, weights)?;
+        let ple = gguf_ple_weights::GgufLayer::from_split(
+            parts,
+            table,
+            hash,
+            hash_limits,
+            rows,
+            weights,
+        )?;
         Ok(Self {
             attention,
             experts,
             ple,
             following: Vec::new(),
+            token_limits: TokenLimits {
+                chunk: limits.max_tokens,
+                sequence: limits.max_tokens,
+            },
+            memory_plan: None,
         })
+    }
+
+    /// Apply a per-call token limit. The default permits a chunk up to the full sequence limit.
+    pub fn with_chunk_limit(mut self, max_chunk_tokens: usize) -> Result<Self> {
+        let ceiling = self
+            .memory_plan
+            .map_or(self.token_limits.sequence, |plan| plan.max_chunk_tokens);
+        if max_chunk_tokens == 0 || max_chunk_tokens > ceiling {
+            bail!("qwen4 GGUF prefix: chunk limit must be in 1..={ceiling}");
+        }
+        self.token_limits.chunk = max_chunk_tokens;
+        Ok(self)
     }
 
     /// Include complete recurrent blocks up to, but excluding, `end_layer`.
@@ -95,6 +288,9 @@ impl Prefix {
         fixed_expert_weight_bytes: usize,
         selected_expert_bytes: usize,
     ) -> Result<Self> {
+        if self.memory_plan.is_some() {
+            bail!("qwen4 GGUF prefix: the block range is fixed by its memory plan")
+        }
         let next_layer = self.following.len() + 1;
         if end_layer < next_layer {
             bail!("qwen4 GGUF prefix: end layer cannot precede layer {next_layer}")
@@ -117,14 +313,25 @@ impl Prefix {
     }
 
     /// Extend the prefix through the next indexed-attention block and its MoE.
+    /// The supplied total token limit must match the prefix-wide limit.
     pub fn through_qsa(mut self, limits: Limits) -> Result<Self> {
+        if self.memory_plan.is_some() {
+            bail!("qwen4 GGUF prefix: the block range is fixed by its memory plan")
+        }
+        if limits.max_tokens != self.token_limits.sequence {
+            bail!(
+                "qwen4 GGUF prefix: QSA token limit {} must match the prefix limit {}",
+                limits.max_tokens,
+                self.token_limits.sequence
+            );
+        }
         let layer = self.following.len() + 1;
         let parts = self.attention.borrow_split();
         let attention = gguf_qsa::Layer::open(
             parts,
             layer,
             limits.attention_weight_bytes,
-            limits.max_tokens,
+            self.token_limits.sequence,
         )?;
         let experts = gguf_moe::Layer::open(
             parts,
@@ -150,6 +357,8 @@ impl Prefix {
                 .map(|block| Ok((block.attention.start()?, &block.experts)))
                 .collect::<Result<_>>()?,
             expert_read_bytes: 0,
+            position: 0,
+            token_limits: self.token_limits,
         })
     }
 }
@@ -160,6 +369,8 @@ pub struct State<'a> {
     ple: ple::PackedState<'a, 'a>,
     following: Vec<(MixerState<'a>, &'a gguf_moe::Layer)>,
     expert_read_bytes: usize,
+    position: usize,
+    token_limits: TokenLimits,
 }
 
 impl State<'_> {
@@ -184,8 +395,18 @@ impl State<'_> {
     fn forward_observed(
         &mut self,
         tokens: &[u32],
-        mut observe: impl FnMut(usize, &'static str, &Tensor),
+        observe: impl FnMut(usize, &'static str, &Tensor),
     ) -> Result<Tensor> {
+        self.forward_through(tokens, observe, Ok)
+    }
+
+    pub(super) fn forward_through<T>(
+        &mut self,
+        tokens: &[u32],
+        mut observe: impl FnMut(usize, &'static str, &Tensor),
+        finish: impl FnOnce(Tensor) -> Result<T>,
+    ) -> Result<T> {
+        let end = self.token_limits.end(self.position, tokens.len())?;
         let mut following = self.following.clone();
         let (output, read_bytes) = self.attention.forward_through(tokens, |parts, attention| {
             let (residual, bytes) = self
@@ -214,12 +435,18 @@ impl State<'_> {
                         Error::msg("qwen4 GGUF prefix: expert byte count overflow")
                     })?;
                 }
-                Ok((output, read_bytes))
+                Ok((finish(output)?, read_bytes))
             })
         })?;
         self.following = following;
         self.expert_read_bytes = read_bytes;
+        self.position = end;
         Ok(output)
+    }
+
+    /// Number of tokens committed across successful chunks in this sequence.
+    pub fn position(&self) -> usize {
+        self.position
     }
 
     /// Packed routed expert bytes read across the prefix by the last successful chunk.
@@ -235,10 +462,11 @@ impl State<'_> {
         self.attention.reset_through(|| self.ple.reset())?;
         self.following = following;
         self.expert_read_bytes = 0;
+        self.position = 0;
         Ok(())
     }
 }
 
 #[cfg(test)]
 #[path = "gguf_prefix_tests.rs"]
-mod tests;
+pub(super) mod tests;

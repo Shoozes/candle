@@ -11,6 +11,7 @@ fixes are retained in [upstream-reuse.json](upstream-reuse.json).
 | Qwen/Qwen4-35B-A3B | `849378c8db0d4537b7c6731738147378729d8920` | Actual config, index, tokenizer source, headers and35 integer buffer values |
 | huggingface/transformers | `c7dbc44b01662fbf53f9e39bd0ab1902f3e4a20c` | `qwen4_moe/modeling_qwen4_moe.py` and configuration; official hash/history and numerical semantics |
 | ggml-org/llama.cpp | `59b716523f1ba73be12a9f0f51eb4c072b7fa523` | QWEN4EXP graph, official class admission, GGUF conversion, lazy row reads and CPU/CUDA kernels |
+| EricLBuehler/mistral.rs | `3de766de0d2742f8362eef532d76f2be354bf9aa` | MIT Qwen4-Exp Rust bindings, PLE and QSA implementations, CUDA kernels and lifecycle tests |
 | ggml-org/Qwen4-35B-A3B-GGUF | `06c1bf24df22f0045948928730f4ac8169a81f30` | Apache-2.0 independent three-part Q4_K_M release; every part passed full SHA-256 |
 | vllm-project/vllm | `a3c49484e71c8ade419e2a202c09ee28c04a00a1` | Plain gated-residual algebra, independent PLE/QSA oracles and cache regressions |
 | sgl-project/sglang | `8026581a2bae38f8dbc0fde8212a82b8f7944060` | Host PLE storage, QSA eager reference and deterministic/state safety tests |
@@ -33,12 +34,21 @@ imported. The official source bears Qwen team / Hugging Face2026 copyright and
 Apache-2.0 terms; its notices remain in acquired source files. The checkpoint
 license is pinned and fetched as `checkpoint/LICENSE`.
 
-The other repositories are source/test design references in this patch; their
-code is not copied into Candle. Preserve the relevant file's own copyright and
-license notices if a future patch directly adapts code. Do not assume a whole
-repository's license covers every vendored kernel.
+The initial integer PLE implementation used the other repositories as source
+and test references. The later GGUF arithmetic adaptations and their notices
+are documented under [CPU layer fixture](#cpu-layer-fixture). Use the license
+and copyright notice for the specific adapted file or kernel.
 
 ## Reuse decisions
+
+The GGUF PLE adapter in `ngram.rs` is a Candle-native mapping of the
+[pinned llama.cpp converter](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/conversion/qwen4exp.py)
+and its writer's U32 geometry and U64 hash arrays. The
+[pinned mistral.rs bindings](https://github.com/EricLBuehler/mistral.rs/blob/3de766de0d2742f8362eef532d76f2be354bf9aa/mistralrs-core/src/gguf/qwen4exp.rs)
+provide a second reading of the schema. Both source repositories carry MIT
+licenses. The adapter reuses Candle's checked GGUF metadata and PLE layout;
+it contains no donor code or new dependencies. The source map records the
+release artifact identities and the next admissible port boundaries.
 
 - Use llama.cpp's released-class/tensor mappings, not inferred Qwen3 names.
 - Use vLLM's plain gated-residual and QSA reference functions for small tensor
@@ -64,6 +74,96 @@ hashes. [Block decoder](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba
 | `Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf` | 10,948,032 | `3541f3a49fa532033534566924d059f408365636fb0bb7e43743e3a1868e972c` |
 | `Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf` | 27,989,660,224 | `5adee87dac6970b651dae0221d822f8ffbe99f3dbd49b9f654c750ae091a0634` |
 | `Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf` | 4,897,230,240 | `70d8ede707bb6c36bdd91c3d728b76378e61a991177cdcc7b65bee70dde5f5e7` |
+
+## Eight-block GGUF prefix replay
+
+The optimized Windows replay starts at `3880cc39` with the local admission
+change and uses the three pinned GGUF files above. The
+[input and weight manifest](D:/Compact_Evidence/candle/runs/qwen4-gguf-prefix-admission-20261205/inputs-and-fixed-weights.json)
+binds the part hashes and the ggml revision. The
+[verification receipt](D:/Compact_Evidence/candle/runs/qwen4-gguf-prefix-admission-20261205/verification.json)
+binds the candidate, toolchain receipts, executable hash, schedules and
+resource results.
+
+The verified
+[block-3 witnesses](D:/Compact_Evidence/candle/runs/qwen4-gguf-qsa-20261205/text-reference)
+and [blocks 4–7 witnesses](D:/Compact_Evidence/candle/runs/qwen4-gguf-layers4-7-20261205)
+are reusable by hash. To regenerate blocks 4–7, copy the reference scripts
+to a fresh run directory directly under `D:/Compact_Evidence/candle/runs`.
+Create its `reference` and `text-reference` output directories. With
+`$oracleRun` set to the new directory, run
+`pwsh -NoProfile -NonInteractive -File "$oracleRun/run-oracle.ps1"`
+from the original checkout at `3880cc39`. The recipe authenticates the
+three GGUF parts and consumes the pinned block-3 residuals and retained
+ggml CPU libraries. [Reference scripts](D:/Compact_Evidence/candle/runs/qwen4-gguf-prefix-admission-20261205/reference-recipe).
+
+For Candle, copy the three admission replay scripts to a fresh run
+directory directly under `D:/Compact_Evidence/candle/runs`. Keep the pinned
+toolchain and offline Cargo cache available. The scripts set
+`QWEN4_Q4KM_SPLIT` to the pinned model directory,
+`QWEN4_GGUF_QSA_REFERENCE` to the retained block-3 `text-reference`
+directory, and `QWEN4_GGUF_SECOND_QSA_REFERENCE` to the retained blocks
+4–7 run root. To replay a regenerated oracle, set the last path in both
+copied consumer scripts to the new oracle run root. With `$freshRun` set to
+the new Candle replay directory, run these commands in order from
+`C:/DevStuff/candle`. The first runs the two ignored released-weight
+tests in release mode under a Windows Job. The second measures those tests
+using the same optimized executable from the first run.
+
+```powershell
+pwsh -NoProfile -NonInteractive -File "$freshRun/run-proof.ps1"
+pwsh -NoProfile -NonInteractive -File "$freshRun/run-runtime.ps1"
+```
+
+[Launcher](D:/Compact_Evidence/candle/runs/qwen4-gguf-prefix-admission-20261205/run-proof.ps1)
+· [Compile and test script](D:/Compact_Evidence/candle/runs/qwen4-gguf-prefix-admission-20261205/compile-proof.ps1)
+· [Runtime measurement script](D:/Compact_Evidence/candle/runs/qwen4-gguf-prefix-admission-20261205/run-runtime.ps1).
+
+## Twelve-block GGUF prefix replay
+
+The local `3880cc39`-based replay reuses the retained block-7 residuals,
+the same authenticated Q4_K_M split and pinned ggml CPU build. It verifies
+the 87 new tensor spans independently. The short oracle admits all
+causally visible tokens, including the raw tail.
+[Inputs and span hashes](D:/Compact_Evidence/candle/runs/qwen4-gguf-layers8-11-20261205/inputs.json).
+
+Copy the oracle and Candle replay scripts from the linked run to a new
+sibling under `D:/Compact_Evidence/candle/runs`, with empty `reference`
+and `text-reference` subdirectories. From `C:/DevStuff/candle` with the
+verified source, run `run-oracle-final.ps1`, `run-proof.ps1`, and
+`run-runtime.ps1` in order using `pwsh -NoProfile -NonInteractive -File`.
+The runtime script sets `QWEN4_GGUF_THIRD_QSA_REFERENCE` to the new run
+root and runs parity, layer-11 rollback and the earlier rollback control
+as separate Jobs. [Scripts and terminal receipts](D:/Compact_Evidence/candle/runs/qwen4-gguf-layers8-11-20261205).
+
+For authenticated admission, replay `run-proof-final.ps1` and
+`run-runtime.ps1` with the retained `part-pins.json`. The constructor
+streams the complete split through a 1 MiB hash buffer, then uses those
+opened files for tensor reads.
+[Authenticated replay scripts and pins](D:/Compact_Evidence/candle/runs/qwen4-gguf-authenticated-split-20261205).
+
+## Forty-block GGUF decoder replay
+
+The oracle continues from the pinned block-11 residuals and authenticates
+609 spans for blocks 12–39. Copy `prepare.py`, `compile-oracle.ps1`,
+`run-oracle-final.ps1`, `compile-proof.ps1`, `run-proof.ps1`,
+`run-runtime.ps1` and `part-pins.json` into a fresh sibling run. Create
+`reference` and `text-reference/layer-N` for layers 15, 19, 23, 27,
+31, 35 and 39. Run the oracle, proof and runtime launchers in that order
+with PowerShell 7 from the original checkout. The runtime launcher sets
+`QWEN4_GGUF_DECODER_REFERENCE` to the new run root.
+[Scripts and authenticated input spans](D:/Compact_Evidence/candle/runs/qwen4-gguf-decoder-20261205).
+
+## Released QSA cutoff replay
+
+The layer-11 oracle expands the pinned six-row layer-10 witness into a
+deterministic 2,052-row component input, then uses ggml projections and
+masked attention. Copy the retained `prepare.py`, `oracle-body.c` and
+`compile-oracle.ps1` into a fresh sibling run alongside the three launch
+scripts. From the original checkout run `run-oracle-1g.ps1`, then
+`run-proof.ps1`, then `run-runtime.ps1` with PowerShell 7. The last script
+binds `QWEN4_GGUF_RANKED_QSA_REFERENCE` to that run.
+[Recipes and receipts](D:/Compact_Evidence/candle/runs/qwen4-gguf-qsa-selection-20261205).
 
 ## CPU layer fixture
 
@@ -259,6 +359,13 @@ with F32 activations. Use a second fresh directory for byte replay.
 cargo test --locked --offline -j 2 -p candle-transformers qwen4_q8_replays_released_layer39_shared_down --lib -- --ignored --nocapture
 ```
 
+The persisted layers 38 and 39 profile takes its shared down and router
+ranges from authenticated shard 32 at the pinned BF16 revision. The
+layer-38 package reuses the pinned I64 PLE constants. The packer matches
+the existing layer-39 package byte-for-byte before writing layer 38.
+Both package and resident packed-payload digests are pinned separately.
+[Input spans and hashes](D:/Compact_Evidence/candle/runs/qwen4-q8-layers38-39-20261205/packed-inputs.json) · [Reproduction script](D:/Compact_Evidence/candle/runs/qwen4-q8-layers38-39-20261205/prepare-package.py).
+
 To exercise the connected mixed branch, set `CANDLE_QWEN4_Q8_SHARED_PACKAGE`
 to the verified released replay output directory and keep
 `CANDLE_QWEN4_MOE_PROBE` pointed to the original authenticated packet:
@@ -389,4 +496,4 @@ variables enable the Rust test that checks all ten frozen prompt sequences,
 including the 36-ID publisher witness.
 
 ---
-AI-edited: 2026-12-05T22:03:48-05:00 | agent=Codex/root | task=docs | change=record Qwen4 GGUF attention parity scope
+AI-edited: 2026-12-05T22:03:48-05:00 | agent=Codex/root | task=docs | change=record exact GGUF CPU attention parity and its follow-up

@@ -17,13 +17,16 @@ fn serial_contents(session: &Session<'_>) -> BTreeMap<String, Vec<f32>> {
             Some(Cache::Indexed(state)) => {
                 let (kv, index) = state.tensors();
                 if let Some((key, value)) = kv {
-                    out.insert("main_key".into(), vec(key));
-                    out.insert("main_value".into(), vec(value));
+                    out.insert(format!("main_key_{i}"), vec(key));
+                    out.insert(format!("main_value_{i}"), vec(value));
                 }
                 let (position, pooled, tail) = index.tensors();
                 assert_eq!(position, session.position());
-                out.insert("index_pool".into(), pooled.map(vec).unwrap_or_default());
-                out.insert("index_tail".into(), tail.map(vec).unwrap_or_default());
+                out.insert(
+                    format!("index_pool_{i}"),
+                    pooled.map(vec).unwrap_or_default(),
+                );
+                out.insert(format!("index_tail_{i}"), tail.map(vec).unwrap_or_default());
             }
             None => {}
         }
@@ -349,5 +352,28 @@ fn qwen4_generation_profile_preserves_trace_context() -> Result<()> {
     let prompt = [0; GENERATION_CONTEXT - 1];
     assert!(generate.validate_generation(&prompt, 1).is_ok());
     assert!(generate.validate_generation(&prompt, 2).is_err());
+    Ok(())
+}
+
+#[test]
+fn qwen4_opt_in_bf16_context_admits_only_bounded_generation() -> Result<()> {
+    let pins = include_bytes!("../../../../docs/qwen4/sources.lock.json");
+    let config = include_bytes!("../../../../tests/fixtures/qwen4/checkpoint-config.json");
+    let ple = include_bytes!("../../../../tests/fixtures/qwen4/checkpoint-ple-constants.json");
+    const LIMIT: usize = MAX_BF16_GENERATION_CONTEXT;
+    let model = Model::released_for_generation_with_context(pins, config, ple, LIMIT)?;
+    assert_eq!(model.config.max_position_embeddings, LIMIT);
+    assert!(model.validate_generation(&[0; 33], 2).is_ok());
+    assert!(model.validate_generation(&[0; LIMIT - 1], 1).is_ok());
+    assert!(model.validate_generation(&[0; LIMIT - 1], 2).is_err());
+    assert!(model.validate_generation(&[0], usize::MAX).is_err());
+    assert!(model.with_persisted_shared_down(&[], &[]).is_err());
+
+    for refused in [GENERATION_CONTEXT - 1, LIMIT + 1] {
+        let Err(error) = Model::released_for_generation_with_context(&[], &[], &[], refused) else {
+            panic!("accepted out-of-profile BF16 context {refused}");
+        };
+        assert!(error.to_string().contains("BF16 context must be in"));
+    }
     Ok(())
 }

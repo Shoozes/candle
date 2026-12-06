@@ -8,6 +8,32 @@ use candle::{bail, Device, Error, Result, Shape, Tensor};
 use half::{bf16, f16};
 use std::fs::File;
 
+#[cfg(test)]
+pub(super) mod read_attempts {
+    use std::cell::Cell;
+
+    // These GGUF file reads run synchronously on the caller's thread.
+    thread_local! {
+        static COUNTS: Cell<[usize; 3]> = const { Cell::new([0; 3]) };
+    }
+
+    pub(in crate::models::qwen4) enum Kind {
+        Embedding,
+        Expert,
+        Ple,
+    }
+
+    pub(in crate::models::qwen4) fn record(kind: Kind) {
+        let mut counts = COUNTS.get();
+        counts[kind as usize] += 1;
+        COUNTS.set(counts);
+    }
+
+    pub(in crate::models::qwen4) fn snapshot() -> [usize; 3] {
+        COUNTS.get()
+    }
+}
+
 pub(super) struct Location {
     part: usize,
     info: TensorInfo,
@@ -16,6 +42,10 @@ pub(super) struct Location {
 }
 
 impl Location {
+    pub(super) fn bytes(&self) -> usize {
+        self.bytes
+    }
+
     pub(super) fn find(
         parts: &[(File, Directory)],
         name: String,
@@ -67,6 +97,8 @@ impl Location {
                 shape: Shape::from((1, width)),
                 offset,
             };
+            #[cfg(test)]
+            read_attempts::record(read_attempts::Kind::Embedding);
             let weight = info.read(file, directory.tensor_data_offset, &Device::Cpu)?;
             let data = weight.data()?;
             check_q8(&data, stride, &self.name)?;
@@ -137,6 +169,8 @@ impl Location {
             offset,
         };
         let (file, directory) = &mut parts[self.part];
+        #[cfg(test)]
+        read_attempts::record(read_attempts::Kind::Expert);
         let weight = info.read(file, directory.tensor_data_offset, &Device::Cpu)?;
         let data = weight.data()?;
         if data.len() != bytes

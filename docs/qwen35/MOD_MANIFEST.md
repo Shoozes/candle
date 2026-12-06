@@ -2,8 +2,8 @@
 
 This overlay owns Candle-side Qwen3.5-family GGUF text and the pinned
 Qwen3.8 image path. The maintained Q8 product default and EdgeSymbio adoption
-are tracked separately. It also owns the selected Qwen4 CPU components and
-their tiny fixtures. See
+are tracked separately. It also owns the Qwen4 CPU decoder, PLE and their
+replay fixtures. See
 [Qwen4 status](../qwen4/STATUS.md).
 
 It owns the Bonsai 2/2.5 transform-aware CPU text path and the tied-head
@@ -73,11 +73,13 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 - `candle-transformers/src/models/qwen4/gguf_ple_weights.rs`
 - `candle-transformers/src/models/qwen4/gguf_ple_weights_tests.rs`
 - `candle-transformers/src/models/qwen4/gguf_prefix.rs`
+- `candle-transformers/src/models/qwen4/gguf_prefix_memory.rs`
 - `candle-transformers/src/models/qwen4/gguf_prefix_tests.rs`
 - `candle-transformers/src/models/qwen4/gguf_qsa.rs`
 - `candle-transformers/src/models/qwen4/gguf_qsa_tests.rs`
 - `candle-transformers/src/models/qwen4/gguf_router.rs`
 - `candle-transformers/src/models/qwen4/gguf_split.rs`
+- `candle-transformers/src/models/qwen4/gguf_text.rs`
 - `candle-transformers/src/models/qwen4/gguf_weight.rs`
 - `candle-transformers/src/models/qwen4/layer_math.rs`
 - `candle-transformers/src/models/qwen4/ple.rs`
@@ -96,6 +98,7 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 - `candle-transformers/src/models/qwen4/qsa_tests.rs`
 - `docs/qwen4/DISCOVERIES.md`
 - `docs/qwen4/SOURCES.md`
+- `docs/qwen4/GGUF_CPU_REPLAY.md`
 - `docs/qwen4/STATUS.md`
 - `docs/qwen4/TODO.md`
 - `docs/qwen4/sources.lock.json`
@@ -147,6 +150,8 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 - `tools/qwen4/attention_oracle.py`
 - `tools/qwen4/attention_probe.py`
 - `tools/qwen4/model_oracle.py`
+- `tools/qwen4/eval_packet.py`
+- `tools/qwen4/test_eval_packet.py`
 - `tests/fixtures/qwen4/attention-golden.json`
 - `tests/fixtures/qwen4/model-golden.json`
 
@@ -167,9 +172,4 @@ overlays retain independent implementation and proof ownership.
 The Qwen example uses the Pillow RGB resizer from `candle-vlm::image`.
 
 ---
-AI-edited: 2026-12-05 | agent=Codex/root | task=qwen4-gguf-layers4-7 | change=record verified Windows CPU layers 4-7
-AI-edited: 2026-12-05 | agent=Codex/root | task=qwen4-gguf-prefix | change=qualify the four-block Windows CPU prefix
-AI-edited: 2026-12-05 | agent=Codex/root | task=qwen4-gguf-ple | change=qualify packed PLE rows on the authenticated split
-AI-edited: 2026-10-12 | agent=Codex/root | model=unknown | effort=unknown | task=maintained-models | change=implemented and verified scoped model improvements
-AI-edited: 2026-11-29 | agent=Codex/root | task=bonsai2-2b-cuda | change=register the packed CUDA text proof
-AI-edited: 2026-12-04 | agent=Codex/root | task=qwen4-ple-foundation | change=own Qwen4 integer component, fixtures and tooling
+AI-edited: 2026-12-05T22:50:20-05:00 | agent=Codex/root | task=docs | change=bind the exact GGUF CPU session proof and replay

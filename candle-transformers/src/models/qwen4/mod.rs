@@ -14,6 +14,7 @@ pub mod gguf_prefix;
 mod gguf_qsa;
 mod gguf_router;
 mod gguf_split;
+pub mod gguf_text;
 mod gguf_weight;
 pub mod layer_math;
 pub mod model;

@@ -7,7 +7,7 @@ use super::{
 };
 use candle::{bail, DType, Device, Error, Result, Tensor};
 use serde_json::{Map, Value};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 #[path = "serial_files.rs"]
@@ -17,8 +17,10 @@ use files::{Shards, Stage};
 const WEIGHT_LIMIT: usize = 3 * 1024 * 1024 * 1024;
 const CACHE_LIMIT: usize = 256 * 1024 * 1024;
 const TRACE_CONTEXT: usize = 6;
-/// Total prompt and generated tokens in the bounded BF16 CPU profile.
+/// Default total prompt and generated tokens in the BF16 CPU profile.
 pub const GENERATION_CONTEXT: usize = 32;
+/// Largest opt-in total prompt and generated token count for released BF16 CPU generation.
+pub const MAX_BF16_GENERATION_CONTEXT: usize = 48;
 const MAX_CHUNK: usize = 5;
 const RELEASED_PLE_PREFIX: &str =
     "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.";
@@ -40,7 +42,7 @@ pub struct Model {
     precision: Precision,
     context_limit: usize,
     pins: Option<files::ReleasePins>,
-    persisted_shared_down: Option<q8::CpuSlice>,
+    persisted_shared_down: BTreeMap<usize, q8::CpuSlice>,
 }
 
 #[derive(Clone)]
@@ -90,17 +92,47 @@ impl Model {
         checkpoint_config: &[u8],
         ple_constants: &[u8],
     ) -> Result<Self> {
+        Self::released_for_generation_with_context(
+            source_lock,
+            checkpoint_config,
+            ple_constants,
+            GENERATION_CONTEXT,
+        )
+    }
+
+    /// Admit a bounded BF16 CPU context for the released checkpoint.
+    pub fn released_for_generation_with_context(
+        source_lock: &[u8],
+        checkpoint_config: &[u8],
+        ple_constants: &[u8],
+        context_limit: usize,
+    ) -> Result<Self> {
+        if !(GENERATION_CONTEXT..=MAX_BF16_GENERATION_CONTEXT).contains(&context_limit) {
+            bail!(
+                "qwen4 generation: BF16 context must be in {GENERATION_CONTEXT}..={MAX_BF16_GENERATION_CONTEXT}, got {context_limit}"
+            )
+        }
         Self::released_profile(
             source_lock,
             checkpoint_config,
             ple_constants,
             Precision::Bf16,
-            GENERATION_CONTEXT,
+            context_limit,
         )
     }
 
-    /// Replace only the released layer-39 shared down weight with the pinned Q8_0 package.
-    pub fn with_persisted_shared_down(mut self, packed: &[u8], retained: &[u8]) -> Result<Self> {
+    /// Install the pinned Q8_0 package for the released layer-39 shared down.
+    pub fn with_persisted_shared_down(self, packed: &[u8], retained: &[u8]) -> Result<Self> {
+        self.with_persisted_shared_down_layer(q8::RELEASED_SHARED_DOWN_LAYER, packed, retained)
+    }
+
+    /// Install the pinned Q8_0 package for one released shared down layer.
+    pub fn with_persisted_shared_down_layer(
+        mut self,
+        layer: usize,
+        packed: &[u8],
+        retained: &[u8],
+    ) -> Result<Self> {
         if self.pins.is_none()
             || self.context_limit != GENERATION_CONTEXT
             || self.precision != Precision::Bf16
@@ -114,11 +146,11 @@ impl Model {
                 .map(|&value| i64::try_from(value).map_err(Error::wrap))
                 .collect()
         };
-        self.persisted_shared_down = Some(q8::CpuSlice::load_released_shared_down(
+        let slice = q8::CpuSlice::load_released_shared_down(
             packed,
             retained,
             &q8::SliceSpec {
-                layer: q8::RELEASED_SHARED_DOWN_LAYER,
+                layer,
                 // The config numbers layers from one, while sidecar names start at zero.
                 ple_layer: c.ple_layer_ids[0] - 1,
                 hidden: c.hidden_size,
@@ -128,8 +160,16 @@ impl Model {
                 head_offsets: &signed(&c.ple.head_offsets)?,
                 head_vocab_sizes: &signed(&c.ple.head_vocab_sizes)?,
             },
-        )?);
+        )?;
+        self.persisted_shared_down.insert(layer, slice);
         Ok(self)
+    }
+
+    /// Report each admitted shared down layer and its resident packed weight bytes.
+    pub fn persisted_shared_down_weights(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.persisted_shared_down
+            .iter()
+            .map(|(&layer, slice)| (layer, slice.packed_down().storage_size_in_bytes()))
     }
 
     fn released_profile(
@@ -160,7 +200,7 @@ impl Model {
             precision,
             context_limit,
             pins: None,
-            persisted_shared_down: None,
+            persisted_shared_down: BTreeMap::new(),
         })
     }
 
@@ -252,44 +292,19 @@ impl Session<'_> {
         &mut self,
         prompt: &[u32],
         max_new_tokens: usize,
-        mut observe: impl FnMut(&Tensor) -> Result<()>,
+        observe: impl FnMut(&Tensor) -> Result<()>,
     ) -> Result<Generation> {
         self.model.validate_generation(prompt, max_new_tokens)?;
         if self.position != 0 {
             bail!("qwen4 generation: reset the session before starting a new prompt")
         }
-        let final_chunk_start = (prompt.len() - 1) / MAX_CHUNK * MAX_CHUNK;
-        let mut generation = Generation {
-            tokens: Vec::with_capacity(max_new_tokens),
-            stop_token: None,
-            packed_shared_down_matmuls: 0,
-        };
-        let mut forward = |tokens: &[u32], count: &mut u64| -> Result<Tensor> {
-            let (logits, dispatches) = self.forward_observed(tokens, |_, _, _| Ok(()))?;
-            *count += dispatches;
-            Ok(logits)
-        };
-        for chunk in prompt[..final_chunk_start].chunks(MAX_CHUNK) {
-            forward(chunk, &mut generation.packed_shared_down_matmuls)?;
-        }
-        let mut logits = forward(
-            &prompt[final_chunk_start..],
-            &mut generation.packed_shared_down_matmuls,
-        )?;
-        for index in 0..max_new_tokens {
-            let row = logits.get(logits.dim(0)? - 1)?;
-            observe(&row)?;
-            let token = row.argmax(0)?.to_scalar::<u32>()?;
-            if GENERATION_STOPS.contains(&token) {
-                generation.stop_token = Some(token);
-                break;
-            }
-            generation.tokens.push(token);
-            if index + 1 < max_new_tokens {
-                logits = forward(&[token], &mut generation.packed_shared_down_matmuls)?;
-            }
-        }
-        Ok(generation)
+        generate_greedy(
+            prompt,
+            max_new_tokens,
+            MAX_CHUNK,
+            |tokens| self.forward_observed(tokens, |_, _, _| Ok(())),
+            observe,
+        )
     }
 
     /// Observe stage boundaries and native Q8 dispatches from the same inference path.
@@ -408,11 +423,7 @@ impl Session<'_> {
             )?;
             let mixed = mix.mix(&residual)?;
             let mlp = format!("{prefix}mlp.");
-            let persisted = if index == q8::RELEASED_SHARED_DOWN_LAYER {
-                model.persisted_shared_down.as_ref()
-            } else {
-                None
-            };
+            let persisted = model.persisted_shared_down.get(&index);
             let mut w = stage_weights(&mut stage, &mlp, |name| {
                 !(name.contains(".experts.")
                     || persisted.is_some() && name.ends_with(".shared_expert.down_proj.weight"))
@@ -467,6 +478,9 @@ impl Session<'_> {
                     || (released_arithmetic && matches!(index, 6 | 9 | 17) && n > 1),
             );
             let (out, packed) = experts.forward_routed(&mixed.mixed, &route)?;
+            if persisted.is_some() && packed != 1 {
+                bail!("qwen4 generation: layer {index} expected one persisted Q8_0 shared-down matmul, got {packed}")
+            }
             residual = mixed.combine(&out)?;
             dispatches += packed;
             observe(index, "after_experts", &residual)?;
@@ -501,14 +515,53 @@ impl Session<'_> {
             observe(c.layer_types.len(), "logits", &logits)?;
             logits
         };
-        if model.persisted_shared_down.is_some() && dispatches != 1 {
-            bail!("qwen4 generation: expected one persisted Q8_0 shared-down matmul per forward, got {dispatches}")
+        let expected = model.persisted_shared_down.len() as u64;
+        if expected != 0 && dispatches != expected {
+            bail!("qwen4 generation: expected {expected} persisted Q8_0 shared-down matmuls per forward, got {dispatches}")
         }
         self.caches = pending;
         self.ple = ple_pending;
         self.position += n;
         Ok((logits, dispatches))
     }
+}
+
+pub(in crate::models::qwen4) fn generate_greedy(
+    prompt: &[u32],
+    max_new_tokens: usize,
+    chunk_limit: usize,
+    mut forward: impl FnMut(&[u32]) -> Result<(Tensor, u64)>,
+    mut observe: impl FnMut(&Tensor) -> Result<()>,
+) -> Result<Generation> {
+    let final_chunk_start = (prompt.len() - 1) / chunk_limit * chunk_limit;
+    let mut generation = Generation {
+        tokens: Vec::with_capacity(max_new_tokens),
+        stop_token: None,
+        packed_shared_down_matmuls: 0,
+    };
+    let mut advance = |tokens: &[u32]| -> Result<Tensor> {
+        let (logits, dispatches) = forward(tokens)?;
+        generation.packed_shared_down_matmuls += dispatches;
+        Ok(logits)
+    };
+    for chunk in prompt[..final_chunk_start].chunks(chunk_limit) {
+        advance(chunk)?;
+    }
+    let mut logits = advance(&prompt[final_chunk_start..])?;
+    for index in 0..max_new_tokens {
+        let row = logits.get(logits.dim(0)? - 1)?;
+        observe(&row)?;
+        let token = row.argmax(0)?.to_scalar::<u32>()?;
+        if GENERATION_STOPS.contains(&token) {
+            generation.stop_token = Some(token);
+            break;
+        }
+        generation.tokens.push(token);
+        if index + 1 < max_new_tokens {
+            logits = advance(&[token])?;
+        }
+    }
+    Ok(generation)
 }
 
 fn stage_weights(

@@ -1,38 +1,65 @@
 use super::*;
-use crate::models::qwen4::gguf_ple_rows::tests::released_inputs;
+use crate::models::qwen4::{gguf_ple_rows::tests::released_inputs, gguf_weight::read_attempts};
 use candle::Error;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    time::Instant,
 };
 
 const IDS: [u32; 6] = [17, 289, 248_044, 23, 42, 248_319];
 const EXPERT_BYTES: usize = 1_769_472;
+const CPU_JOB_BYTES: usize = 5 * 1024 * 1024 * 1024;
 
 fn prefix(expert_bytes: usize, decoded_rows: usize) -> Result<Prefix> {
+    open_prefix(expert_bytes, decoded_rows, IDS.len())
+}
+
+fn open_prefix(expert_bytes: usize, decoded_rows: usize, max_tokens: usize) -> Result<Prefix> {
+    open_prefix_with_pins(expert_bytes, decoded_rows, max_tokens, None, None)
+}
+
+fn open_prefix_with_pins(
+    expert_bytes: usize,
+    decoded_rows: usize,
+    max_tokens: usize,
+    pins: Option<&[PartPin]>,
+    budget: Option<MemoryLimits>,
+) -> Result<Prefix> {
     let (parts, hash, hash_limits) = released_inputs()?;
-    Prefix::open(
-        &parts,
-        Limits {
-            attention_weight_bytes: 40 * 1024 * 1024,
-            fixed_expert_weight_bytes: 16 * 1024 * 1024,
-            selected_expert_bytes: expert_bytes,
-            max_tokens: IDS.len(),
-        },
-        hash,
-        hash_limits,
-        gguf_ple_rows::Spec {
-            layer: 1,
-            convolution_kernel: 4,
-            max_decoded_bytes: decoded_rows * 2048 * size_of::<f32>(),
-        },
-        gguf_ple_weights::LayerSpec {
-            streams: 4,
-            hidden: 2048,
-            epsilon: 1e-6,
-            max_weight_bytes: 22_446_080,
-        },
-    )
+    let limits = Limits {
+        attention_weight_bytes: 40 * 1024 * 1024,
+        fixed_expert_weight_bytes: 16 * 1024 * 1024,
+        selected_expert_bytes: expert_bytes,
+        max_tokens,
+    };
+    let rows = gguf_ple_rows::Spec {
+        layer: 1,
+        convolution_kernel: 4,
+        max_decoded_bytes: decoded_rows * 2048 * size_of::<f32>(),
+    };
+    let weights = gguf_ple_weights::LayerSpec {
+        streams: 4,
+        hidden: 2048,
+        epsilon: 1e-6,
+        max_weight_bytes: 22_446_080,
+    };
+    match (pins, budget) {
+        (Some(pins), Some(budget)) => Prefix::open_authenticated_with_budget(
+            pins,
+            limits,
+            budget,
+            hash,
+            hash_limits,
+            rows,
+            weights,
+        ),
+        (Some(pins), None) => {
+            Prefix::open_authenticated(pins, limits, hash, hash_limits, rows, weights)
+        }
+        (None, None) => Prefix::open(&parts, limits, hash, hash_limits, rows, weights),
+        (None, Some(_)) => unreachable!("the budgeted release test requires pinned parts"),
+    }
 }
 
 fn compare(path: &Path, actual: &[f32], absolute: f32) -> Result<f32> {
@@ -56,7 +83,11 @@ fn bits(data: &[f32]) -> Vec<u32> {
 }
 
 fn recurrent_prefix(expert_bytes: usize) -> Result<Prefix> {
-    prefix(EXPERT_BYTES * 48, IDS.len())?.through_recurrent(
+    open_recurrent_prefix(expert_bytes, IDS.len())
+}
+
+fn open_recurrent_prefix(expert_bytes: usize, max_tokens: usize) -> Result<Prefix> {
+    open_prefix(EXPERT_BYTES * 48, IDS.len(), max_tokens)?.through_recurrent(
         3,
         40 * 1024 * 1024,
         16 * 1024 * 1024,
@@ -84,21 +115,43 @@ fn recurrent_reference() -> Result<PathBuf> {
         .ok_or_else(|| Error::msg("QWEN4_GGUF_RECURRENT_REFERENCE is missing"))
 }
 
-fn eight_block_prefix(last_expert_bytes: usize) -> Result<Prefix> {
-    let qsa_limits = |selected_expert_bytes| Limits {
-        attention_weight_bytes: 36_115_456,
-        fixed_expert_weight_bytes: 16 * 1024 * 1024,
-        selected_expert_bytes,
-        max_tokens: IDS.len(),
-    };
-    recurrent_prefix(EXPERT_BYTES * 48)?
-        .through_qsa(qsa_limits(EXPERT_BYTES * 48))?
-        .through_recurrent(7, 40 * 1024 * 1024, 16 * 1024 * 1024, EXPERT_BYTES * 48)?
-        .through_qsa(qsa_limits(last_expert_bytes))
+fn prefix_through_qsa(
+    last_layer: usize,
+    max_tokens: usize,
+    expert_bytes: impl Fn(usize) -> usize,
+    pins: Option<&[PartPin]>,
+) -> Result<Prefix> {
+    let prefix = open_prefix_with_pins(EXPERT_BYTES * 48, IDS.len(), max_tokens, pins, None)?;
+    extend_prefix_through_qsa(prefix, last_layer, max_tokens, expert_bytes)
+}
+
+fn extend_prefix_through_qsa(
+    mut prefix: Prefix,
+    last_layer: usize,
+    max_tokens: usize,
+    expert_bytes: impl Fn(usize) -> usize,
+) -> Result<Prefix> {
+    for layer in (3..=last_layer).step_by(4) {
+        prefix = prefix
+            .through_recurrent(layer, 40 * 1024 * 1024, 16 * 1024 * 1024, EXPERT_BYTES * 48)?
+            .through_qsa(Limits {
+                attention_weight_bytes: 36_115_456,
+                fixed_expert_weight_bytes: 16 * 1024 * 1024,
+                selected_expert_bytes: expert_bytes(layer),
+                max_tokens,
+            })?;
+    }
+    Ok(prefix)
 }
 
 fn prefix_cache<'a>(session: &'a State<'_>) -> Vec<(usize, &'static str, &'a Tensor)> {
-    let mut tensors = Vec::new();
+    let (conv, recurrent) = session.attention.cache_tensors();
+    let (_, ple_conv) = session.ple.cache_tensors();
+    let mut tensors = vec![
+        (0, "conv", conv),
+        (0, "recurrent", recurrent),
+        (1, "ple_conv", ple_conv),
+    ];
     for (offset, (state, _)) in session.following.iter().enumerate() {
         let layer = offset + 1;
         match state {
@@ -124,11 +177,407 @@ fn prefix_cache<'a>(session: &'a State<'_>) -> Vec<(usize, &'static str, &'a Ten
     tensors
 }
 
-fn cache_bits(session: &State<'_>) -> Result<Vec<Vec<u32>>> {
-    prefix_cache(session)
+#[derive(PartialEq)]
+pub(in crate::models::qwen4) struct CacheSnapshot {
+    position: usize,
+    expert_read_bytes: usize,
+    qsa_positions: BTreeMap<usize, usize>,
+    ple_history: Vec<u32>,
+    tensors: BTreeMap<(usize, &'static str), CacheTensor>,
+}
+
+#[derive(PartialEq)]
+struct CacheTensor {
+    dtype: candle::DType,
+    shape: Vec<usize>,
+    bits: Vec<u32>,
+}
+
+pub(in crate::models::qwen4) fn cache_bits(session: &State<'_>) -> Result<CacheSnapshot> {
+    let qsa_positions = session
+        .following
+        .iter()
+        .enumerate()
+        .filter_map(|(offset, (state, _))| match state {
+            MixerState::Qsa(state) => {
+                let (_, index) = state.attention.cache_tensors();
+                Some((offset + 1, index.cache_tensors().0))
+            }
+            MixerState::Recurrent(_) => None,
+        })
+        .collect();
+    let tensors = prefix_cache(session)
         .into_iter()
-        .map(|(_, _, tensor)| Ok(bits(&tensor.flatten_all()?.to_vec1::<f32>()?)))
-        .collect()
+        .map(|(layer, name, tensor)| {
+            Ok((
+                (layer, name),
+                CacheTensor {
+                    dtype: tensor.dtype(),
+                    shape: tensor.dims().to_vec(),
+                    bits: bits(&tensor.flatten_all()?.to_vec1::<f32>()?),
+                },
+            ))
+        })
+        .collect::<Result<_>>()?;
+    Ok(CacheSnapshot {
+        position: session.position(),
+        expert_read_bytes: session.expert_read_bytes(),
+        qsa_positions,
+        ple_history: session.ple.cache_tensors().0.to_vec(),
+        tensors,
+    })
+}
+
+#[test]
+fn aggregate_budget_rejects_before_decoding_weights() -> Result<()> {
+    use crate::models::qwen4::gguf_ple_rows::tests::Fixture;
+    use candle::quantized::{gguf_file::Value, GgmlDType, QTensor};
+
+    let marker = QTensor::quantize(
+        &Tensor::ones(2, candle::DType::F32, &candle::Device::Cpu)?,
+        GgmlDType::F32,
+    )?;
+    let fixture = Fixture::with_weights(
+        [1., 2., 3., 4.],
+        &[
+            ("blk.0.ssm_a", &marker),
+            ("blk.1.marker", &marker),
+            ("blk.2.marker", &marker),
+        ],
+    )?;
+    let (paths, hash, hash_limits) = fixture.inputs();
+    let split = || -> Result<_> {
+        let (mut parts, table) = gguf_split::open(paths)?;
+        let metadata = &mut parts[0].1.metadata;
+        for (name, value) in [
+            ("full_attention_interval", 2),
+            ("block_count", 3),
+            ("context_length", 8),
+            ("embedding_length", 32),
+            ("hyper_connection.count", 2),
+            ("hyper_connection.low_rank", 4),
+            ("expert_count", 4),
+            ("expert_feed_forward_length", 8),
+            ("expert_shared_feed_forward_length", 8),
+            ("ssm.state_size", 4),
+            ("ssm.time_step_rank", 2),
+            ("ssm.group_count", 1),
+            ("ssm.conv_kernel", 3),
+            ("ssm.inner_size", 8),
+            ("attention.key_length", 8),
+            ("attention.head_count_kv", 1),
+            ("attention.head_count", 2),
+            ("attention.indexer.key_length", 4),
+            ("attention.indexer.head_count", 1),
+            ("attention.indexer.top_k", 4),
+            ("rope.dimension_count", 4),
+        ] {
+            metadata.insert(format!("qwen4exp.{name}"), Value::U32(value));
+        }
+        metadata.insert(
+            "qwen4exp.attention.compress_ratios".into(),
+            Value::Array(vec![Value::I32(0), Value::I32(2), Value::I32(0)]),
+        );
+        metadata.insert(
+            "qwen4exp.attention.layer_norm_rms_epsilon".into(),
+            Value::F32(1e-6),
+        );
+        Ok((parts, table))
+    };
+    let rows = || gguf_ple_rows::Spec {
+        layer: 1,
+        convolution_kernel: 4,
+        max_decoded_bytes: 256,
+    };
+    let weights = || gguf_ple_weights::LayerSpec {
+        streams: 2,
+        hidden: 32,
+        epsilon: 1e-6,
+        max_weight_bytes: 1024,
+    };
+    let limits = Limits {
+        attention_weight_bytes: 1024,
+        fixed_expert_weight_bytes: 1024,
+        selected_expert_bytes: 512,
+        max_tokens: 4,
+    };
+    let memory_limits = MemoryLimits {
+        blocks: 2,
+        max_chunk_tokens: 2,
+        max_bytes: usize::MAX,
+    };
+    let (parts, _) = split()?;
+    let (plan, interval) = memory::admit(
+        &parts,
+        limits,
+        memory_limits,
+        &hash,
+        hash_limits,
+        &rows(),
+        &weights(),
+    )?;
+    assert_eq!(interval, 2);
+    assert_eq!(plan.fixed_weight_bytes, 16);
+    assert_eq!(plan.committed_cache_bytes, 2132);
+    assert_eq!(plan.tentative_cache_bytes, plan.committed_cache_bytes);
+
+    let try_load = |limits, max_bytes| {
+        Prefix::from_budgeted_split(
+            split()?,
+            limits,
+            MemoryLimits {
+                max_bytes,
+                ..memory_limits
+            },
+            hash.clone(),
+            hash_limits,
+            rows(),
+            weights(),
+        )
+    };
+    let message = |result: Result<Prefix>| {
+        result
+            .err()
+            .expect("fixture cannot load weights")
+            .to_string()
+    };
+    let exact = message(try_load(limits, plan.required_bytes));
+    assert!(
+        exact.contains("missing tensor blk.0.attn_qkv_gate.weight"),
+        "{exact}"
+    );
+    let short = message(try_load(limits, plan.required_bytes - 1));
+    assert!(
+        short.contains("prefix requires") && short.contains(&plan.required_bytes.to_string()),
+        "{short}"
+    );
+    let overflow = message(try_load(
+        Limits {
+            selected_expert_bytes: usize::MAX,
+            ..limits
+        },
+        usize::MAX,
+    ));
+    assert!(overflow.contains("byte count overflow"), "{overflow}");
+    Ok(())
+}
+
+#[test]
+fn gguf_prefix_token_admission_checks_chunk_sequence_and_overflow() -> Result<()> {
+    let limits = TokenLimits {
+        chunk: 3,
+        sequence: 6,
+    };
+    assert_eq!(limits.end(3, 3)?, 6);
+    assert!(limits
+        .end(0, 0)
+        .unwrap_err()
+        .to_string()
+        .contains("chunk needs"));
+    assert!(limits
+        .end(0, 4)
+        .unwrap_err()
+        .to_string()
+        .contains("chunk needs"));
+    assert!(limits
+        .end(6, 1)
+        .unwrap_err()
+        .to_string()
+        .contains("context exceeds"));
+    assert!(limits
+        .end(usize::MAX, 1)
+        .unwrap_err()
+        .to_string()
+        .contains("context exceeds"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the authenticated GGUF split and executes both indexed blocks"]
+fn released_gguf_prefix_admission_and_two_qsa_rollback() -> Result<()> {
+    check_prefix_rollback(7, &[3, 7], None)
+}
+
+#[test]
+#[ignore = "requires the authenticated Qwen4 GGUF split through layer 11"]
+fn released_gguf_prefix_rolls_back_third_qsa() -> Result<()> {
+    check_prefix_rollback(11, &[11], None)
+}
+
+#[test]
+#[ignore = "requires the pinned released Qwen4 split"]
+fn released_gguf_decoder_rolls_back_final_block() -> Result<()> {
+    check_prefix_rollback(39, &[39], Some(&released_pins()?))
+}
+
+fn check_prefix_rollback(
+    last_layer: usize,
+    refusal_layers: &[usize],
+    pins: Option<&[PartPin]>,
+) -> Result<()> {
+    let mut recurrent = prefix(EXPERT_BYTES * 48, IDS.len())?.with_chunk_limit(3)?;
+    let mut session = recurrent.start()?;
+    let clean_reads = read_attempts::snapshot();
+    let before = cache_bits(&session)?;
+    assert!(session
+        .forward(&IDS[..4])
+        .unwrap_err()
+        .to_string()
+        .contains("chunk needs"));
+    assert_eq!(
+        read_attempts::snapshot(),
+        clean_reads,
+        "chunk refusal attempted reads"
+    );
+    assert!(cache_bits(&session)? == before);
+    session.forward(&IDS[..3])?;
+    session.forward(&IDS[3..])?;
+    let before = cache_bits(&session)?;
+    let reads = read_attempts::snapshot();
+    assert!(reads
+        .iter()
+        .zip(clean_reads)
+        .all(|(&observed, before)| observed > before));
+    assert!(session
+        .forward(&[u32::MAX])
+        .unwrap_err()
+        .to_string()
+        .contains("context exceeds"));
+    assert_eq!(
+        read_attempts::snapshot(),
+        reads,
+        "recurrent context refusal attempted reads"
+    );
+    assert!(cache_bits(&session)? == before);
+    session.reset()?;
+    assert_eq!(session.position(), 0);
+    drop(recurrent);
+
+    let started = Instant::now();
+    let mut control = if let Some(pins) = pins {
+        open_prefix_with_pins(
+            EXPERT_BYTES * 48,
+            IDS.len(),
+            IDS.len(),
+            Some(pins),
+            Some(MemoryLimits {
+                blocks: last_layer + 1,
+                max_chunk_tokens: IDS.len(),
+                max_bytes: CPU_JOB_BYTES,
+            }),
+        )?
+    } else {
+        prefix_through_qsa(last_layer, IDS.len(), |_| EXPERT_BYTES * 48, None)?
+    };
+    let load = started.elapsed();
+    let mut session = control.start()?;
+    let started = Instant::now();
+    session.forward(&IDS[..5])?;
+    let prefill = started.elapsed();
+    let started = Instant::now();
+    session.forward(&IDS[5..])?;
+    let decode = started.elapsed();
+    let before = cache_bits(&session)?;
+    let reads = read_attempts::snapshot();
+    let mut visited = false;
+    let error = session
+        .forward_observed(&[u32::MAX], |_, _, _| visited = true)
+        .unwrap_err();
+    assert!(error.to_string().contains("context exceeds"), "{error}");
+    assert!(!visited);
+    assert_eq!(
+        read_attempts::snapshot(),
+        reads,
+        "connected context refusal attempted reads"
+    );
+    assert!(cache_bits(&session)? == before);
+    let tensors = prefix_cache(&session);
+    let bytes = |names: &[&str]| -> usize {
+        tensors
+            .iter()
+            .filter(|(_, name, _)| names.contains(name))
+            .map(|(_, _, tensor)| tensor.elem_count() * tensor.dtype().size_in_bytes())
+            .sum()
+    };
+    let ple = bytes(&["ple_conv"]) + std::mem::size_of_val(session.ple.cache_tensors().0);
+    println!(
+        "gguf timers load_ms={} prefill5_ms={} decode1_ms={} cache_gdn={} cache_kv={} cache_index={} cache_ple={ple}",
+        load.as_millis(), prefill.as_millis(), decode.as_millis(), bytes(&["conv", "recurrent"]),
+        bytes(&["keys", "value"]), bytes(&["index_first_pool_norm", "index_key_raw"]),
+    );
+    let started = Instant::now();
+    session.reset()?;
+    println!("gguf timer reset_ms={}", started.elapsed().as_millis());
+    let empty = cache_bits(&session)?;
+    assert_eq!(empty.position, 0);
+    assert_eq!(empty.expert_read_bytes, 0);
+    let mut fifth = None;
+    for token in IDS[..5].chunks_exact(1) {
+        fifth = Some(session.forward(token)?);
+    }
+    let before = cache_bits(&session)?;
+    let sixth = session.forward(&IDS[5..])?;
+    let next = cache_bits(&session)?;
+    drop(control);
+
+    let output_bits = |tensor: &Tensor| -> Result<Vec<u32>> {
+        Ok(bits(&tensor.flatten_all()?.to_vec1::<f32>()?))
+    };
+    for &failing_layer in refusal_layers {
+        let budget = |layer| EXPERT_BYTES * if failing_layer == layer { 8 } else { 48 };
+        let mut model = prefix_through_qsa(last_layer, IDS.len() + 1, budget, pins)?;
+        let mut session = model.start()?;
+        let mut actual = None;
+        for token in IDS[..5].chunks_exact(1) {
+            actual = Some(session.forward(token)?);
+        }
+        assert_eq!(
+            output_bits(&actual.unwrap())?,
+            output_bits(fifth.as_ref().unwrap())?
+        );
+        assert!(cache_bits(&session)? == before);
+        for layer in (3..=last_layer).step_by(4) {
+            assert_eq!(before.qsa_positions[&layer], 5);
+            assert!(before
+                .tensors
+                .contains_key(&(layer, "index_first_pool_norm")));
+            assert!(before.tensors.contains_key(&(layer, "index_key_raw")));
+        }
+        let reads = read_attempts::snapshot();
+        let mut last_attention = None;
+        let error = session
+            .forward_observed(&[IDS[5], IDS[0]], |layer, stage, _| {
+                if stage == "attention" {
+                    last_attention = Some(layer);
+                }
+            })
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("selected experts need"),
+            "{error}"
+        );
+        assert_eq!(last_attention, Some(failing_layer));
+        assert!(read_attempts::snapshot()
+            .iter()
+            .zip(reads)
+            .all(|(&actual, before)| actual > before));
+        assert!(
+            cache_bits(&session)? == before,
+            "layer {failing_layer} changed live state"
+        );
+        assert_eq!(
+            output_bits(&session.forward(&IDS[5..])?)?,
+            output_bits(&sixth)?
+        );
+        assert!(
+            cache_bits(&session)? == next,
+            "layer {failing_layer} recovery changed cache"
+        );
+        session.reset()?;
+        assert!(cache_bits(&session)? == empty);
+        println!("layer {failing_layer} expert refusal after tentative QSA: all caches, position, counters and continuation exact");
+    }
+    Ok(())
 }
 
 #[test]
@@ -138,8 +587,115 @@ fn released_gguf_prefix_runs_through_second_qsa() -> Result<()> {
         .map(PathBuf::from)
         .ok_or_else(|| Error::msg("QWEN4_GGUF_SECOND_QSA_REFERENCE is missing"))?;
     let capture = std::env::var_os("QWEN4_GGUF_SECOND_QSA_CAPTURE").map(PathBuf::from);
-    let reference = root.join("reference");
-    let qsa = root.join("text-reference");
+    check_prefix_parity(&[(7, root)], capture, None, None)
+}
+
+#[test]
+#[ignore = "requires the authenticated GGUF split and pinned ggml layer 8–11 witnesses"]
+fn released_gguf_prefix_runs_through_third_qsa() -> Result<()> {
+    check_released_prefix_parity(None, None, None)
+}
+
+#[test]
+#[ignore = "requires the pinned GGUF split and pinned ggml layer 8–11 witnesses"]
+fn released_authenticated_gguf_prefix_matches_third_qsa() -> Result<()> {
+    check_released_prefix_parity(Some(&released_pins()?), None, None)
+}
+
+#[test]
+#[ignore = "requires the pinned GGUF split and pinned ggml layer 8–11 witnesses"]
+fn released_budgeted_gguf_prefix_matches_third_qsa() -> Result<()> {
+    check_released_prefix_parity(
+        Some(&released_pins()?),
+        Some(MemoryLimits {
+            blocks: 12,
+            max_chunk_tokens: IDS.len(),
+            max_bytes: CPU_JOB_BYTES,
+        }),
+        None,
+    )
+}
+
+#[test]
+#[ignore = "requires the authenticated GGUF split and pinned ggml witnesses through block 39"]
+fn released_budgeted_gguf_decoder_matches_ggml() -> Result<()> {
+    let tail = std::env::var_os("QWEN4_GGUF_DECODER_REFERENCE")
+        .ok_or_else(|| Error::msg("QWEN4_GGUF_DECODER_REFERENCE is missing"))?;
+    check_released_prefix_parity(
+        Some(&released_pins()?),
+        Some(MemoryLimits {
+            blocks: 40,
+            max_chunk_tokens: IDS.len(),
+            max_bytes: CPU_JOB_BYTES,
+        }),
+        Some(PathBuf::from(tail)),
+    )
+}
+
+fn released_pins() -> Result<Vec<PartPin>> {
+    #[derive(serde::Deserialize)]
+    struct Pin {
+        file: String,
+        bytes: u64,
+        sha256: [u8; 32],
+    }
+    let path = std::env::var_os("QWEN4_GGUF_PART_PINS")
+        .ok_or_else(|| Error::msg("QWEN4_GGUF_PART_PINS is missing"))?;
+    let expected: Vec<Pin> = serde_json::from_slice(&std::fs::read(path)?).map_err(Error::wrap)?;
+    let (paths, _, _) = released_inputs()?;
+    assert_eq!(expected.len(), paths.len());
+    Ok(paths
+        .into_iter()
+        .zip(expected)
+        .map(|(path, pin)| {
+            assert_eq!(
+                path.file_name().and_then(|name| name.to_str()),
+                Some(pin.file.as_str())
+            );
+            PartPin {
+                path,
+                bytes: pin.bytes,
+                sha256: pin.sha256,
+            }
+        })
+        .collect())
+}
+
+fn check_released_prefix_parity(
+    pins: Option<&[PartPin]>,
+    budget: Option<MemoryLimits>,
+    tail: Option<PathBuf>,
+) -> Result<()> {
+    let second = PathBuf::from(
+        std::env::var_os("QWEN4_GGUF_SECOND_QSA_REFERENCE")
+            .ok_or_else(|| Error::msg("QWEN4_GGUF_SECOND_QSA_REFERENCE is missing"))?,
+    );
+    let third = PathBuf::from(
+        std::env::var_os("QWEN4_GGUF_THIRD_QSA_REFERENCE")
+            .ok_or_else(|| Error::msg("QWEN4_GGUF_THIRD_QSA_REFERENCE is missing"))?,
+    );
+    let mut sections = vec![(7, second), (11, third)];
+    if let Some(tail) = tail {
+        sections.push((39, tail));
+    }
+    check_prefix_parity(&sections, None, pins, budget)
+}
+
+fn check_prefix_parity(
+    sections: &[(usize, PathBuf)],
+    capture: Option<PathBuf>,
+    pins: Option<&[PartPin]>,
+    budget: Option<MemoryLimits>,
+) -> Result<()> {
+    let last_layer = sections.last().unwrap().0;
+    let reference_dir = |layer| {
+        sections
+            .iter()
+            .find(|(end, _)| layer <= *end)
+            .unwrap()
+            .1
+            .join("reference")
+    };
     let fixture = |path: &Path, width: usize| -> Result<Tensor> {
         let data = std::fs::read(path)?;
         assert_eq!(data.len() % (width * size_of::<f32>()), 0, "{path:?}");
@@ -151,7 +707,44 @@ fn released_gguf_prefix_runs_through_second_qsa() -> Result<()> {
             &candle::Device::Cpu,
         )
     };
-    let mut model = eight_block_prefix(EXPERT_BYTES * 48)?;
+    let first_qsa = PathBuf::from(
+        std::env::var_os("QWEN4_GGUF_QSA_REFERENCE")
+            .ok_or_else(|| Error::msg("QWEN4_GGUF_QSA_REFERENCE is missing"))?,
+    );
+    let mut qsa_reference = BTreeMap::from([(3, first_qsa)]);
+    let mut start = 7;
+    for (end, path) in sections {
+        let root = path.join("text-reference");
+        for layer in (start..=*end).step_by(4) {
+            let witness = if start == *end {
+                root.clone()
+            } else {
+                root.join(format!("layer-{layer}"))
+            };
+            qsa_reference.insert(layer, witness);
+        }
+        start = end + 4;
+    }
+    let sequence = IDS.len() + usize::from(budget.is_some());
+    let prefix = open_prefix_with_pins(EXPERT_BYTES * 48, IDS.len(), sequence, pins, budget)?;
+    let mut model = if let Some(budget) = budget {
+        let plan = prefix.memory_plan().expect("missing aggregate plan");
+        assert_eq!(prefix.following.len() + 1, budget.blocks);
+        assert_eq!(budget.blocks, last_layer + 1);
+        assert!(plan.required_bytes <= budget.max_bytes);
+        assert_eq!(
+            plan.required_bytes,
+            plan.fixed_weight_bytes
+                + plan.committed_cache_bytes
+                + plan.tentative_cache_bytes
+                + plan.peak_workspace_bytes
+        );
+        println!("aggregate CPU plan {plan:?}");
+        prefix
+    } else {
+        extend_prefix_through_qsa(prefix, last_layer, sequence, |_| EXPERT_BYTES * 48)?
+    };
+    let plan = model.memory_plan();
     let mut session = model.start()?;
     let mut outside = 0;
     let mut route_errors = 0;
@@ -164,9 +757,9 @@ fn released_gguf_prefix_runs_through_second_qsa() -> Result<()> {
         let mut first_outputs = Vec::new();
         for replay in [false, true] {
             session.reset()?;
-            for offset in [2, 6] {
-                let MixerState::Qsa(state) = &session.following[offset].0 else {
-                    panic!("expected QSA at layer {}", offset + 1);
+            for &layer in qsa_reference.keys() {
+                let MixerState::Qsa(state) = &session.following[layer - 1].0 else {
+                    panic!("expected QSA at layer {layer}");
                 };
                 let (kv, index) = state.attention.cache_tensors();
                 let (count, pool, tail) = index.cache_tensors();
@@ -176,12 +769,15 @@ fn released_gguf_prefix_runs_through_second_qsa() -> Result<()> {
             let mut rows = BTreeMap::<(usize, &str), Vec<f32>>::new();
             let mut routes = BTreeMap::<usize, Vec<u8>>::new();
             let mut position = 0;
-            let mut cache_errors = [0f32; 8];
+            let mut cache_errors = vec![0f32; last_layer + 1];
             for (step, &count) in chunks.iter().enumerate() {
+                let mut selected = BTreeMap::new();
+                let mut observed_qsa = BTreeSet::new();
                 let result = session.forward_observed(
                     &IDS[position..position + count],
                     |layer, stage, value| {
-                        if matches!(layer, 3 | 7) && stage == "selected_ids" {
+                        if qsa_reference.contains_key(&layer) && stage == "selected_ids" {
+                            assert!(observed_qsa.insert(layer));
                             for (offset, ids) in
                                 value.to_vec2::<i32>().unwrap().into_iter().enumerate()
                             {
@@ -193,29 +789,47 @@ fn released_gguf_prefix_runs_through_second_qsa() -> Result<()> {
                                 );
                             }
                         }
+                        if stage == "expert_ids" {
+                            let ids = value.flatten_all().unwrap().to_vec1::<u32>().unwrap();
+                            selected.insert(layer, ids.iter().collect::<BTreeSet<_>>().len());
+                            if layer >= 4 {
+                                routes
+                                    .entry(layer)
+                                    .or_default()
+                                    .extend(ids.into_iter().flat_map(u32::to_le_bytes));
+                            }
+                            return;
+                        }
                         if layer < 4 {
                             return;
                         }
-                        let flat = value.flatten_all().unwrap();
                         match stage {
-                            "expert_ids" => routes.entry(layer).or_default().extend(
-                                flat.to_vec1::<u32>()
-                                    .unwrap()
-                                    .into_iter()
-                                    .flat_map(u32::to_le_bytes),
-                            ),
                             "attention" | "ffn_input" | "routed" | "shared" | "weights"
                             | "residual" => {
                                 rows.entry((layer, stage))
                                     .or_default()
-                                    .extend(flat.to_vec1::<f32>().unwrap());
+                                    .extend(value.flatten_all().unwrap().to_vec1::<f32>().unwrap());
                             }
                             _ => (),
                         }
                     },
                 )?;
                 position += count;
+                assert_eq!(session.position(), position);
+                let total = selected.values().sum::<usize>() * EXPERT_BYTES;
+                let peak = selected.values().copied().max().unwrap() * EXPERT_BYTES;
+                assert_eq!(selected.len(), last_layer + 1);
+                assert!(observed_qsa.iter().eq(qsa_reference.keys()));
+                assert_eq!(session.expert_read_bytes(), total);
                 let values = bits(&result.flatten_all()?.to_vec1::<f32>()?);
+                if let Some(plan) = plan {
+                    let tensor_bytes = prefix_cache(&session)
+                        .iter()
+                        .map(|(_, _, tensor)| tensor.elem_count() * tensor.dtype().size_in_bytes())
+                        .sum::<usize>();
+                    let hash_bytes = std::mem::size_of_val(session.ple.cache_tensors().0);
+                    assert!(tensor_bytes + hash_bytes <= plan.committed_cache_bytes);
+                }
                 let snapshot = cache_bits(&session)?;
                 if replay {
                     assert_eq!(
@@ -230,17 +844,16 @@ fn released_gguf_prefix_runs_through_second_qsa() -> Result<()> {
                 }
                 first.push(snapshot);
                 first_outputs.push(values);
+                println!(
+                    "gguf expert reads {schedule}/{position}: total={total} peak_block={peak}"
+                );
                 for (layer, stage, actual) in prefix_cache(&session) {
-                    if layer < 4 {
+                    if layer < 3 {
                         continue;
                     }
-                    let (error, count) = if layer < 7 {
-                        let path = reference
-                            .join(format!("layer-{layer}-{schedule}-{position}-{stage}.f32"));
-                        reference_error(&path, &actual.flatten_all()?.to_vec1::<f32>()?, 2e-5)?
-                    } else {
+                    let (error, count) = if let Some(root) = qsa_reference.get(&layer) {
                         let width = if stage.starts_with("index") { 128 } else { 512 };
-                        let file = qsa.join(format!("{schedule}-{stage}.f32"));
+                        let file = root.join(format!("{schedule}-{stage}.f32"));
                         let (offset, length) = match stage {
                             "index_first_pool_norm" => (0, position / 4),
                             "index_key_raw" => (position / 4 * 4, position % 4),
@@ -263,26 +876,33 @@ fn released_gguf_prefix_runs_through_second_qsa() -> Result<()> {
                                 )
                             },
                         )
+                    } else {
+                        let path = reference_dir(layer)
+                            .join(format!("layer-{layer}-{schedule}-{position}-{stage}.f32"));
+                        reference_error(&path, &actual.flatten_all()?.to_vec1::<f32>()?, 2e-5)?
                     };
                     outside += count;
                     cache_errors[layer] = cache_errors[layer].max(error);
                 }
-                let MixerState::Qsa(state) = &session.following[6].0 else {
-                    unreachable!()
-                };
-                let (kv, index) = state.attention.cache_tensors();
-                let (seen, pool, tail) = index.cache_tensors();
-                assert_eq!(seen, position);
-                assert_eq!(kv.unwrap().0.dim(0)?, position);
-                assert_eq!(pool.map_or(0, |t| t.dims()[0]), position / 4);
-                assert_eq!(tail.map_or(0, |t| t.dims()[0]), position % 4);
+                for &layer in qsa_reference.keys() {
+                    let MixerState::Qsa(state) = &session.following[layer - 1].0 else {
+                        unreachable!()
+                    };
+                    let (kv, index) = state.attention.cache_tensors();
+                    let (seen, pool, tail) = index.cache_tensors();
+                    assert_eq!(seen, position);
+                    assert_eq!(kv.unwrap().0.dim(0)?, position);
+                    assert_eq!(pool.map_or(0, |t| t.dims()[0]), position / 4);
+                    assert_eq!(tail.map_or(0, |t| t.dims()[0]), position % 4);
+                }
             }
             assert_eq!(position, IDS.len());
             if replay {
-                println!("layers 4–7 {schedule}: exact output and cache reset");
+                println!("layers 4–{last_layer} {schedule}: exact output and cache reset");
                 continue;
             }
-            for layer in 4..=7 {
+            for layer in 4..=last_layer {
+                let reference = reference_dir(layer);
                 let ids = std::fs::read(
                     reference.join(format!("layer-{layer}-{schedule}-expert_ids.i32")),
                 )?;
@@ -309,13 +929,25 @@ fn released_gguf_prefix_runs_through_second_qsa() -> Result<()> {
                         )?
                         .write_all(&bytes)?;
                     }
-                    let file = if layer == 7 && stage == "attention" {
-                        qsa.join(format!("{schedule}-attention.f32"))
-                    } else {
-                        reference.join(format!("layer-{layer}-{schedule}-{stage}.f32"))
+                    let file = match qsa_reference.get(&layer) {
+                        Some(root) if stage == "attention" => {
+                            root.join(format!("{schedule}-attention.f32"))
+                        }
+                        _ => reference.join(format!("layer-{layer}-{schedule}-{stage}.f32")),
                     };
                     let tolerance = if stage == "weights" { 1e-6 } else { 2e-5 };
                     let error = reference_error(&file, actual, tolerance)?;
+                    if stage == "residual" || stage == "weights" {
+                        let expected = std::fs::read(&file)?;
+                        assert!(
+                            actual
+                                .iter()
+                                .flat_map(|value| value.to_le_bytes())
+                                .eq(expected),
+                            "{file:?}: byte mismatch (max abs {})",
+                            error.0
+                        );
+                    }
                     outside += error.1;
                     measures.insert(stage, error);
                 }
@@ -324,46 +956,15 @@ fn released_gguf_prefix_runs_through_second_qsa() -> Result<()> {
             }
         }
     }
-    session.reset()?;
-    let first = session.forward(&IDS[..1])?;
-    let next = session.forward(&IDS[1..2])?;
-    let mut limited = eight_block_prefix(EXPERT_BYTES * 8)?;
-    let mut bounded = limited.start()?;
-    assert!(
-        bits(
-            &bounded
-                .forward(&IDS[..1])?
-                .flatten_all()?
-                .to_vec1::<f32>()?
-        ) == bits(&first.flatten_all()?.to_vec1::<f32>()?)
-    );
-    let before = cache_bits(&bounded)?;
-    let charged = bounded.expert_read_bytes();
-    let error = bounded.forward(&IDS[1..]).unwrap_err();
-    assert!(
-        error.to_string().contains("selected experts need"),
-        "{error}"
-    );
-    assert!(
-        cache_bits(&bounded)? == before,
-        "layer-7 refusal changed staged caches"
-    );
-    assert_eq!(bounded.expert_read_bytes(), charged);
-    assert!(
-        bits(
-            &bounded
-                .forward(&IDS[1..2])?
-                .flatten_all()?
-                .to_vec1::<f32>()?
-        ) == bits(&next.flatten_all()?.to_vec1::<f32>()?)
-    );
-    assert!(
-        cache_bits(&bounded)? == cache_bits(&session)?,
-        "continuation cache after layer-7 refusal"
-    );
-    println!("layer-7 expert budget refusal preserved earlier caches and exact continuation");
     assert_eq!(route_errors, 0, "ordered expert selection changed");
-    assert_eq!(outside, 0, "layers 4–7 GGUF parity");
+    assert_eq!(outside, 0, "layers 4–{last_layer} GGUF parity");
+    if budget.is_some() {
+        let error = model
+            .with_chunk_limit(sequence)
+            .err()
+            .expect("cannot grow past the planned chunk");
+        assert!(error.to_string().contains("chunk limit"));
+    }
     Ok(())
 }
 

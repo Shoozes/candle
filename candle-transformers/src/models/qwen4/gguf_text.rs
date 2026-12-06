@@ -1,0 +1,627 @@
+//! Authenticated Qwen4-Exp GGUF text generation on CPU.
+
+use super::{
+    bf16_projection::Projection,
+    gguf_ple_rows, gguf_ple_weights,
+    gguf_prefix::{self, memory, MemoryLimits, MemoryPlan, PartPin, Prefix},
+    gguf_split,
+    gguf_weight::Location,
+    layer_math::{GatedResidual, Geometry, GroupedRmsNorm},
+    model::{
+        require_finite,
+        serial::{generate_greedy, Generation},
+    },
+    ngram,
+};
+use candle::quantized::{gguf_file::Value, GgmlDType};
+use candle::{bail, DType, Error, Result, Tensor};
+use std::path::Path;
+
+// ggml-org/Qwen4-35B-A3B-GGUF at 06c1bf24df22f0045948928730f4ac8169a81f30.
+const RELEASED_PARTS: [(&str, u64, &str); 3] = [
+    (
+        "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf",
+        10_948_032,
+        "3541f3a49fa532033534566924d059f408365636fb0bb7e43743e3a1868e972c",
+    ),
+    (
+        "Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf",
+        27_989_660_224,
+        "5adee87dac6970b651dae0221d822f8ffbe99f3dbd49b9f654c750ae091a0634",
+    ),
+    (
+        "Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf",
+        4_897_230_240,
+        "70d8ede707bb6c36bdd91c3d728b76378e61a991177cdcc7b65bee70dde5f5e7",
+    ),
+];
+
+#[derive(Clone, Copy)]
+pub struct Limits {
+    pub max_tokens: usize,
+    pub max_chunk_tokens: usize,
+    pub max_bytes: usize,
+}
+
+impl Limits {
+    pub fn validate_generation(&self, prompt_tokens: usize, max_new_tokens: usize) -> Result<()> {
+        if prompt_tokens == 0 || max_new_tokens == 0 {
+            bail!("qwen4 GGUF generation: prompt and generation budget must be nonempty")
+        }
+        if !prompt_tokens
+            .checked_add(max_new_tokens)
+            .is_some_and(|n| n <= self.max_tokens)
+        {
+            bail!("qwen4 GGUF generation: prompt ({prompt_tokens}) plus requested tokens ({max_new_tokens}) exceed the {}-token context", self.max_tokens)
+        }
+        Ok(())
+    }
+}
+
+pub struct Model {
+    prefix: Prefix,
+    head: Head,
+    limits: Limits,
+    memory: MemoryPlan,
+}
+
+impl Model {
+    /// Load the pinned Q4_K_M text split with the decoder and final head under one budget.
+    pub fn open_released(directory: &Path, limits: Limits) -> Result<Self> {
+        if limits.max_chunk_tokens == 0 || limits.max_chunk_tokens > limits.max_tokens {
+            bail!("qwen4 GGUF text: chunk limit must be positive and fit the sequence limit")
+        }
+        let pins = released_pins(directory)?;
+        let (parts, table) = gguf_split::open_authenticated(&pins)?;
+        let metadata = &parts[0].1;
+        let dim = |name| memory::dimension(metadata, name);
+        let head = HeadPlan::locate(&parts, limits.max_chunk_tokens)?;
+        let table_spec = table
+            .as_ref()
+            .ok_or_else(|| Error::msg("qwen4 GGUF text: missing PLE table"))?;
+        let ngram_size = dim("ple.ngram_size")?;
+        let heads_per_ngram = dim("ple.heads_per_ngram")?;
+        let row_width = dim("embedding_length_per_layer_input")?;
+        let ngram_heads = memory::product(&[ngram_size - 1, heads_per_ngram])?;
+        let entries = memory::product(&[ngram_heads, limits.max_chunk_tokens])?;
+        let hash = ngram::Config {
+            vocab_size: u32::try_from(head.vocab).map_err(Error::wrap)?,
+            eos_token_id: super::tokenizer::PLE_HASH_EOS,
+            ngram_size,
+            heads_per_ngram,
+            row_width,
+            padded_rows: u64::try_from(table_spec.rows).map_err(Error::wrap)?,
+            shard_count: 1,
+        };
+        let hash_limits = ngram::Limits {
+            max_ngram_size: ngram_size,
+            max_heads: ngram_heads,
+            max_shards: 1,
+            max_row_width: row_width,
+            max_chunk_tokens: limits.max_chunk_tokens,
+            max_output_ids: entries,
+        };
+        let head_charge = memory::sum(&[head.fixed_bytes, head.workspace_bytes])?;
+        let prefix_budget = limits.max_bytes.checked_sub(head_charge).ok_or_else(|| {
+            Error::msg(format!("qwen4 GGUF text: the final head requires {head_charge} bytes within the {}-byte budget", limits.max_bytes))
+        })?;
+        let q4 = GgmlDType::Q4K;
+        let elements =
+            memory::product(&[head.geometry.hidden, dim("expert_feed_forward_length")?])?;
+        if !elements.is_multiple_of(q4.block_size()) {
+            bail!("qwen4 GGUF text: expert projection is not Q4_K block aligned")
+        }
+        let selected = memory::product(&[limits.max_chunk_tokens, dim("expert_used_count")?])?
+            .min(dim("expert_count")?);
+        let selected_expert_bytes =
+            memory::product(&[3, selected, elements / q4.block_size(), q4.type_size()])?;
+        let blocks = dim("block_count")?;
+        let convolution_kernel = u32::try_from(dim("ple.conv_kernel")?).map_err(Error::wrap)?;
+        let mut prefix = Prefix::from_budgeted_split(
+            (parts, table),
+            gguf_prefix::Limits {
+                attention_weight_bytes: prefix_budget,
+                fixed_expert_weight_bytes: prefix_budget,
+                selected_expert_bytes,
+                max_tokens: limits.max_tokens,
+            },
+            MemoryLimits {
+                blocks,
+                max_chunk_tokens: limits.max_chunk_tokens,
+                max_bytes: prefix_budget,
+            },
+            hash,
+            hash_limits,
+            gguf_ple_rows::Spec {
+                layer: 1,
+                convolution_kernel,
+                max_decoded_bytes: memory::product(&[entries, row_width, size_of::<f32>()])?,
+            },
+            gguf_ple_weights::LayerSpec {
+                streams: head.geometry.streams,
+                hidden: head.geometry.hidden,
+                epsilon: head.epsilon,
+                max_weight_bytes: prefix_budget,
+            },
+        )?;
+        let mut memory = prefix
+            .memory_plan()
+            .ok_or_else(|| Error::msg("qwen4 GGUF text: missing decoder admission"))?;
+        memory.fixed_weight_bytes = memory::sum(&[memory.fixed_weight_bytes, head.fixed_bytes])?;
+        memory.peak_workspace_bytes =
+            memory::sum(&[memory.peak_workspace_bytes, head.workspace_bytes])?;
+        memory.required_bytes = memory::sum(&[memory.required_bytes, head_charge])?;
+        let head = head.load(prefix.retained_parts())?;
+        Ok(Self {
+            prefix,
+            head,
+            limits,
+            memory,
+        })
+    }
+
+    pub fn memory_plan(&self) -> MemoryPlan {
+        self.memory
+    }
+
+    pub fn start(&mut self) -> Result<Session<'_>> {
+        Ok(Session {
+            decoder: self.prefix.start()?,
+            head: &self.head,
+            limits: self.limits,
+        })
+    }
+}
+
+pub struct Session<'a> {
+    decoder: gguf_prefix::State<'a>,
+    head: &'a Head,
+    limits: Limits,
+}
+
+/// Routed expert payload requested by the decoder. The OS may serve these
+/// reads from its file cache.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ExpertReads {
+    pub prefill_bytes: u64,
+    pub decode_bytes: u64,
+}
+
+impl Session<'_> {
+    pub fn position(&self) -> usize {
+        self.decoder.position()
+    }
+
+    pub fn reset(&mut self) -> Result<()> {
+        self.decoder.reset()
+    }
+
+    /// Return full vocabulary rows, committing the caches after the head succeeds.
+    pub fn forward(&mut self, tokens: &[u32]) -> Result<Tensor> {
+        self.forward_with_mix(tokens, |_| Ok(()))
+    }
+
+    fn forward_with_mix(
+        &mut self,
+        tokens: &[u32],
+        observe: impl FnOnce(&Tensor) -> Result<()>,
+    ) -> Result<Tensor> {
+        self.forward_observed(tokens, |_, _, _| {}, |mixed, _| observe(mixed))
+    }
+
+    fn forward_observed(
+        &mut self,
+        tokens: &[u32],
+        observe_layer: impl FnMut(usize, &'static str, &Tensor),
+        observe_head: impl FnOnce(&Tensor, &Tensor) -> Result<()>,
+    ) -> Result<Tensor> {
+        let head = self.head;
+        self.decoder
+            .forward_through(tokens, observe_layer, |residual| {
+                let mixed = head.mixer.mix(&residual)?.mixed;
+                let logits = head.output.forward(&mixed)?;
+                require_finite(&logits, "GGUF final logits")?;
+                observe_head(&mixed, &logits)?;
+                Ok(logits)
+            })
+    }
+
+    pub fn generate(&mut self, prompt: &[u32], max_new_tokens: usize) -> Result<Generation> {
+        self.generate_observed(prompt, max_new_tokens, |_| Ok(()))
+    }
+
+    pub fn generate_observed(
+        &mut self,
+        prompt: &[u32],
+        max_new_tokens: usize,
+        observe: impl FnMut(&Tensor) -> Result<()>,
+    ) -> Result<Generation> {
+        self.generate_observed_with_expert_reads(prompt, max_new_tokens, observe)
+            .map(|(generation, _)| generation)
+    }
+
+    pub fn generate_observed_with_expert_reads(
+        &mut self,
+        prompt: &[u32],
+        max_new_tokens: usize,
+        observe: impl FnMut(&Tensor) -> Result<()>,
+    ) -> Result<(Generation, ExpertReads)> {
+        self.limits
+            .validate_generation(prompt.len(), max_new_tokens)?;
+        if self.position() != 0 {
+            bail!("qwen4 GGUF generation: reset the session before starting a new prompt")
+        }
+        if prompt.iter().any(|&id| id as usize >= self.head.vocab) {
+            bail!("qwen4 GGUF generation: prompt token outside the vocabulary")
+        }
+        let mut prefill_remaining = prompt.len();
+        let mut reads = ExpertReads::default();
+        let generation = generate_greedy(
+            prompt,
+            max_new_tokens,
+            self.limits.max_chunk_tokens,
+            |tokens| {
+                let logits = self.forward(tokens)?;
+                let total = if prefill_remaining > 0 {
+                    prefill_remaining -= tokens.len();
+                    &mut reads.prefill_bytes
+                } else {
+                    &mut reads.decode_bytes
+                };
+                *total = total
+                    .checked_add(self.decoder.expert_read_bytes() as u64)
+                    .ok_or_else(|| {
+                        Error::msg("qwen4 GGUF generation: expert byte count overflow")
+                    })?;
+                Ok((logits, 0))
+            },
+            observe,
+        )?;
+        Ok((generation, reads))
+    }
+}
+
+struct HeadPlan {
+    tensors: [Location; 4],
+    geometry: Geometry,
+    epsilon: f64,
+    vocab: usize,
+    fixed_bytes: usize,
+    workspace_bytes: usize,
+}
+
+struct Head {
+    mixer: GatedResidual,
+    output: Projection,
+    vocab: usize,
+}
+
+impl HeadPlan {
+    fn locate(parts: &gguf_split::Parts, chunk: usize) -> Result<Self> {
+        let directory = &parts[0].1;
+        let dim = |name| memory::dimension(directory, name);
+        let geometry = Geometry::new(
+            dim("hyper_connection.count")?,
+            dim("embedding_length")?,
+            DType::F32,
+        )?;
+        let rank = dim("hyper_connection.low_rank")?;
+        let vocab = match directory.metadata.get("tokenizer.ggml.tokens") {
+            Some(Value::Array(tokens)) if !tokens.is_empty() => tokens.len(),
+            _ => bail!("qwen4 GGUF text: missing vocabulary"),
+        };
+        let epsilon = match directory
+            .metadata
+            .get("qwen4exp.attention.layer_norm_rms_epsilon")
+        {
+            Some(Value::F32(value)) if value.is_finite() && *value > 0.0 => f64::from(*value),
+            _ => bail!("qwen4 GGUF text: invalid RMS epsilon"),
+        };
+        let wide = geometry.channels;
+        let locate =
+            |name: &str, dtype, shape: &[usize]| Location::find(parts, name.into(), dtype, shape);
+        let norm = locate("output_hc_norm.weight", GgmlDType::F32, &[wide])?;
+        let down = locate("output_hc_down.weight", GgmlDType::BF16, &[rank, wide])?;
+        let up = locate("output_hc_up.weight", GgmlDType::BF16, &[wide, rank])?;
+        let output = locate("output.weight", GgmlDType::Q8_0, &[vocab, geometry.hidden])?;
+        let fixed_bytes = memory::sum(&[norm.bytes(), down.bytes(), up.bytes(), output.bytes()])?;
+        // One raw packed read during loading. At runtime account for mixer
+        // intermediates, full output rows and finite-check/capture scratch.
+        let mix = memory::product(&[chunk, 16, memory::sum(&[wide, rank])?, size_of::<f32>()])?;
+        let decision = memory::product(&[chunk, 2, vocab, size_of::<f32>()])?;
+        let workspace_bytes = fixed_bytes.max(memory::sum(&[mix, decision])?);
+        Ok(Self {
+            tensors: [norm, down, up, output],
+            geometry,
+            epsilon,
+            vocab,
+            fixed_bytes,
+            workspace_bytes,
+        })
+    }
+
+    fn load(self, parts: &mut gguf_split::Parts) -> Result<Head> {
+        let [norm, down, up, output] = self.tensors;
+        let mixer = GatedResidual::from_gguf_mix_only(
+            GroupedRmsNorm::from_gguf_scale(self.geometry, norm.read_f32(parts)?, self.epsilon)?,
+            Projection::GgufBf16(down.read_bf16(parts)?),
+            Projection::GgufBf16(up.read_bf16(parts)?),
+        );
+        Ok(Head {
+            mixer,
+            output: Projection::gguf(output.read_q8(parts)?),
+            vocab: self.vocab,
+        })
+    }
+}
+
+fn released_pins(directory: &Path) -> Result<Vec<PartPin>> {
+    RELEASED_PARTS
+        .into_iter()
+        .map(|(file, bytes, digest)| {
+            let mut sha256 = [0u8; 32];
+            for (index, byte) in sha256.iter_mut().enumerate() {
+                *byte = u8::from_str_radix(&digest[index * 2..index * 2 + 2], 16)
+                    .map_err(Error::wrap)?;
+            }
+            Ok(PartPin {
+                path: directory.join(file),
+                bytes,
+                sha256,
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::qwen4::{gguf_prefix::tests::cache_bits, gguf_weight::read_attempts};
+    use std::path::PathBuf;
+
+    fn fixture_path(name: &str) -> Result<PathBuf> {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .ok_or_else(|| Error::msg(format!("set {name} to the pinned local input")))
+    }
+
+    fn read_rows(path: &Path, width: usize, rows: usize) -> Result<Vec<f32>> {
+        let bytes = std::fs::read(path)?;
+        assert_eq!(bytes.len(), rows * width * size_of::<f32>(), "{path:?}");
+        Ok(bytes
+            .chunks_exact(4)
+            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect())
+    }
+
+    fn compare(actual: &[f32], expected: &[f32], label: &str) {
+        assert_eq!(actual.len(), expected.len(), "{label}");
+        let mut differing = 0;
+        let mut max_error = 0f32;
+        let mut first = None;
+        for (index, (&a, &b)) in actual.iter().zip(expected).enumerate() {
+            assert!(a.is_finite() && b.is_finite(), "{label} at {index}");
+            if a.to_bits() != b.to_bits() {
+                differing += 1;
+                max_error = max_error.max((a - b).abs());
+                first.get_or_insert((index, a, b));
+            }
+        }
+        assert_eq!(differing, 0, "{label}: first={first:?} max_abs={max_error}");
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Q4_K_M split and ggml output-head rows"]
+    fn released_gguf_text_matches_full_ggml_logits_and_rolls_back() -> Result<()> {
+        const IDS: [u32; 6] = [17, 289, 248044, 23, 42, 248319];
+        const SELECTED: [u32; 6] = [15, 14, 1076, 23, 220, 23];
+        let root = fixture_path("QWEN4_GGUF_TEXT_REFERENCE")?;
+        let asset = fixture_path("QWEN4_Q4KM_SPLIT")?;
+        let limits = Limits {
+            max_tokens: 7,
+            max_chunk_tokens: 6,
+            max_bytes: 5 * 1024 * 1024 * 1024,
+        };
+        let mut model = Model::open_released(&asset, limits)?;
+        let plan = model.memory_plan();
+        assert_eq!(plan.max_chunk_tokens, limits.max_chunk_tokens);
+        assert!(plan.required_bytes <= limits.max_bytes);
+        assert_eq!(
+            plan.required_bytes,
+            plan.fixed_weight_bytes
+                + plan.committed_cache_bytes
+                + plan.tentative_cache_bytes
+                + plan.peak_workspace_bytes
+        );
+        eprintln!("GGUF text memory: {plan:?}");
+        let mut session = model.start()?;
+        for (schedule, chunks) in [
+            ("one-shot", &[6][..]),
+            ("5plus1", &[5, 1][..]),
+            ("3plus2plus1", &[3, 2, 1][..]),
+        ] {
+            let mixed = read_rows(&root.join(format!("{schedule}-mixed.f32")), 2048, IDS.len())?;
+            let logits = read_rows(
+                &root.join(format!("{schedule}-logits.f32")),
+                248320,
+                IDS.len(),
+            )?;
+            session.reset()?;
+            assert_eq!(session.position(), 0);
+            let mut start = 0;
+            for &chunk in chunks {
+                let end = start + chunk;
+                if schedule == "5plus1" && start == 5 {
+                    let error = session
+                        .forward_with_mix(&IDS[start..end], |_| {
+                            Err(Error::msg("head witness refused"))
+                        })
+                        .unwrap_err();
+                    assert!(error.to_string().contains("head witness refused"));
+                    assert_eq!(session.position(), start);
+                }
+                let actual = session.forward_with_mix(&IDS[start..end], |mix| {
+                    compare(
+                        &mix.flatten_all()?.to_vec1::<f32>()?,
+                        &mixed[start * 2048..end * 2048],
+                        &format!("{schedule} {start}..{end} mix"),
+                    );
+                    Ok(())
+                })?;
+                assert_eq!(actual.dims(), &[chunk, 248320]);
+                compare(
+                    &actual.flatten_all()?.to_vec1::<f32>()?,
+                    &logits[start * 248320..end * 248320],
+                    &format!("{schedule} {start}..{end} logits"),
+                );
+                assert_eq!(actual.argmax(1)?.to_vec1::<u32>()?, SELECTED[start..end]);
+                assert_eq!(session.position(), end);
+                start = end;
+            }
+            let error = session.forward(&[17, 289]).unwrap_err();
+            assert!(error.to_string().contains("context"));
+            assert_eq!(session.position(), IDS.len());
+            eprintln!("{schedule}: 6 exact mixed and vocabulary rows, ids={SELECTED:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the authenticated Q4_K_M split and pinned ggml 6/30-token outputs"]
+    fn released_gguf_text_matches_pinned_rows_and_routing_after_reset() -> Result<()> {
+        const VOCAB: usize = 248_320;
+        const LAYERS: usize = 40;
+        const EXPERTS: usize = 8;
+        let root = fixture_path("QWEN4_GGUF_PARITY_REFERENCE")?;
+        let asset = fixture_path("QWEN4_Q4KM_SPLIT")?;
+        let limits = Limits {
+            max_tokens: 32,
+            max_chunk_tokens: 5,
+            max_bytes: 5 * 1024 * 1024 * 1024,
+        };
+        let mut model = Model::open_released(&asset, limits)?;
+        assert!(model.memory_plan().required_bytes <= limits.max_bytes);
+        let mut session = model.start()?;
+        let empty = cache_bits(&session.decoder)?;
+        let reads = read_attempts::snapshot();
+        let err = session.forward(&[u32::MAX; 6]).unwrap_err();
+        assert!(err.to_string().contains("chunk needs"), "{err}");
+        assert_eq!(read_attempts::snapshot(), reads);
+        assert!(cache_bits(&session.decoder)? == empty);
+        for (name, count) in [("control", 6), ("decision", 30)] {
+            let dir = root.join(format!("reference-{name}"));
+            let ids = std::fs::read_to_string(dir.join(format!("{name}.ids")))?
+                .split_whitespace()
+                .map(|value| value.parse::<u32>().map_err(Error::wrap))
+                .collect::<Result<Vec<_>>>()?;
+            assert_eq!(ids.len(), count);
+            let logits = read_rows(&dir.join(format!("{name}.f32")), VOCAB, count)?;
+            let expert_ids = std::fs::read(dir.join("expert-ids.u32"))?;
+            assert_eq!(expert_ids.len(), LAYERS * count * EXPERTS * 4);
+            let weights = read_rows(&dir.join("expert-weights.f32"), EXPERTS, LAYERS * count)?;
+            let mut first = None;
+            for reset in [false, true] {
+                session.reset()?;
+                assert!(
+                    cache_bits(&session.decoder)? == empty,
+                    "{name}: reset state"
+                );
+                for (index, chunk) in ids.chunks(limits.max_chunk_tokens).enumerate() {
+                    let start = index * limits.max_chunk_tokens;
+                    let end = start + chunk.len();
+                    let label = format!("{name} reset={reset} positions {start}..{end}");
+                    if name == "control" && !reset && start == 5 {
+                        let before = cache_bits(&session.decoder)?;
+                        let reads = read_attempts::snapshot();
+                        let mut last_decoder_layer = None;
+                        let err = session
+                            .forward_observed(
+                                chunk,
+                                |layer, stage, _| {
+                                    if stage == "residual" {
+                                        last_decoder_layer = Some(layer);
+                                    }
+                                },
+                                |_, candidate| {
+                                    compare(
+                                        &candidate.flatten_all()?.to_vec1::<f32>()?,
+                                        &logits[start * VOCAB..end * VOCAB],
+                                        "terminal logits before refusal",
+                                    );
+                                    Err(Error::msg("terminal witness refused"))
+                                },
+                            )
+                            .unwrap_err();
+                        assert!(
+                            err.to_string().contains("terminal witness refused"),
+                            "{err}"
+                        );
+                        assert_eq!(last_decoder_layer, Some(LAYERS - 1));
+                        assert!(read_attempts::snapshot()
+                            .into_iter()
+                            .zip(reads)
+                            .all(|(after, before)| after > before));
+                        assert!(cache_bits(&session.decoder)? == before);
+                        eprintln!("terminal refusal preserved full session state");
+                    }
+                    let (mut routed, mut weighted) = ([false; LAYERS], [false; LAYERS]);
+                    let actual = session.forward_observed(
+                        chunk,
+                        |layer, stage, value| {
+                            if !matches!(stage, "expert_ids" | "weights") {
+                                return;
+                            }
+                            assert_eq!(value.dims(), &[chunk.len(), EXPERTS]);
+                            let first = (layer * count + start) * EXPERTS;
+                            let last = (layer * count + end) * EXPERTS;
+                            let flat = value.flatten_all().unwrap();
+                            if stage == "expert_ids" {
+                                assert!(!std::mem::replace(&mut routed[layer], true));
+                                let ids = flat.to_vec1::<u32>().unwrap();
+                                assert!(
+                                    ids.into_iter()
+                                        .flat_map(u32::to_le_bytes)
+                                        .eq(expert_ids[first * 4..last * 4].iter().copied()),
+                                    "{label}: layer {layer} ordered expert IDs"
+                                );
+                            } else {
+                                assert!(!std::mem::replace(&mut weighted[layer], true));
+                                compare(
+                                    &flat.to_vec1::<f32>().unwrap(),
+                                    &weights[first..last],
+                                    &format!("{label}: layer {layer} expert weights"),
+                                );
+                            }
+                        },
+                        |_, _| Ok(()),
+                    )?;
+                    assert!(routed.into_iter().all(|seen| seen));
+                    assert!(weighted.into_iter().all(|seen| seen));
+                    compare(
+                        &actual.flatten_all()?.to_vec1::<f32>()?,
+                        &logits[start * VOCAB..end * VOCAB],
+                        &label,
+                    );
+                    assert_eq!(session.position(), end);
+                }
+                let snapshot = cache_bits(&session.decoder)?;
+                if name == "decision" {
+                    let reads = read_attempts::snapshot();
+                    let err = session.forward(&[u32::MAX; 3]).unwrap_err();
+                    assert!(err.to_string().contains("context exceeds"), "{err}");
+                    assert_eq!(read_attempts::snapshot(), reads);
+                    assert!(cache_bits(&session.decoder)? == snapshot);
+                }
+                if let Some(before_reset) = &first {
+                    assert!(snapshot == *before_reset, "{name}: final state after reset");
+                } else {
+                    first = Some(snapshot);
+                }
+                eprintln!(
+                    "{name} reset={reset}: {count} exact logit rows and {count} x {LAYERS} routes"
+                );
+            }
+        }
+        Ok(())
+    }
+}

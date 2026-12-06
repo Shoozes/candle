@@ -399,7 +399,7 @@ fn attend_gguf(
     let values = value.flatten_all()?.to_vec1::<f32>()?;
     // The padded ggml cache keeps partial rows in the AVX2 reduction. Masked
     // slots make every later 32-position block neutral for softmax and the dot.
-    let reduction_width = visible.checked_next_multiple_of(32).ok_or_else(overflow)?;
+    let reduction_width = gguf_reduction_width(visible)?;
     let mut probabilities = vec![0f32; reduction_width];
     let mut column = vec![0f32; reduction_width];
     let mut output = Vec::new();
@@ -429,6 +429,10 @@ fn attend_gguf(
         }
     }
     Tensor::from_vec(output, query.elem_count(), &Device::Cpu)
+}
+
+pub(super) fn gguf_reduction_width(visible: usize) -> Result<usize> {
+    visible.checked_next_multiple_of(32).ok_or_else(overflow)
 }
 
 fn overflow() -> Error {

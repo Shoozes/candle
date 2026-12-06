@@ -1,6 +1,6 @@
 //! Single-sequence CPU PLE projection, gating and causal convolution.
 
-use super::bf16_projection::Projection;
+use super::bf16_projection::{Projection, GGUF_BF16_STEP};
 use super::layer_math::{
     cpu_zeros, divide, gguf_silu, sigmoid, silu, sum_activations, Geometry, GroupedRmsNorm,
 };
@@ -313,9 +313,12 @@ impl<'layout, R> State<'_, 'layout, R> {
             .unsqueeze(0)?
             .to_dtype(layer.conv_input_dtype)?
             .to_dtype(DType::F32)?;
-        let conv = input
-            .conv1d(&layer.conv_f32, 0, 1, self.dilation, g.channels)?
-            .to_dtype(g.dtype)?;
+        let conv = if layer.gguf_reductions && layer.kernel < GGUF_BF16_STEP {
+            gguf_short_conv(&input, &layer.conv_f32, self.context, self.dilation)?
+        } else {
+            input.conv1d(&layer.conv_f32, 0, 1, self.dilation, g.channels)?
+        }
+        .to_dtype(g.dtype)?;
         let conv = if layer.gguf_reductions {
             gguf_silu(&conv.squeeze(0)?.t()?)?
         } else {
@@ -332,6 +335,33 @@ impl<'layout, R> State<'_, 'layout, R> {
         self.conv = next_conv;
         Ok(output)
     }
+}
+
+fn gguf_short_conv(
+    input: &Tensor,
+    weights: &Tensor,
+    history: usize,
+    dilation: usize,
+) -> Result<Tensor> {
+    // The short ggml BF16 dot accumulates FP32 products in FP64 before rounding.
+    let samples = input.squeeze(0)?.t()?.to_vec2::<f32>()?;
+    let taps = weights.squeeze(1)?.to_vec2::<f32>()?;
+    let values = samples
+        .windows(history + 1)
+        .flat_map(|window| {
+            taps.iter().enumerate().map(move |(channel, taps)| {
+                window
+                    .iter()
+                    .step_by(dilation)
+                    .zip(taps)
+                    .map(|(row, tap)| f64::from(row[channel] * tap))
+                    .sum::<f64>() as f32
+            })
+        })
+        .collect::<Vec<_>>();
+    Tensor::from_vec(values, (samples.len() - history, taps.len()), &Device::Cpu)?
+        .t()?
+        .unsqueeze(0)
 }
 
 impl<'layout, R: BorrowMut<RowReader<'layout>>> State<'_, 'layout, R> {
@@ -368,6 +398,11 @@ impl<'layout, R: BorrowMut<RowReader<'layout>>> State<'_, 'layout, R> {
 }
 
 impl PackedState<'_, '_> {
+    #[cfg(test)]
+    pub(super) fn cache_tensors(&self) -> (&[u32], &Tensor) {
+        self.inner.cache_tensors()
+    }
+
     /// Return the PLE delta and commit state only after the complete chunk succeeds.
     pub fn forward(&mut self, tokens: &[u32], hidden: &Tensor) -> Result<Tensor> {
         self.forward_with(tokens, hidden, |_, _| {})

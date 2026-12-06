@@ -43,22 +43,40 @@ impl CpuSlice {
         retained: &[u8],
         spec: &SliceSpec<'_>,
     ) -> Result<Self> {
-        const PACKED: &str = "0899843e40b8012052f86c233837ca9bc61fe2366721c7794122b32d4d07a23f";
-        const RETAINED: &str = "fc245ca3a0e7b55eeec22e9c1505be7dce08a29161bb4aac72a9f9ac6622f913";
-        const PAYLOAD: &str = "84e50fa93bbf1dab5562ce533018c66826822a13819bddf12e66cdb8ac5ed38e";
-        if spec.layer != RELEASED_SHARED_DOWN_LAYER {
-            bail!("qwen4 generation: released Q8_0 shared down is pinned to layer 39")
+        let (packed_sha, retained_sha, payload_sha) = match spec.layer {
+            38 => (
+                "aa3c8a8668317781ce7b29303de3c28bb998d01615386d6328584acd84ac7709",
+                "6c350127cc538187cb21027faedde3b1fdafd91b1413c01aad28e3a779d760f0",
+                "bbe9da6bed182c174b0888af1f4b946f1d65ae86eda756c2ce5a46692820823f",
+            ),
+            RELEASED_SHARED_DOWN_LAYER => (
+                "0899843e40b8012052f86c233837ca9bc61fe2366721c7794122b32d4d07a23f",
+                "fc245ca3a0e7b55eeec22e9c1505be7dce08a29161bb4aac72a9f9ac6622f913",
+                "84e50fa93bbf1dab5562ce533018c66826822a13819bddf12e66cdb8ac5ed38e",
+            ),
+            layer => bail!("qwen4 generation: no pinned Q8_0 shared down for layer {layer}"),
+        };
+        if packed.len() != 1_114_272 || format!("{:x}", Sha256::digest(packed)) != packed_sha {
+            bail!(
+                "qwen4 generation: layer {} shared-down.gguf differs from the pinned Q8_0 file",
+                spec.layer
+            )
         }
-        if packed.len() != 1_114_272 || format!("{:x}", Sha256::digest(packed)) != PACKED {
-            bail!("qwen4 generation: shared-down.gguf differs from the pinned Q8_0 file")
-        }
-        if retained.len() != 1_049_352 || format!("{:x}", Sha256::digest(retained)) != RETAINED {
-            bail!("qwen4 generation: retained.safetensors differs from the pinned sidecar")
+        if retained.len() != 1_049_352 || format!("{:x}", Sha256::digest(retained)) != retained_sha
+        {
+            bail!(
+                "qwen4 generation: layer {} retained.safetensors differs from the pinned sidecar",
+                spec.layer
+            )
         }
         let slice = Self::load(&mut Cursor::new(packed), retained, spec)?;
         let readback = slice.packed_down().data()?;
-        if readback.len() != 1_114_112 || format!("{:x}", Sha256::digest(&readback)) != PAYLOAD {
-            bail!("qwen4 generation: shared-down packed readback differs from the pinned Q8_0 payload")
+        if readback.len() != 1_114_112 || format!("{:x}", Sha256::digest(&readback)) != payload_sha
+        {
+            bail!(
+                "qwen4 generation: layer {} shared-down packed readback differs from the pinned Q8_0 payload",
+                spec.layer
+            )
         }
         drop(readback);
         Ok(slice)

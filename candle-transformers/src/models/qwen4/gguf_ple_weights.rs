@@ -2,6 +2,7 @@
 
 use super::{
     gguf_ple_rows::{RowReader, Spec},
+    gguf_split::{self, Table},
     gguf_weight::{require_weight_budget, Location},
     layer_math::Geometry,
     ngram, ple,
@@ -36,11 +37,23 @@ impl GgufLayer {
         spec: Spec,
         layer: LayerSpec,
     ) -> Result<Self> {
+        let (mut parts, table) = gguf_split::open(paths)?;
+        Self::from_split(&mut parts, table, config, limits, spec, layer)
+    }
+
+    pub(super) fn from_split(
+        parts: &mut [(File, Directory)],
+        table: Option<Table>,
+        config: ngram::Config,
+        limits: ngram::Limits,
+        spec: Spec,
+        layer: LayerSpec,
+    ) -> Result<Self> {
         let geometry = Geometry::new(layer.streams, layer.hidden, DType::F32)?;
         let kernel = usize::try_from(spec.convolution_kernel).map_err(Error::wrap)?;
         let layer_index = spec.layer;
         let (rows, (layer, packed_projection_bytes)) =
-            RowReader::open_with(paths, config, limits, spec, |parts, layout| {
+            RowReader::from_split(parts, table, config, limits, spec, |parts, layout| {
                 let width = layout
                     .head_count()
                     .checked_mul(layout.row_width())

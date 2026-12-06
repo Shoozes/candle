@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 const MAX_CHECKPOINT_BYTES: u64 = 16 * 1024 * 1024;
 pub const PLE_SHARD_PREFIX: &str = "layers.1.ple.ple_embedding.ngram_embedding.";
 
-fn require_finite(tensor: &Tensor, name: &str) -> Result<()> {
+pub(super) fn require_finite(tensor: &Tensor, name: &str) -> Result<()> {
     const CHECK_CHUNK: usize = 1024 * 1024;
     let values = tensor.flatten_all()?;
     for start in (0..values.elem_count()).step_by(CHECK_CHUNK) {

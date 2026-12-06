@@ -2,7 +2,13 @@
 
 use candle::quantized::gguf_file::{ContentReadLimits, Directory, Value};
 use candle::{bail, Error, Result};
-use std::{collections::HashSet, fs::File, path::PathBuf};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashSet,
+    fs::{File, OpenOptions},
+    io::{Read, Seek, SeekFrom},
+    path::PathBuf,
+};
 
 pub(super) const TABLE: &str = "per_layer_token_embd.weight";
 const SCALE: &str = "per_layer_token_embd.scale";
@@ -17,6 +23,14 @@ pub(super) const DIRECTORY_LIMITS: ContentReadLimits = ContentReadLimits {
     max_header_bytes: 16 * 1024 * 1024,
 };
 
+/// Path and expected byte identity of one GGUF part, in split order.
+#[derive(Debug, Clone)]
+pub struct PartPin {
+    pub path: PathBuf,
+    pub bytes: u64,
+    pub sha256: [u8; 32],
+}
+
 pub(super) type Parts = Vec<(File, Directory)>;
 
 pub(super) struct Table {
@@ -27,20 +41,89 @@ pub(super) struct Table {
 }
 
 pub(super) fn open(paths: &[PathBuf]) -> Result<(Parts, Option<Table>)> {
-    if paths.is_empty() || paths.len() > 16 {
+    check_count(paths.len())?;
+    let files = paths
+        .iter()
+        .map(|path| {
+            File::open(path)
+                .map_err(|e| Error::msg(format!("qwen4 GGUF: opening {}: {e}", path.display())))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    read_split(files)
+}
+
+pub(super) fn open_authenticated(pins: &[PartPin]) -> Result<(Parts, Option<Table>)> {
+    check_count(pins.len())?;
+    let mut buffer = vec![0; 1024 * 1024];
+    let files = pins
+        .iter()
+        .map(|pin| authenticate(pin, &mut buffer))
+        .collect::<Result<Vec<_>>>()?;
+    read_split(files)
+}
+
+fn check_count(count: usize) -> Result<()> {
+    if !(1..=16).contains(&count) {
         bail!("qwen4 GGUF: expected one to sixteen ordered split parts")
     }
-    let mut parts = Vec::with_capacity(paths.len());
+    Ok(())
+}
+
+fn authenticate(pin: &PartPin, buffer: &mut [u8]) -> Result<File> {
+    let path = pin.path.display();
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        const FILE_SHARE_DELETE: u32 = 4;
+        // A pathname can move while the underlying file remains read-only.
+        options.share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE);
+    }
+    let mut file = options
+        .open(&pin.path)
+        .map_err(|e| Error::msg(format!("qwen4 GGUF: opening pinned part {path}: {e}")))?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() != pin.bytes {
+        bail!(
+            "qwen4 GGUF: {path} must be a regular file of {} bytes, observed {}",
+            pin.bytes,
+            metadata.len()
+        )
+    }
+    let mut digest = Sha256::new();
+    let mut remaining = pin.bytes;
+    while remaining != 0 {
+        let len = remaining.min(buffer.len() as u64) as usize;
+        file.read_exact(&mut buffer[..len])
+            .map_err(|e| Error::msg(format!("qwen4 GGUF: hashing {path}: {e}")))?;
+        digest.update(&buffer[..len]);
+        remaining -= len as u64;
+    }
+    let actual: [u8; 32] = digest.finalize().into();
+    if actual != pin.sha256 {
+        bail!("qwen4 GGUF: SHA-256 mismatch for pinned part {path}")
+    }
+    let after = file.metadata()?;
+    if after.len() != pin.bytes || after.modified()? != metadata.modified()? {
+        bail!("qwen4 GGUF: pinned part {path} changed during authentication")
+    }
+    file.seek(SeekFrom::Start(0))?;
+    Ok(file)
+}
+
+fn read_split(files: Vec<File>) -> Result<(Parts, Option<Table>)> {
+    let count = files.len();
+    let mut parts = Vec::with_capacity(count);
     let mut total = None;
     let mut seen = HashSet::new();
     let mut table = None;
-    for (index, path) in paths.iter().enumerate() {
-        let mut file = File::open(path)
-            .map_err(|e| Error::msg(format!("qwen4 GGUF: opening {}: {e}", path.display())))?;
+    for (index, mut file) in files.into_iter().enumerate() {
         let directory = Directory::read_with_limits(&mut file, DIRECTORY_LIMITS)?;
         let metadata = &directory.metadata;
         if !matches!(metadata.get("split.no"), Some(Value::U16(n)) if usize::from(*n)==index)
-            || !matches!(metadata.get("split.count"), Some(Value::U16(n)) if usize::from(*n)==paths.len())
+            || !matches!(metadata.get("split.count"), Some(Value::U16(n)) if usize::from(*n)==count)
         {
             bail!("qwen4 GGUF: unexpected split ordinal or part count at part {index}")
         }
