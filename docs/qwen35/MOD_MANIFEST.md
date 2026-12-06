@@ -97,6 +97,7 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 - `candle-transformers/src/models/qwen4/qsa.rs`
 - `candle-transformers/src/models/qwen4/qsa_tests.rs`
 - `docs/qwen4/DISCOVERIES.md`
+- `docs/qwen4/CPU_ADMISSION.md`
 - `docs/qwen4/SOURCES.md`
 - `docs/qwen4/GGUF_CPU_REPLAY.md`
 - `docs/qwen4/STATUS.md`
@@ -152,6 +153,20 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 - `tools/qwen4/model_oracle.py`
 - `tools/qwen4/eval_packet.py`
 - `tools/qwen4/test_eval_packet.py`
+- `tools/qwen4/gguf_inventory.py`
+- `tools/qwen4/iq1_m_fixture.rs`
+- `tools/qwen4/iq2_s_fixture.rs`
+- `tools/qwen4/iq2_xs_fixture.rs`
+- `tools/qwen4/iq2_xxs_fixture.rs`
+- `tools/qwen4/iq3_s_fixture.rs`
+- `tools/qwen4/iq3_xxs_fixture.py`
+- `tools/qwen4/iq3_xxs_fixture.rs`
+- `tools/qwen4/iq3_xxs_row_fixture.py`
+- `tools/qwen4/iq4_xs_fixture.rs`
+- `tools/qwen4/iq_fixture_dot.rs`
+- `tools/qwen4/iq_fixture_float.rs`
+- `tools/qwen4/iq_fixture_q8.rs`
+- `tools/qwen4/test_gguf_inventory.py`
 - `tests/fixtures/qwen4/attention-golden.json`
 - `tests/fixtures/qwen4/model-golden.json`
 

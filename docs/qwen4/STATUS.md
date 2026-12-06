@@ -1056,6 +1056,189 @@ and missing score scaling. Four other faults already failed the starting
 suite. The final source retains only the fixture, and its 80 model-free
 Qwen4 tests passed on Windows.
 [Oracle, mutation results and native receipts](D:/Compact_Evidence/candle/runs/qwen4-sparse-attention-regression-20261206/native/verification.json).
+### GSQ-RCO IQ3_XXS split inventory
+
+The ISTA-DASLab `IQ3_XXS` main shard and BF16 n-gram PLE shard at
+`0742705378427bf2655f4cfbbfa4cc1a03d37a97` reconcile to 15,537,914,144 and
+40,960,917,696 file bytes, respectively. The publisher allocation map agrees
+with all 911 main-shard entries. The second shard supplies one additional PLE
+table. The required text tensors occupy 56,001,032,704 storage bytes and the
+30 optional MTP tensors occupy 486,792,192 bytes. Resident memory remains
+unmeasured. [Publisher files](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/tree/0742705378427bf2655f4cfbbfa4cc1a03d37a97).
+
+Of 882 required tensors, 577 match the current Qwen4 slot's storage type.
+Another 165 need a Qwen4 slot change, including BF16 token embedding and PLE
+rows and the Q6_K output head. The other 140 require IQ1_M, IQ2_S, IQ2_XS,
+IQ2_XXS, IQ3_S, IQ3_XXS or IQ4_XS codecs. A future CPU loader must authenticate
+both full files and retain the verified handles, bind the split ordinals and
+roles, and budget lazy reads for the two lookup tables. The existing released
+loader admits the pinned Q4_K_M split.
+[Per-tensor inventory](D:/Compact_Evidence/candle/runs/qwen4-gsq-rco-inventory-20261206/inventory.json).
+
+The [CPU admission plan](CPU_ADMISSION.md) records the role bindings,
+full-file checks and bounded tiny fixture.
+
+The capture retains the two exact headers and allocation map. Offline replay
+regenerates the same inventory bytes. Use a fresh output file when replaying.
+
+```powershell
+python -B tools/qwen4/gguf_inventory.py replay --inputs D:/Compact_Evidence/candle/runs/qwen4-gsq-rco-inventory-20261206/inputs --output path/to/inventory.json
+```
+
+### IQ3_XXS routed down-projection block on Windows CPU
+
+The standalone Rust fixture matched all 256 FP32 bit patterns from pinned
+ggml for expert 0, row 0, block 0 of `blk.8.ffn_down_exps.weight`. The
+98-byte block starts at byte 3,864,542,496 of the pinned main shard. The
+fixture rejected every prefix from 0 through 97 bytes. Offline preparation
+with the retained block regenerated the same native ggml output and codebook.
+The result covers block decoding on CPU. [Verification](D:/Compact_Evidence/candle/runs/qwen4-iq3-xxs-20261206/verification.json).
+
+### IQ3_XXS packed routed down-projection row on Windows CPU
+
+Expert 0, row 0 of `blk.8.ffn_down_exps.weight` matched pinned ggml's
+AVX2/FMA packed dot on all 512 inputs. Both paths consumed the same two
+IQ3_XXS weight blocks and the same two Q8_K blocks packed once from the fixed
+FP32 activations. The full row matched at `0xbdb11cd4`. The isolated block
+controls matched at `0x3dce56ca` and `0xbe3fb9d0`. Summing those separately
+rounded block results yields `0xbdb11cd6`, so this fixture detects a change
+to the full-row accumulation order. The earlier decode and truncation checks
+also passed. [Verification](D:/Compact_Evidence/candle/runs/qwen4-iq3-xxs-row-20261206/verification.json).
+
+### IQ3_S routed down-projection block on Windows CPU
+
+The standalone Rust fixture matched all 256 FP32 bit patterns from pinned
+ggml for expert 0, row 0, block 0 of `blk.0.ffn_down_exps.weight`. The
+110-byte block starts at byte 1,467,880,224 of the pinned main shard and
+uses 17 high index bits and 129 negative signs. The fixture rejected
+every prefix from 0 through 109 bytes. Offline regeneration reproduced
+the block, codebook and native oracle exactly. The proof covers block
+decoding. [Verification](D:/Compact_Evidence/candle/runs/qwen4-iq3-s-20261206/verification.json).
+
+### IQ3_S packed routed down-projection row on Windows CPU
+
+Expert 0, row 0 of `blk.0.ffn_down_exps.weight` matched pinned ggml AVX2/FMA
+at `0xbe4d7782`. The fixture and reference used both 110-byte IQ3_S blocks
+and the same two Q8_K blocks for the 512 input activations. The isolated block
+results matched at `0xbe68298e` and `0x3cd59058`. Adding those rounded block
+results yields `0xbe4d7783`, which exercises the full-row accumulation order.
+Offline replay reproduced the packet byte-for-byte, and the shared dot code
+preserved the earlier IQ3_XXS result.
+[Verification](D:/Compact_Evidence/candle/runs/qwen4-iq3-s-row-20261206/verification.json).
+
+### IQ2_S routed gate block on Windows CPU
+
+The standalone Rust fixture matched all 256 FP32 bit patterns from pinned
+ggml for expert 0, row 0, block 0 of `blk.10.ffn_gate_exps.weight`. The
+82-byte block starts at byte 4,568,687,392 of the pinned main shard and uses
+all four high index selectors. The fixture rejected every prefix from 0
+through 81 bytes. Offline replay regenerated the block, codebook and native
+oracle exactly, and preserved both prior IQ3 packets.
+[Verification](D:/Compact_Evidence/candle/runs/qwen4-iq2-s-20261206/verification.json).
+
+### IQ2_S packed routed gate row on Windows CPU
+
+Expert 0, row 0 of `blk.10.ffn_gate_exps.weight` matched pinned ggml
+AVX2/FMA at `0xbf3db586`. Both paths received all eight IQ2_S blocks and
+the same packed Q8_K bytes for the 2,048 activations. All eight isolated
+block results matched as well. Accumulating the separately rounded block
+results in order yields `0xbf3db589`, so this fixture detects that
+accumulation-order change. Offline replay reproduced the full packet
+byte-for-byte. The IQ3_S and IQ3_XXS parity fixtures remained green after
+sharing the accumulation code.
+[Verification](D:/Compact_Evidence/candle/runs/qwen4-iq2-s-row-20261206/verification.json).
+
+### IQ2_XXS routed gate block on Windows CPU
+
+The standalone Rust fixture matched all 256 FP32 bit patterns from pinned
+ggml for expert 0, row 0, block 0 of `blk.0.ffn_gate_exps.weight`. The
+66-byte block starts at byte 1,584,337,696 of the pinned main shard. Fifteen
+of its octets reconstruct a negative eighth sign from the seven stored bits.
+The fixture rejected every prefix from 0 through 65 bytes. Offline replay
+reproduced the oracle and retained input bytes exactly and preserved the
+earlier IQ2_S and IQ3 packets.
+[Verification](D:/Compact_Evidence/candle/runs/qwen4-iq2-xxs-20261206/verification.json).
+
+### IQ2_XXS packed routed gate row on Windows CPU
+
+Expert 0, row 0 of `blk.0.ffn_gate_exps.weight` matched pinned ggml
+AVX2/FMA at `0xbec37b0f`. Both paths used all eight IQ2_XXS blocks and
+the same packed Q8_K bytes for 2,048 activations. The eight isolated block
+results matched. Accumulating the separately rounded blocks in order
+yields `0xbec37b0a`, which exercises the full-row accumulation order.
+Offline replay reproduced the new packet and the three earlier packed
+row packets byte-for-byte.
+[Verification](D:/Compact_Evidence/candle/runs/qwen4-iq2-xxs-row-20261206/verification.json).
+
+### IQ2_XS routed gate block on Windows CPU
+
+The standalone Rust fixture matched all 256 FP32 bit patterns from pinned
+ggml for expert 0, row 0, block 0 of `blk.12.ffn_gate_exps.weight`. The
+74-byte block starts at byte 5,188,424,224 of the pinned main shard. It
+uses 14 upper-half codebook indices and reconstructs 17 negative eighth
+signs. The fixture rejected every prefix from 0 through 73 bytes. Offline
+replay reproduced the packet and all four previous block fixtures
+byte-for-byte.
+[Verification](D:/Compact_Evidence/candle/runs/qwen4-iq2-xs-20261206/verification.json).
+
+### IQ2_XS packed routed gate row on Windows CPU
+
+Expert 0, row 0 of `blk.12.ffn_gate_exps.weight` matched pinned ggml
+AVX2/FMA at `0xbf8beba2`. Both paths used all eight IQ2_XS blocks and the
+same packed Q8_K bytes for 2,048 activations. All eight isolated block
+results matched. Adding those separately rounded results in block order
+yields `0xbf8beba1`, which exercises the full-row accumulation order.
+Offline replay reproduced this packet and all four earlier packed row
+packets byte-for-byte.
+[Verification](D:/Compact_Evidence/candle/runs/qwen4-iq2-xs-row-20261206/verification.json).
+
+### IQ1_M routed gate block on Windows CPU
+
+The standalone Rust fixture matched all 256 FP32 bit patterns from pinned
+ggml for expert 0, row 0, block 0 of `blk.1.ffn_gate_exps.weight`. The
+56-byte block starts at byte 1,827,096,096 of the pinned main shard and
+exercises the split FP16 scale, high codebook indices, and both grid
+shifts. The fixture rejected every prefix from 0 through 55 bytes.
+Offline replay reproduced this packet and all five prior block packets
+byte-for-byte.
+[Verification](D:/Compact_Evidence/candle/runs/qwen4-iq1-m-20261206/verification.json).
+
+### IQ1_M packed routed gate row on Windows CPU
+
+Expert 0, row 0 of `blk.1.ffn_gate_exps.weight` matched pinned ggml
+AVX2/FMA at `0xbd1cc108`. Both paths used all eight IQ1_M blocks and the
+same packed Q8_K bytes for 2,048 activations. All eight isolated block
+results also matched. Accumulating those separately rounded block results
+in order yields `0xbd1cc160`, so the fixture exercises the full-row
+accumulation order. Offline replay reproduced this packet and all five
+earlier packed-row packets byte-for-byte. The five earlier packed-row
+test suites also passed with the shared Q8_K input and reduction helpers.
+[Verification](D:/Compact_Evidence/candle/runs/qwen4-iq1-m-row-20261206/verification.json).
+
+### IQ4_XS QKV gate block on Windows CPU
+
+The standalone Rust fixture matched all 256 FP32 bit patterns from pinned
+ggml for row 0, block 0 of `blk.1.attn_qkv_gate.weight`. The 136-byte
+block starts at byte 1,743,406,624 of the pinned main shard. It exercises
+all 16 codebook entries and both signs of the six-bit group scale. The
+fixture rejected every prefix from 0 through 135 bytes. Offline replay
+reproduced all seven standalone block packets byte-for-byte. This gives
+single-block CPU decode coverage for the seven missing codecs identified
+in the [mixed-format inventory](#gsq-rco-iq3_xxs-split-inventory).
+[Verification](D:/Compact_Evidence/candle/runs/qwen4-iq4-xs-20261206/verification.json).
+
+### IQ4_XS packed QKV gate row on Windows CPU
+
+Row 0 of `blk.1.attn_qkv_gate.weight` matched pinned ggml AVX2/FMA at
+`0x3f2c9840`. Both paths used all eight IQ4_XS blocks and the same packed
+Q8_K bytes for 2,048 activations. All eight isolated block results matched.
+Adding those separately rounded results in block order yields
+`0x3f2c9842`, so this fixture exercises the full-row accumulation order.
+Offline replay reproduced all seven packed-row packets byte-for-byte.
+The seven codecs identified by the mixed-format inventory now have
+standalone Windows CPU block and packed-row parity fixtures.
+[Verification](D:/Compact_Evidence/candle/runs/qwen4-iq4-xs-row-20261206/verification.json).
+
 
 ## Reproduction
 

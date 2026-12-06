@@ -75,6 +75,288 @@ hashes. [Block decoder](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba
 | `Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf` | 27,989,660,224 | `5adee87dac6970b651dae0221d822f8ffbe99f3dbd49b9f654c750ae091a0634` |
 | `Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf` | 4,897,230,240 | `70d8ede707bb6c36bdd91c3d728b76378e61a991177cdcc7b65bee70dde5f5e7` |
 
+## GGUF IQ3_XXS block fixture
+
+The standalone fixture uses the MIT-licensed llama.cpp snapshot at
+`59b716523f1ba73be12a9f0f51eb4c072b7fa523`. It reads the pinned codebook
+from `ggml-common.h` and calls the IQ3_XXS `to_float` entry point from the
+retained Windows CPU `ggml-base.dll`. Both inputs are checked by SHA-256.
+[Codebook](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-common.h#L1017) ·
+[Decoder](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-quants.c#L2591) ·
+[MIT license](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/LICENSE) ·
+[Captured block and oracle hashes](D:/Compact_Evidence/candle/runs/qwen4-iq3-xxs-20261206/fixture/fixture.json).
+
+Generate the fixture with `tools/qwen4/iq3_xxs_fixture.py`. Pass the
+retained `block.bin` with `--block` for offline generation. Run the Rust
+fixture against the resulting directory, using a fresh executable path.
+
+```powershell
+$env:CANDLE_QWEN4_IQ3_XXS_FIXTURE = 'D:/Compact_Evidence/candle/runs/qwen4-iq3-xxs-20261206/fixture'
+$probe = 'path/to/scratch/iq3_xxs_fixture.exe'
+rustc --test --edition=2021 -D warnings -O tools/qwen4/iq3_xxs_fixture.rs -o $probe
+& $probe --test-threads=1
+```
+
+## Packed IQ3_XXS CPU row fixture
+
+The row reuses the checked block and codebook above and reads one adjacent
+98-byte block from the same pinned shard. The retained `b12973` Haswell DLL
+at the same ggml revision packs the 512 fixed activations to Q8_K and invokes
+the AVX2/FMA `vec_dot` entry. Both DLLs are checked by SHA-256. The fixture
+compares the full row and both isolated block results on those packed bytes.
+[Pinned packed kernel](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-cpu/arch/x86/quants.c#L3342) ·
+[Fixture input and output hashes](D:/Compact_Evidence/candle/runs/qwen4-iq3-xxs-row-20261206/fixture/fixture.json).
+
+Prepare a fresh row fixture with `tools/qwen4/iq3_xxs_row_fixture.py` or
+reuse the retained bytes below. Use `--second-block` with the last 98 bytes
+of `row.iq3_xxs` for offline regeneration.
+
+```powershell
+$env:CANDLE_QWEN4_IQ3_XXS_FIXTURE = 'D:/Compact_Evidence/candle/runs/qwen4-iq3-xxs-20261206/fixture'
+$env:CANDLE_QWEN4_IQ3_XXS_ROW_FIXTURE = 'D:/Compact_Evidence/candle/runs/qwen4-iq3-xxs-row-20261206/fixture'
+$probe = 'path/to/scratch/iq3_xxs_row_fixture.exe'
+rustc --test --edition=2021 -D warnings -O --check-cfg 'cfg(test)' --check-cfg 'cfg(iq3_xxs_row)' --cfg iq3_xxs_row tools/qwen4/iq3_xxs_fixture.rs -o $probe
+& $probe --test-threads=1
+```
+
+## GGUF IQ3_S block fixture
+
+The same MIT-licensed ggml revision supplies the 512-entry IQ3_S codebook
+and the CPU `ggml_get_type_traits(21)->to_float` oracle. The configured
+block has its own pinned tensor offset and digest.
+[Codebook](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-common.h#L1052) ·
+[Decoder](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-quants.c#L2623) ·
+[Fixture hashes](D:/Compact_Evidence/candle/runs/qwen4-iq3-s-20261206/fixture/fixture.json).
+
+Add `--format iq3_s` to `tools/qwen4/iq3_xxs_fixture.py` to generate the
+IQ3_S fixture. Pass its retained `block.bin` with `--block` for offline
+generation.
+
+```powershell
+$env:CANDLE_QWEN4_IQ3_S_FIXTURE = 'D:/Compact_Evidence/candle/runs/qwen4-iq3-s-20261206/fixture'
+$probe = 'path/to/scratch/iq3_s_fixture.exe'
+rustc --test --edition=2021 -D warnings -O tools/qwen4/iq3_s_fixture.rs -o $probe
+& $probe --test-threads=1
+```
+
+## Packed IQ3_S CPU row fixture
+
+The pinned ggml Haswell DLL packs the same 512 fixed FP32 activations as
+the IQ3_XXS row fixture and calls the IQ3_S AVX2/FMA packed kernel. The
+Rust fixture checks the full row and both block results using the retained
+Q8_K bytes. Both kernels use the same eight-lane accumulation order. The
+IQ3_S result uses the unscaled horizontal sum.
+[Pinned packed kernel](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-cpu/arch/x86/quants.c#L3466) ·
+[Fixture hashes](D:/Compact_Evidence/candle/runs/qwen4-iq3-s-row-20261206/fixture/fixture.json).
+
+Use `tools/qwen4/iq3_xxs_row_fixture.py --format iq3_s` to regenerate the
+row fixture. Pass the last 110 bytes of `row.iq3_s` with `--second-block`
+for offline regeneration.
+
+```powershell
+$env:CANDLE_QWEN4_IQ3_S_FIXTURE = 'D:/Compact_Evidence/candle/runs/qwen4-iq3-s-20261206/fixture'
+$env:CANDLE_QWEN4_IQ3_S_ROW_FIXTURE = 'D:/Compact_Evidence/candle/runs/qwen4-iq3-s-row-20261206/fixture'
+$probe = 'path/to/scratch/iq3_s_row_fixture.exe'
+rustc --test --edition=2021 -D warnings -O --check-cfg 'cfg(test)' --check-cfg 'cfg(iq3_s_row)' --cfg iq3_s_row tools/qwen4/iq3_s_fixture.rs -o $probe
+& $probe --test-threads=1
+```
+
+## GGUF IQ2_S block fixture
+
+The pinned MIT-licensed ggml revision supplies the 1,024-entry IQ2_S
+codebook and the CPU `ggml_get_type_traits(22)->to_float` oracle. The
+codebook is retained as little-endian 64-bit words. Use `--format iq2_s`
+with `tools/qwen4/iq3_xxs_fixture.py` to capture the block and reference,
+and pass the retained `block.bin` with `--block` for offline regeneration.
+[Codebook](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-common.h#L758) ·
+[Decoder](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-quants.c#L2559) ·
+[Fixture hashes](D:/Compact_Evidence/candle/runs/qwen4-iq2-s-20261206/fixture/fixture.json).
+
+```powershell
+$env:CANDLE_QWEN4_IQ2_S_FIXTURE = 'D:/Compact_Evidence/candle/runs/qwen4-iq2-s-20261206/fixture'
+$probe = 'path/to/scratch/iq2_s_fixture.exe'
+rustc --test --edition=2021 -D warnings -O tools/qwen4/iq2_s_fixture.rs -o $probe
+& $probe --test-threads=1
+```
+
+## Packed IQ2_S CPU gate row fixture
+
+The pinned Haswell DLL packs 2,048 fixed activations once as Q8_K and
+produces the full gate-row result and eight isolated block results. The
+Rust fixture consumes the same packed bytes. It preserves the two scale
+nibbles per group, the eight-lane FMA order and the final one-eighth scale.
+[Pinned packed kernel](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-cpu/arch/x86/quants.c#L3157) ·
+[Fixture hashes](D:/Compact_Evidence/candle/runs/qwen4-iq2-s-row-20261206/fixture/fixture.json).
+
+Use `tools/qwen4/iq3_xxs_row_fixture.py --format iq2_s` to regenerate the
+fixture. Pass the last 574 bytes of `row.iq2_s` with `--remaining-blocks`
+for offline replay.
+
+```powershell
+$env:CANDLE_QWEN4_IQ2_S_FIXTURE = 'D:/Compact_Evidence/candle/runs/qwen4-iq2-s-20261206/fixture'
+$env:CANDLE_QWEN4_IQ2_S_ROW_FIXTURE = 'D:/Compact_Evidence/candle/runs/qwen4-iq2-s-row-20261206/fixture'
+$probe = 'path/to/scratch/iq2_s_row_fixture.exe'
+rustc --test --edition=2021 -D warnings -O --check-cfg 'cfg(test)' --check-cfg 'cfg(iq2_s_row)' --cfg iq2_s_row tools/qwen4/iq2_s_fixture.rs -o $probe
+& $probe --test-threads=1
+```
+
+## GGUF IQ2_XXS block fixture
+
+The pinned MIT-licensed ggml revision supplies the 256-entry IQ2_XXS
+codebook and the CPU `ggml_get_type_traits(16)->to_float` oracle. Use
+`--format iq2_xxs` with `tools/qwen4/iq3_xxs_fixture.py` to capture the
+block and reference. Pass the retained `block.bin` with `--block` for
+offline regeneration.
+[Codebook](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-common.h#L560) ·
+[Decoder](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-quants.c#L2504) ·
+[Fixture hashes](D:/Compact_Evidence/candle/runs/qwen4-iq2-xxs-20261206/fixture/fixture.json).
+
+```powershell
+$env:CANDLE_QWEN4_IQ2_XXS_FIXTURE = 'D:/Compact_Evidence/candle/runs/qwen4-iq2-xxs-20261206/fixture'
+$probe = 'path/to/scratch/iq2_xxs_fixture.exe'
+rustc --test --edition=2021 -D warnings -O tools/qwen4/iq2_xxs_fixture.rs -o $probe
+& $probe --test-threads=1
+```
+
+## Packed IQ2_XXS CPU gate row fixture
+
+The pinned Haswell DLL packs 2,048 fixed activations as Q8_K and
+produces the full row and each of the eight block results. The Rust
+fixture uses the retained packed bytes, reconstructs the eighth sign
+for each octet, and applies the ggml AVX2/FMA accumulation order and final
+one-eighth scale.
+[Pinned packed kernel](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-cpu/arch/x86/quants.c#L2742) ·
+[Fixture hashes](D:/Compact_Evidence/candle/runs/qwen4-iq2-xxs-row-20261206/fixture/fixture.json).
+
+Use `tools/qwen4/iq3_xxs_row_fixture.py --format iq2_xxs` to regenerate
+the fixture. Pass the last 462 bytes of `row.iq2_xxs` with
+`--remaining-blocks` for offline replay.
+
+```powershell
+$env:CANDLE_QWEN4_IQ2_XXS_FIXTURE = 'D:/Compact_Evidence/candle/runs/qwen4-iq2-xxs-20261206/fixture'
+$env:CANDLE_QWEN4_IQ2_XXS_ROW_FIXTURE = 'D:/Compact_Evidence/candle/runs/qwen4-iq2-xxs-row-20261206/fixture'
+$probe = 'path/to/scratch/iq2_xxs_row_fixture.exe'
+rustc --test --edition=2021 -D warnings -O --check-cfg 'cfg(test)' --check-cfg 'cfg(iq2_xxs_row)' --cfg iq2_xxs_row tools/qwen4/iq2_xxs_fixture.rs -o $probe
+& $probe --test-threads=1
+```
+
+## GGUF IQ2_XS block fixture
+
+The pinned MIT-licensed ggml revision supplies the 512-entry IQ2_XS
+codebook and the CPU `ggml_get_type_traits(17)->to_float` oracle. Use
+`--format iq2_xs` with `tools/qwen4/iq3_xxs_fixture.py` to capture the
+block and its oracle. Use the retained `block.bin` with `--block` for
+offline regeneration.
+[Codebook](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-common.h#L627) ·
+[Decoder](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-quants.c#L2532) ·
+[Fixture hashes](D:/Compact_Evidence/candle/runs/qwen4-iq2-xs-20261206/fixture/fixture.json).
+
+```powershell
+$env:CANDLE_QWEN4_IQ2_XS_FIXTURE = 'D:/Compact_Evidence/candle/runs/qwen4-iq2-xs-20261206/fixture'
+$probe = 'path/to/scratch/iq2_xs_fixture.exe'
+rustc --test --edition=2021 -D warnings -O tools/qwen4/iq2_xs_fixture.rs -o $probe
+& $probe --test-threads=1
+```
+
+## Packed IQ2_XS CPU gate row fixture
+
+The pinned Haswell DLL packs 2,048 fixed activations as Q8_K and evaluates
+the full row and each of the eight weight blocks. The Rust fixture shares
+the packed activations and reproduces the ggml AVX2/FMA reduction with two
+scale nibbles per group and a final one-eighth scale.
+[Pinned packed kernel](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-cpu/arch/x86/quants.c#L2860) ·
+[Fixture hashes](D:/Compact_Evidence/candle/runs/qwen4-iq2-xs-row-20261206/fixture/fixture.json).
+
+Use `tools/qwen4/iq3_xxs_row_fixture.py --format iq2_xs` to regenerate the
+fixture. Use the last 518 bytes of `row.iq2_xs` with `--remaining-blocks`
+for offline replay.
+
+```powershell
+$env:CANDLE_QWEN4_IQ2_XS_FIXTURE = 'D:/Compact_Evidence/candle/runs/qwen4-iq2-xs-20261206/fixture'
+$env:CANDLE_QWEN4_IQ2_XS_ROW_FIXTURE = 'D:/Compact_Evidence/candle/runs/qwen4-iq2-xs-row-20261206/fixture'
+$probe = 'path/to/scratch/iq2_xs_row_fixture.exe'
+rustc --test --edition=2021 -D warnings -O --check-cfg 'cfg(test)' --check-cfg 'cfg(iq2_xs_row)' --cfg iq2_xs_row tools/qwen4/iq2_xs_fixture.rs -o $probe
+& $probe --test-threads=1
+```
+
+## GGUF IQ1_M block fixture
+
+The pinned MIT-licensed ggml revision supplies the 2,048-entry shared
+IQ1_S codebook and the CPU `ggml_get_type_traits(29)->to_float` oracle
+for IQ1_M. Use `--format iq1_m` with `tools/qwen4/iq3_xxs_fixture.py` to
+capture the block and its oracle. Use the retained `block.bin` with
+`--block` for offline regeneration.
+[Codebook](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-common.h#L1135) ·
+[Decoder](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-quants.c#L2691) ·
+[Fixture hashes](D:/Compact_Evidence/candle/runs/qwen4-iq1-m-20261206/fixture/fixture.json).
+
+```powershell
+$env:CANDLE_QWEN4_IQ1_M_FIXTURE = 'D:/Compact_Evidence/candle/runs/qwen4-iq1-m-20261206/fixture'
+$probe = 'path/to/scratch/iq1_m_fixture.exe'
+rustc --test --edition=2021 -D warnings -O tools/qwen4/iq1_m_fixture.rs -o $probe
+& $probe --test-threads=1
+```
+
+## Packed IQ1_M CPU gate row fixture
+
+The pinned Haswell DLL packs 2,048 fixed activations once as Q8_K and
+evaluates the full row and each of the eight blocks. The Rust fixture
+preserves the separate grid and signed-delta FMA accumulators and combines
+them after the AVX2 horizontal reductions.
+[Pinned packed kernel](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-cpu/arch/x86/quants.c#L3795) ·
+[Fixture hashes](D:/Compact_Evidence/candle/runs/qwen4-iq1-m-row-20261206/fixture/fixture.json).
+
+Use `tools/qwen4/iq3_xxs_row_fixture.py --format iq1_m` to regenerate
+the fixture. Pass the last 392 bytes of `row.iq1_m` with
+`--remaining-blocks` for offline replay.
+
+```powershell
+$env:CANDLE_QWEN4_IQ1_M_FIXTURE = 'D:/Compact_Evidence/candle/runs/qwen4-iq1-m-20261206/fixture'
+$env:CANDLE_QWEN4_IQ1_M_ROW_FIXTURE = 'D:/Compact_Evidence/candle/runs/qwen4-iq1-m-row-20261206/fixture'
+$probe = 'path/to/scratch/iq1_m_row_fixture.exe'
+rustc --test --edition=2021 -D warnings -O --check-cfg 'cfg(test)' --check-cfg 'cfg(iq1_m_row)' --cfg iq1_m_row tools/qwen4/iq1_m_fixture.rs -o $probe
+& $probe --test-threads=1
+```
+
+## GGUF IQ4_XS block fixture
+
+The pinned MIT-licensed ggml revision supplies the 16-entry signed
+IQ4_NL codebook and the CPU `ggml_get_type_traits(23)->to_float` oracle
+for IQ4_XS. Use `--format iq4_xs` with
+`tools/qwen4/iq3_xxs_fixture.py` to capture the block and its oracle.
+Use the retained `block.bin` with `--block` for offline regeneration.
+[Codebook](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-common.h#L1120) ·
+[Decoder](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-quants.c#L2759) ·
+[Fixture hashes](D:/Compact_Evidence/candle/runs/qwen4-iq4-xs-20261206/fixture/fixture.json).
+
+```powershell
+$env:CANDLE_QWEN4_IQ4_XS_FIXTURE = 'D:/Compact_Evidence/candle/runs/qwen4-iq4-xs-20261206/fixture'
+$probe = 'path/to/scratch/iq4_xs_fixture.exe'
+rustc --test --edition=2021 -D warnings -O tools/qwen4/iq4_xs_fixture.rs -o $probe
+& $probe --test-threads=1
+```
+
+## Packed IQ4_XS CPU QKV gate row fixture
+
+The pinned Haswell DLL packs 2,048 fixed activations as Q8_K and evaluates
+the full row and each of the eight weight blocks. The Rust fixture uses
+the same packed bytes. It applies the signed 16-entry codebook and
+six-bit group scales before the ggml AVX2/FMA reduction.
+[Pinned packed kernel](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-cpu/arch/x86/quants.c#L4086) ·
+[Fixture hashes](D:/Compact_Evidence/candle/runs/qwen4-iq4-xs-row-20261206/fixture/fixture.json).
+
+Use `tools/qwen4/iq3_xxs_row_fixture.py --format iq4_xs` to regenerate the
+fixture. Use the last 952 bytes of `row.iq4_xs` with `--remaining-blocks`
+for offline replay.
+
+```powershell
+$env:CANDLE_QWEN4_IQ4_XS_FIXTURE = 'D:/Compact_Evidence/candle/runs/qwen4-iq4-xs-20261206/fixture'
+$env:CANDLE_QWEN4_IQ4_XS_ROW_FIXTURE = 'D:/Compact_Evidence/candle/runs/qwen4-iq4-xs-row-20261206/fixture'
+$probe = 'path/to/scratch/iq4_xs_row_fixture.exe'
+rustc --test --edition=2021 -D warnings -O --check-cfg 'cfg(test)' --check-cfg 'cfg(iq4_xs_row)' --cfg iq4_xs_row tools/qwen4/iq4_xs_fixture.rs -o $probe
+& $probe --test-threads=1
+```
+
 ## Eight-block GGUF prefix replay
 
 The optimized Windows replay starts at `3880cc39` with the local admission
@@ -496,4 +778,4 @@ variables enable the Rust test that checks all ten frozen prompt sequences,
 including the 36-ID publisher witness.
 
 ---
-AI-edited: 2026-12-05T22:03:48-05:00 | agent=Codex/root | task=docs | change=record exact GGUF CPU attention parity and its follow-up
+AI-edited: 2026-12-06 | agent=Codex/root | task=docs | change=record the packed ggml IQ4_XS QKV gate row oracle and replay

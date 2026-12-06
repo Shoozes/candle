@@ -1238,7 +1238,7 @@
       ]
     },
     "feature__qwen4": {
-      "description": "Qwen4-35B-A3B status, pinned metadata and PLE foundation. Use workflow__qwen4_upstream for discoveries and reference sources.",
+      "description": "Qwen4-35B-A3B status, pinned metadata and PLE foundation. Use workflow__qwen4_upstream for reference sources and workflow__qwen4_gguf_mixed_cpu for mixed-format admission.",
       "status": "active",
       "paths": [
         "candle-transformers/src/models/qwen4/mod.rs",
@@ -1265,7 +1265,6 @@
         "candle-transformers/src/models/qwen4/ple_tests.rs",
         "candle-transformers/src/models/qwen4/ngram.rs",
         "candle-transformers/src/models/qwen4/ple_rows.rs",
-        "docs/qwen4/STATUS.md",
         "docs/qwen4/SOURCES.md",
         "tests/fixtures/qwen4/README.md",
         "tests/fixtures/qwen4/ple-layer-golden.json",
@@ -1312,6 +1311,29 @@
         "candle-transformers/src/models/qwen4/gguf_qsa_tests.rs",
         "candle-transformers/src/models/qwen4/gguf_router.rs",
         "candle-transformers/src/models/qwen4/gguf_weight.rs"
+      ]
+    },
+    "workflow__qwen4_gguf_mixed_cpu": {
+      "description": "Qwen4 GSQ-RCO CPU admission plan, pinned inventory and seven Windows CPU block and packed-row fixtures. Use feature__qwen4 for the queue, workflow__qwen4_gguf_ple for split and table contracts, and the Qwen4 status for the released text entry point.",
+      "status": "active",
+      "paths": [
+        "docs/qwen4/CPU_ADMISSION.md",
+        "tools/qwen4/gguf_inventory.py",
+        "tools/qwen4/test_gguf_inventory.py",
+        "tools/lfm2_vl/reference/inspect_gguf_header.py",
+        "tools/qwen4/intake.py",
+        "tools/qwen4/iq3_xxs_fixture.py",
+        "tools/qwen4/iq3_xxs_row_fixture.py",
+        "tools/qwen4/iq1_m_fixture.rs",
+        "tools/qwen4/iq2_s_fixture.rs",
+        "tools/qwen4/iq2_xs_fixture.rs",
+        "tools/qwen4/iq2_xxs_fixture.rs",
+        "tools/qwen4/iq3_s_fixture.rs",
+        "tools/qwen4/iq3_xxs_fixture.rs",
+        "tools/qwen4/iq4_xs_fixture.rs",
+        "tools/qwen4/iq_fixture_dot.rs",
+        "tools/qwen4/iq_fixture_float.rs",
+        "tools/qwen4/iq_fixture_q8.rs"
       ]
     },
     "feature__qwen4_moe": {

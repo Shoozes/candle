@@ -43,7 +43,8 @@ VALUE_TYPES = {
     12: "f64",
 }
 
-# Numeric values follow ggml_type. Size entries are (elements per block, bytes).
+# Size entries are (elements per block, bytes). IQ layouts follow
+# llama.cpp 59b716523f1b. PTQ1_0 uses this fork's registered type.
 GGML_DTYPES = {
     0: ("F32", 1, 4),
     1: ("F16", 1, 2),
@@ -59,6 +60,14 @@ GGML_DTYPES = {
     13: ("Q5_K", 256, 176),
     14: ("Q6_K", 256, 210),
     15: ("Q8_K", 256, 292),
+    16: ("IQ2_XXS", 256, 66),
+    17: ("IQ2_XS", 256, 74),
+    18: ("IQ3_XXS", 256, 98),
+    20: ("IQ4_NL", 32, 18),
+    21: ("IQ3_S", 256, 110),
+    22: ("IQ2_S", 256, 82),
+    23: ("IQ4_XS", 256, 136),
+    29: ("IQ1_M", 256, 56),
     30: ("BF16", 1, 2),
     143: ("PTQ1_0", 128, 28),
 }
@@ -66,6 +75,10 @@ GGML_DTYPES = {
 
 class GgufHeaderError(ValueError):
     """Raised when a bounded prefix does not contain a valid GGUF header."""
+
+
+class IncompleteGgufHeader(GgufHeaderError):
+    """A longer prefix is needed to finish inspecting the header."""
 
 
 class _Reader:
@@ -84,7 +97,7 @@ class _Reader:
     def read(self, size: int) -> bytes:
         end = self.offset + size
         if size < 0 or end > self.limit:
-            raise GgufHeaderError(
+            raise IncompleteGgufHeader(
                 f"GGUF header prefix ended at byte {self.limit} while reading "
                 f"{size} bytes at offset {self.offset}"
             )
@@ -214,7 +227,16 @@ def _tensor_nbytes(shape: list[int], dtype_code: int) -> int | None:
     return element_count // block_size * type_size
 
 
-def _inspect_gguf_data(
+def _validate_limits(max_header_bytes: int, max_array_elements: int) -> None:
+    for label, value, maximum in (
+        ("header byte limit", max_header_bytes, MAX_HEADER_BYTES),
+        ("metadata array limit", max_array_elements, MAX_METADATA_ARRAY_ELEMENTS),
+    ):
+        if type(value) is not int or not 1 <= value <= maximum:
+            raise GgufHeaderError(f"GGUF {label} must be an integer in 1..{maximum}")
+
+
+def inspect_gguf_data(
     data: bytes | mmap.mmap,
     *,
     source_url: str | None = None,
@@ -224,6 +246,8 @@ def _inspect_gguf_data(
     max_header_bytes: int = MAX_PREFIX_BYTES,
     max_array_elements: int = MAX_ARRAY_ELEMENTS,
 ) -> dict[str, Any]:
+    """Inspect a bounded prefix already in memory, or a read-only mapped file."""
+    _validate_limits(max_header_bytes, max_array_elements)
     reader = _Reader(
         data,
         limit=max_header_bytes,
@@ -281,7 +305,7 @@ def _inspect_gguf_data(
     alignment = _alignment(metadata)
     tensor_data_offset = ((header_end + alignment - 1) // alignment) * alignment
     if tensor_data_offset > reader.limit:
-        raise GgufHeaderError(
+        raise IncompleteGgufHeader(
             f"GGUF tensor data offset {tensor_data_offset} exceeds bounded header "
             f"prefix {reader.limit}"
         )
@@ -349,12 +373,7 @@ def inspect_gguf_header(
 ) -> dict[str, Any]:
     """Return stable metadata from a bounded prefix or local full GGUF file."""
 
-    for label, value, maximum in (
-        ("header byte limit", max_header_bytes, MAX_HEADER_BYTES),
-        ("metadata array limit", max_array_elements, MAX_METADATA_ARRAY_ELEMENTS),
-    ):
-        if type(value) is not int or not 1 <= value <= maximum:
-            raise GgufHeaderError(f"GGUF {label} must be an integer in 1..{maximum}")
+    _validate_limits(max_header_bytes, max_array_elements)
     path = path.resolve()
     size = path.stat().st_size
     if size == 0 or (not full_file and size > max_header_bytes):
@@ -362,7 +381,7 @@ def inspect_gguf_header(
         maximum = "unbounded" if full_file else str(max_header_bytes)
         raise GgufHeaderError(f"{noun} size {size} is outside 1..{maximum} bytes")
     if not full_file:
-        return _inspect_gguf_data(
+        return inspect_gguf_data(
             path.read_bytes(),
             source_url=source_url,
             source_revision=source_revision,
@@ -374,7 +393,7 @@ def inspect_gguf_header(
     with path.open("rb") as handle, mmap.mmap(
         handle.fileno(), length=0, access=mmap.ACCESS_READ
     ) as data:
-        return _inspect_gguf_data(
+        return inspect_gguf_data(
             data,
             source_url=source_url,
             source_revision=source_revision,
