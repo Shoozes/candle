@@ -326,6 +326,19 @@ preserve the checked caches exactly. If residuals diverge, compare the
 first mismatching operation on identical inputs before changing the
 arithmetic. Whole-model logits, CUDA, vision and MTP have separate gates.
 
+### GGUF attention precision
+
+**Verified on Windows CPU:** Match pinned ggml RoPE rounding and masked reduction.
+Layer-27 parity, all final logits at 30 tokens, six-token logits and exact
+reset pass under 5 GiB with the local PLE repair. [Windows CPU proof](D:/Compact_Evidence/candle/runs/qwen4-long-prompt-parity-20261205/qsa-fix/verification.json).
+
+### Next CPU batch: Bind full GGUF source
+
+Isolate the full decoder and PLE changes on the published base. Done when
+a reviewed CPU source candidate reproduces six- and 30-token logits,
+routing and exact reset under 5 GiB. Keep CUDA on hold. Use fresh quality
+cases for any new compression candidate.
+
 ### Follow-on gates
 
 Prompt qualification uses an exclusive, complete logits capture. The Windows
@@ -385,7 +398,4 @@ result is never labeled one-bit storage without accounting for three states,
 scales, rotations, retained higher-precision tensors and container overhead.
 
 ---
-AI-edited: 2026-12-05 | agent=Codex/root | task=qwen4-gguf-layers4-7 | change=record verified Windows CPU layers 4-7
-AI-edited: 2026-12-05 | agent=Codex/root | task=qwen4-gguf-prefix | change=qualify the four-block Windows CPU prefix
-AI-edited: 2026-12-05 | agent=Codex/root | task=qwen4-gguf-ple | change=qualify packed PLE rows on the authenticated split
-AI-edited: 2026-12-05T02:20:59-05:00 | agent=Codex/root | task=qwen4-layer15-prefill | change=record focused arithmetic and frozen CPU results
+AI-edited: 2026-12-05T22:03:48-05:00 | agent=Codex/root | task=docs | change=record Qwen4 GGUF attention parity scope

@@ -377,8 +377,9 @@ fn rotate_gguf(input: &Tensor, cos: &Tensor, sin: &Tensor, rotary_width: usize) 
             for i in 0..half {
                 let x = head[i];
                 let y = head[i + half];
-                head[i] = x.mul_add(cos[i], -(y * sin[i]));
-                head[i + half] = x.mul_add(sin[i], y * cos[i]);
+                // The pinned ggml CPU rotation rounds the products before combining them.
+                head[i] = x * cos[i] - y * sin[i];
+                head[i + half] = x * sin[i] + y * cos[i];
             }
         }
     }
@@ -396,8 +397,11 @@ fn attend_gguf(
     let queries = query.flatten_all()?.to_vec1::<f32>()?;
     let keys = key.flatten_all()?.to_vec1::<f32>()?;
     let values = value.flatten_all()?.to_vec1::<f32>()?;
-    let mut probabilities = vec![0f32; visible];
-    let mut column = vec![0f32; visible];
+    // The padded ggml cache keeps partial rows in the AVX2 reduction. Masked
+    // slots make every later 32-position block neutral for softmax and the dot.
+    let reduction_width = visible.checked_next_multiple_of(32).ok_or_else(overflow)?;
+    let mut probabilities = vec![0f32; reduction_width];
+    let mut column = vec![0f32; reduction_width];
     let mut output = Vec::new();
     output
         .try_reserve_exact(queries.len())

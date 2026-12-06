@@ -193,3 +193,24 @@ fn qwen4_attention_rejected_continuation_preserves_selected_and_main_state() {
         vec(&control.kv.unwrap().value)
     );
 }
+
+#[test]
+fn gguf_rope_rounds_products_before_combining() -> Result<()> {
+    let input = Tensor::from_vec(vec![1.0000001f32, 1.0], (1, 1, 2), &Device::Cpu)?;
+    let cos = Tensor::new(&[[0.9999999f32; 2]], &Device::Cpu)?;
+    let sin = Tensor::new(&[[1.0f32; 2]], &Device::Cpu)?;
+    let rotated = rotate_gguf(&input, &cos, &sin, 2)?;
+    assert_eq!(rotated.flatten_all()?.to_vec1::<f32>()?, [0.0, 2.0]);
+    Ok(())
+}
+
+#[test]
+fn gguf_attention_reduces_partial_chunks_in_padded_lanes() -> Result<()> {
+    let query = Tensor::zeros((1, 1, 1), DType::F32, &Device::Cpu)?;
+    let key = Tensor::zeros((1, 5, 1), DType::F32, &Device::Cpu)?;
+    let value = Tensor::from_vec(vec![1e10f32, 1.0, 0.0, 0.0, -1e10], (1, 5, 1), &Device::Cpu)?;
+    let selected = [0, 1, 2, 3, 4];
+    let context = attend_gguf(&query, &key, &value, &selected, 5)?;
+    assert_eq!(context.to_vec1::<f32>()?, [0.2]);
+    Ok(())
+}

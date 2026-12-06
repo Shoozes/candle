@@ -80,10 +80,9 @@ per-head state update follow the pinned ggml CPU operations in
 `ggml-cpu/ops.cpp` and `vec.h`. The portable code retains Candle's existing
 cache layout and is covered by the Windows GGUF prefix replay.
 
-The GGUF main attention uses the pinned ggml IMRoPE FMA order for Q and K.
-It keeps selected keys at their causal positions for the FP32 masked
-softmax and value dot. This preserves the reduction order before Q8_0
-activation rounding at the output projection.
+GGUF attention rounds the IMRoPE products separately. It keeps causal
+slots and pads the reduction to 32 lanes, matching the pinned ggml CPU
+masked arithmetic before Q8_0 output projection rounding.
 
 The Candle implementation follows the pinned Transformers
 [`modeling_qwen4_moe.py`](https://github.com/huggingface/transformers/blob/c7dbc44b01662fbf53f9e39bd0ab1902f3e4a20c/src/transformers/models/qwen4_moe/modeling_qwen4_moe.py).
@@ -390,7 +389,4 @@ variables enable the Rust test that checks all ten frozen prompt sequences,
 including the 36-ID publisher witness.
 
 ---
-AI-edited: 2026-12-05 | agent=Codex/root | task=qwen4-gguf-layers4-7 | change=record verified Windows CPU layers 4-7
-AI-edited: 2026-12-05 | agent=Codex/root | task=qwen4-gguf-prefix | change=qualify the four-block Windows CPU prefix
-AI-edited: 2026-12-05 | agent=Codex/root | task=qwen4-gguf-ple | change=qualify packed PLE rows on the authenticated split
-AI-edited: 2026-12-04T12:23:27-05:00 | agent=Codex/root | task=docs | change=document mixed checkpoint admission and synthetic replay
+AI-edited: 2026-12-05T22:03:48-05:00 | agent=Codex/root | task=docs | change=record Qwen4 GGUF attention parity scope

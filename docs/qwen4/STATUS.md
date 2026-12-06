@@ -741,6 +741,14 @@ before the packed Q8_0 output. Whole-model logits and CUDA qualification
 remain open.
 [Windows CPU proof](D:/Compact_Evidence/candle/runs/qwen4-gguf-layers4-7-20261205/verification.json).
 
+### GGUF CPU attention precision
+
+Separate FP32 RoPE products and padded attention reduction restore exact
+layer-27 Q/K, context and output on the first 15 tokens. The local full
+decoder with the PLE repair matches all 248,320 final logits at 30 tokens
+(top ID 550), the six-token control and exact reset under 5 GiB.
+[Windows CPU proof](D:/Compact_Evidence/candle/runs/qwen4-long-prompt-parity-20261205/qsa-fix/verification.json).
+
 ## Reproduction
 
 From the repository root, with an explicitly chosen input directory:
@@ -778,7 +786,4 @@ reference fixtures exist. This queue does not consume another experiment's
 sealed execution allowance or rewrite earlier LFM/Qwen receipts.
 
 ---
-AI-edited: 2026-12-05 | agent=Codex/root | task=qwen4-gguf-layers4-7 | change=record verified Windows CPU layers 4-7
-AI-edited: 2026-12-05 | agent=Codex/root | task=qwen4-gguf-prefix | change=qualify the four-block Windows CPU prefix
-AI-edited: 2026-12-05 | agent=Codex/root | task=qwen4-gguf-ple | change=qualify packed PLE rows on the authenticated split
-AI-edited: 2026-12-05T04:48:29-05:00 | agent=Codex/root | task=qwen4-prompt-cpu | change=record bounded BF16 generation and native results
+AI-edited: 2026-12-05T22:03:48-05:00 | agent=Codex/root | task=docs | change=record Qwen4 GGUF attention parity scope
