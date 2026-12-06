@@ -516,7 +516,7 @@
       {
         "classification": "reuse_candle",
         "capability": "CPU text graph, BF16 layer repairs, tokenizer, cache and transactional reset",
-        "action": "Reuse the existing Candle model, serial, tokenizer, GDN, attention, MoE and PLE owners. Keep publisher traces as semantic acceptance and finish layer 29 plus the separate layer-15 split-tail trace."
+        "action": "Use the existing Candle model, serial, tokenizer, GDN, attention, MoE and PLE owners. See TODO.md for open CPU qualification and STATUS.md for retained publisher traces."
       },
       {
         "classification": "reuse_candle",
@@ -526,12 +526,12 @@
       {
         "classification": "reuse_candle",
         "capability": "Packed Q8 CPU projections",
-        "action": "Reuse Candle GGUF/QTensor readers and Qwen4 q8 bindings. The released serial session dispatches 40 Q8 shared-down matmuls per forward with temporary packing. Next qualify persisted packing, then expand to scale/role-bound routed experts and output."
+        "action": "Reuse Candle GGUF/QTensor readers and Qwen4 Q8 bindings. STATUS.md records the admitted persisted shared-down profiles for layers 38 and 39. Follow TODO.md for further packed profiles."
       },
       {
         "classification": "adapt_rust",
         "capability": "GGUF PLE hash metadata and layer binding",
-        "action": "The metadata-to-Layout adapter is implemented and tested. Next admit zero-based PLE layer IDs, convolution geometry and the actual split-directory IQ4_NL row tensor; keep table reads bounded."
+        "action": "The published split-directory PLE path uses the metadata-to-Layout adapter and bounded IQ4_NL row reads. See GGUF_CPU_REPLAY.md for the CPU reference replay."
       },
       {
         "classification": "adapt_rust",

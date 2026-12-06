@@ -187,9 +187,14 @@ foreach ($groupName in $defaultNames) {
 }
 
 [int64]$defaultBytes = 0
+$lfm2VlPrefix = [IO.Path]::GetFullPath((Join-Path $repoRoot 'docs/lfm2-vl')) + [IO.Path]::DirectorySeparatorChar
 foreach ($relative in $defaultPaths) {
-    $nativeRelative = $relative.Replace('/', [IO.Path]::DirectorySeparatorChar)
-    $defaultBytes += (Get-Item -LiteralPath (Join-Path -Path $repoRoot -ChildPath $nativeRelative)).Length
+    $nativeRelative = $relative.Trim().Replace('/', [IO.Path]::DirectorySeparatorChar)
+    $fullPath = [IO.Path]::GetFullPath((Join-Path -Path $repoRoot -ChildPath $nativeRelative))
+    if ($fullPath.StartsWith($lfm2VlPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        Fail-SummaryBank "LFM2.5-VL document '$relative' must use an on-demand route"
+    }
+    $defaultBytes += (Get-Item -LiteralPath $fullPath).Length
 }
 if ($defaultBytes -gt $maxBytes) {
     Fail-SummaryBank "default union is $([Math]::Ceiling($defaultBytes / 1KB)) KiB, above the $maxKilobytes KiB ceiling"

@@ -1,9 +1,13 @@
 # Qwen4 GGUF CPU replay
 
-Use the reviewed full GGUF source candidate on Candle `4731040d` and native
-Windows PowerShell 7 with Rust/Cargo 1.97.1 x64 MSVC, MSVC 14.44.35207 and
-SDK 10.0.26100.0. The retained candidate patch contains the source changes
-to apply to that base. [Candidate receipt](D:/Compact_Evidence/candle/runs/qwen4-gguf-contract-20261205/verification.json).
+The full GGUF CPU implementation is published at Candle `501c574c`
+(tree `a03bff3aa53816375221d75daa550a9febdc7566`). Run it from the
+original checkout with that runtime source and its pinned `Cargo.lock`.
+Use native Windows PowerShell 7, Rust/Cargo 1.97.1 x64 MSVC, MSVC
+14.44.35207 and SDK 10.0.26100.0.
+[Exact Windows CPU replay](D:/Compact_Evidence/candle/runs/qwen4-published-reference-replay-retry-20261206/verification.json)
+· [Historical full trace](D:/Compact_Evidence/candle/runs/qwen4-gguf-contract-20261205/verification.json)
+· [Published runtime source binding](D:/Compact_Evidence/candle/runs/qwen4-scoped-cpu-publish-20261206/publication-closeout.json).
 
 ## Inputs
 

@@ -2,17 +2,17 @@
 
 ## Scope and current state
 
-### Qwen4 source work (2026-12-04)
+### Qwen4 Windows CPU text
 
 [Qwen4-35B-A3B](../qwen4/STATUS.md) is selected under this overlay with its own
 model namespace and source pins. Tiny Windows CPU fixtures cover PLE hashing,
 bounded BF16 row reads, the PLE layer, gated residual, routed/shared MoE,
 Gated DeltaNet and selected attention. The four-layer synthetic text graph
 passed FP32 and BF16 parity, and native Rust encoding matched the ten
-released-tokenizer cases. The [focused queue](../qwen4/TODO.md) starts with
-the isolated layer-0 Gated DeltaNet CPU probe. Full-model CPU and GPU
-qualification
-remain open.
+released-tokenizer cases. The bounded released BF16 prompt path and one
+persisted packed Q8_0 projection have separate CPU proof. The full
+Q4_K_M GGUF CPU text path was published at `501c574c`.
+[Qwen4 proof and remaining scope](../qwen4/STATUS.md#current-boundary).
 
 ### Bonsai 2 2B PTQ1_0 CUDA
 

@@ -240,3 +240,75 @@ fn gguf_sparse_attention_preserves_positions_across_lane_boundary() -> Result<()
     );
     Ok(())
 }
+
+#[test]
+fn gguf_sparse_attention_distinguishes_heads_and_kv_banks_at_32_positions() -> Result<()> {
+    const WIDTH: usize = 4;
+    const BANKS: usize = 2;
+    const HEADS_PER_BANK: usize = 2;
+    let cpu = &Device::Cpu;
+    let query = Tensor::from_vec(
+        vec![
+            0.75f32, -0.5, 0.25, -1., -0.25, 0.875, 0.5, 0.125, 0.125, 0.5, -0.75, 0.25, -0.875,
+            -0.25, 0.375, 0.625,
+        ],
+        (BANKS, HEADS_PER_BANK, WIDTH),
+        cpu,
+    )?;
+    // Dense masked ggml AVX2 reference at 59b716523f1ba73be12a9f0f51eb4c072b7fa523.
+    let expected: [[u32; 16]; 3] = [
+        [
+            0x4b6abf2b, 0xbf3cee05, 0x400c6e24, 0xbed741e4, 0x4bab0af3, 0xbf9a035d, 0x3fe2fa0c,
+            0x3e8e2afe, 0xcbc00a49, 0x400ccb29, 0xbf809726, 0x3ef221d4, 0xcb9cd8f5, 0x4013a7da,
+            0xbfa31349, 0x3f8279d5,
+        ],
+        [
+            0x4b55d601, 0xbf0157c0, 0x3fe1e966, 0xbebe61b8, 0x4b8329c7, 0xbef89645, 0x3f3f6e58,
+            0x3e77e2a7, 0xcb9ce953, 0x3fb452a4, 0xbf34de54, 0x3f807bb4, 0xcb7f8b25, 0x3fbe2545,
+            0xbf6c07b8, 0x3fba5f05,
+        ],
+        [
+            0xbf9bc006, 0xbce7e4e0, 0x3fb860a4, 0xbd850030, 0xbf9327f4, 0x3da57fa0, 0x3f027cf4,
+            0x3f04af1d, 0x3fa466e7, 0x3f87ea82, 0xbe3933b2, 0x3f03408b, 0x3f387691, 0x3f9764b8,
+            0xbee5e8d3, 0x3f7a6acc,
+        ],
+    ];
+    let positions = [0u32, 1, 5, 13, 24, 30, 31, 32];
+    for (visible, expected) in (31..=33).zip(expected) {
+        let selected = &positions[..positions.partition_point(|&pos| (pos as usize) < visible)];
+        let mut keys = Vec::new();
+        let mut values = Vec::new();
+        for bank in 0..BANKS {
+            for &pos in selected {
+                let pos = pos as usize;
+                let key_row = if pos == 32 { 0 } else { pos };
+                for c in 0..WIDTH {
+                    let k = (key_row * (c + 3) + bank * 7 + c * 11) % 23;
+                    keys.push((2. * k as f32 - 21.) / 16.);
+                    // Equal scores at positions 0 and 32 cancel in channel 0
+                    // while the other channels distinguish heads and banks.
+                    let value = match (bank, pos, c) {
+                        (0, 0, 0) | (1, 32, 0) => 1.0e8,
+                        (0, 32, 0) | (1, 0, 0) => -1.0e8,
+                        _ => {
+                            let v = (pos * (c + 5) + bank * 13 + c * 9) % 29;
+                            (2. * v as f32 - 27.) / 8.
+                        }
+                    };
+                    values.push(value);
+                }
+            }
+        }
+        let kv_shape = (BANKS, selected.len(), WIDTH);
+        let key = Tensor::from_vec(keys, kv_shape, cpu)?;
+        let value = Tensor::from_vec(values, kv_shape, cpu)?;
+        let output = attend_gguf(&query, &key, &value, selected, visible)?;
+        let actual = output
+            .to_vec1::<f32>()?
+            .into_iter()
+            .map(f32::to_bits)
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected, "{visible} visible positions");
+    }
+    Ok(())
+}

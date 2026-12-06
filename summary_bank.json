@@ -319,10 +319,17 @@
       ]
     },
     "project_start": {
-      "description": "Small first load for project policy, product contract, current execution, status, and backlog. Load workflow__context_integrity for the route index. Load workflow__publication_provenance for publication manifests. Load workflow__fork_overlays for shared paths and cross-overlay ownership.",
+      "description": "Capability routing and project policy. Load the relevant owner group. Load workflow__context_integrity for the route index. Load workflow__publication_provenance for publication manifests.",
       "status": "active",
       "paths": [
         "AGENTS.md",
+        "docs/FORK_OVERLAYS.md"
+      ]
+    },
+    "workflow__lfm2_vl_start": {
+      "description": "LFM2.5-VL product specification, workflow, status and queue. Open for LFM2.5-VL work.",
+      "status": "active",
+      "paths": [
         "docs/lfm2-vl/SPEC.md",
         "docs/lfm2-vl/START_HERE.md",
         "docs/lfm2-vl/STATUS.md",

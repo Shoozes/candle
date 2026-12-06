@@ -36,7 +36,7 @@ class EvalPacketTests(unittest.TestCase):
         digest = write_json(self.packet_path, {
             "schema": "candle.qwen4.compression-eval.v1",
             "assets": {"model_revision": "test", "vocab_sha256": "test"},
-            "teacher": {"total_context_positions": 32, "job_bytes": self.small_job},
+            "teacher": {"total_context_positions": 32, "cache_chunk_tokens": 5, "job_bytes": self.small_job},
             "splits": {
                 split: {"path": f"{split}.json", "sha256": split_digest, "ids": ids},
                 other_split: {"path": f"{other_split}.json", "sha256": "missing", "ids": ["isolated"]},
@@ -60,6 +60,7 @@ class EvalPacketTests(unittest.TestCase):
             "stop_token": None, "stop_reason": "max_new_tokens", "text": text,
             "gguf_q4_k_m": not teacher, "persisted_q8_shared_down": False,
             "packed_shared_down_matmuls": 0, "logits_sha256": [grade.sha256(row) for row in rows],
+            "gguf_profile": {"memory_plan": {"max_chunk_tokens": 5}},
         }
         # Native capture JSON is one line followed by the runner's terminal log.
         log = stem.with_suffix(".log")
@@ -70,7 +71,34 @@ class EvalPacketTests(unittest.TestCase):
             "job_processes": {"active_after_wait": []},
             "limits": {"job_memory_bytes": self.small_job},
             "peak_job_memory_bytes": 10,
+            "command_executable": "qwen4.exe",
         })
+
+    def runner_receipt(self, packet_digest, split, folder, **profile):
+        identity = {
+            "format": "q4_k_m", "source_tree": "a" * 40, "binary_sha256": "b" * 64,
+            "asset_pins_sha256": "c" * 64, "executable_name": "qwen4.exe",
+            "context_limit": 32, "prefill_chunk_tokens": 5, **profile,
+        }
+        identity_sha = grade.candidate_identity_digest(identity)
+        observed = {}
+        for log in folder.glob("*.log"):
+            observed[log.stem] = {
+                "identity_sha256": identity_sha,
+                "log_sha256": grade.sha256(log.read_bytes()),
+                "job_sha256": grade.sha256(log.with_suffix(".job.json").read_bytes()),
+                "logits_sha256": grade.sha256(log.with_suffix(".f32").read_bytes()),
+            }
+        return {"schema": "candle.qwen4.candidate-run.v1", "packet_sha256": packet_digest,
+                "split": split, "identity": identity, "cases": observed}
+
+    def grade_candidate(self, digest, split, folder, teacher_digest, receipt=None):
+        runner = self.root / "runner.json"
+        if receipt is None:
+            receipt = self.runner_receipt(digest, split, folder)
+        runner_digest = write_json(runner, receipt)
+        return grade.evaluate(self.packet_path, digest, split, folder, teacher_digest,
+                              runner_path=runner, runner_digest=runner_digest)
 
     def test_calibration_never_opens_holdout(self):
         digest = self.packet("calibration", ["cal-color"])
@@ -93,13 +121,13 @@ class EvalPacketTests(unittest.TestCase):
         teacher_digest = write_json(self.root / "holdout-teacher.json", teacher)
         with self.assertRaisesRegex(ValueError, "teacher captures differ"):
             grade.evaluate(self.packet_path, digest, "holdout", candidate, "wrong")
-        result = grade.evaluate(self.packet_path, digest, "holdout", candidate, teacher_digest)
+        result = self.grade_candidate(digest, "holdout", candidate, teacher_digest)
         self.assertFalse(result["holdout_pass"])
         self.assertEqual(result["regressions"], [names[0]])
         self.assertEqual(len(result["cases"][names[0]]["common_history"]), 1)
         self.assertEqual(len(result["cases"][names[1]]["common_history"]), 2)
         self.capture(candidate, names[0], teacher=False)
-        corrected = grade.evaluate(self.packet_path, digest, "holdout", candidate, teacher_digest)
+        corrected = self.grade_candidate(digest, "holdout", candidate, teacher_digest)
         self.assertTrue(corrected["holdout_pass"])
         self.assertEqual(corrected["candidate_profile"], {"format": "q4_k_m"})
 
@@ -149,17 +177,22 @@ class EvalPacketTests(unittest.TestCase):
             with self.subTest(gguf=gguf, persisted=persisted, dispatches=dispatches):
                 capture = dict(template, gguf_q4_k_m=gguf, persisted_q8_shared_down=persisted,
                                packed_shared_down_matmuls=dispatches)
+                profile = {}
+                if persisted and not gguf:
+                    capture["persisted_q8_layer_bytes"] = {"39": 1_114_112}
+                    profile = {"format": "persisted_q8", "layer_bytes": {"39": 1_114_112}}
                 path.write_text(json.dumps(capture) + "\n", encoding="utf-8")
+                runner = self.runner_receipt(digest, "calibration", packed, **profile)
                 if admitted:
-                    result = grade.evaluate(self.packet_path, digest, "calibration", packed, teacher_digest)
+                    result = self.grade_candidate(digest, "calibration", packed, teacher_digest, runner)
                     self.assertEqual(result["candidate_correct"], 1)
                     expected = {"format": "q4_k_m"} if gguf else {
-                        "format": "persisted_q8", "layer_bytes": None,
+                        "format": "persisted_q8", "layer_bytes": {"39": 1_114_112},
                     }
                     self.assertEqual(result["candidate_profile"], expected)
                 else:
                     with self.assertRaisesRegex(ValueError, "candidate capture is not a qualified packed mode"):
-                        grade.evaluate(self.packet_path, digest, "calibration", packed, teacher_digest)
+                        self.grade_candidate(digest, "calibration", packed, teacher_digest, runner)
 
     def test_holdout_rejects_mixed_packed_profiles(self):
         names = ["held-first", "held-second"]
@@ -180,19 +213,22 @@ class EvalPacketTests(unittest.TestCase):
                       "persisted_q8_layer_bytes": {"38": 1_114_112, "39": 1_114_112}}
 
         for first, second in (({}, one_layer), (one_layer, {}), (one_layer, two_layers),
-                              (legacy, one_layer), (two_layers, two_layers)):
+                              (one_layer, legacy), (one_layer, one_layer), (two_layers, two_layers)):
             with self.subTest(first=first, second=second):
                 for (path, capture), profile in zip(logs, (first, second), strict=True):
                     path.write_text(json.dumps({**capture, **profile}) + "\n", encoding="utf-8")
+                profile = ({"format": "persisted_q8", "layer_bytes": first["persisted_q8_layer_bytes"]}
+                           if first else {})
+                runner = self.runner_receipt(digest, "holdout", candidate, **profile)
                 if first == second:
-                    verdict = grade.evaluate(self.packet_path, digest, "holdout", candidate, teacher_digest)
+                    verdict = self.grade_candidate(digest, "holdout", candidate, teacher_digest, runner)
                     self.assertTrue(verdict["holdout_pass"])
                     self.assertEqual(verdict["candidate_profile"], {
-                        "format": "persisted_q8", "layer_bytes": two_layers["persisted_q8_layer_bytes"],
+                        "format": "persisted_q8", "layer_bytes": first["persisted_q8_layer_bytes"],
                     })
                 else:
-                    with self.assertRaisesRegex(ValueError, "held-second: candidate profile differs within holdout"):
-                        grade.evaluate(self.packet_path, digest, "holdout", candidate, teacher_digest)
+                    with self.assertRaisesRegex(ValueError, "held-second: .*differ.* from the runner profile"):
+                        self.grade_candidate(digest, "holdout", candidate, teacher_digest, runner)
 
     def test_q8_declared_layers_must_match_native_dispatches(self):
         digest = self.packet("calibration", ["cal-color"])
@@ -207,8 +243,10 @@ class EvalPacketTests(unittest.TestCase):
                        packed_shared_down_matmuls=2,
                        persisted_q8_layer_bytes={"38": 1_114_112, "39": 1_114_112})
         path.write_text(json.dumps(capture) + "\n", encoding="utf-8")
+        runner = self.runner_receipt(digest, "calibration", candidate, format="persisted_q8",
+                                     layer_bytes=capture["persisted_q8_layer_bytes"])
         with self.assertRaisesRegex(ValueError, "packed dispatch count differs"):
-            grade.evaluate(self.packet_path, digest, "calibration", candidate, teacher_digest)
+            self.grade_candidate(digest, "calibration", candidate, teacher_digest, runner)
 
     def test_legacy_single_layer_q8_predates_the_gguf_flag(self):
         digest = self.packet("calibration", ["cal-color"])
@@ -222,12 +260,89 @@ class EvalPacketTests(unittest.TestCase):
         del capture["gguf_q4_k_m"]
         capture.update(persisted_q8_shared_down=True, packed_shared_down_matmuls=2)
         path.write_text(json.dumps(capture) + "\n", encoding="utf-8")
-        verdict = grade.evaluate(self.packet_path, digest, "calibration", candidate, teacher_digest)
-        self.assertEqual(verdict["candidate_profile"], {"format": "persisted_q8", "layer_bytes": None})
+        case = {"id": "cal-color", "max_new_tokens": 2, "expected": "blue", "rule": "word"}
+        result, _ = grade.read_capture(candidate, case, [0], 32, self.small_job, teacher=False)
+        self.assertEqual(result["candidate_profile"], {"format": "persisted_q8", "layer_bytes": None})
+        runner = self.runner_receipt(digest, "calibration", candidate, format="persisted_q8",
+                                     layer_bytes={"39": 1_114_112})
+        with self.assertRaisesRegex(ValueError, "layers differ from the runner profile"):
+            self.grade_candidate(digest, "calibration", candidate, teacher_digest, runner)
         capture["persisted_q8_layer_bytes"] = {"39": 1_114_112}
         path.write_text(json.dumps(capture) + "\n", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "candidate capture is not a qualified packed mode"):
+            self.grade_candidate(digest, "calibration", candidate, teacher_digest, runner)
+
+    def test_impossible_layer_maps_refuse_even_with_matching_dispatches(self):
+        digest = self.packet("holdout", ["held-one", "held-two"])
+        candidate = self.root / "candidate"
+        names = ["held-one", "held-two"]
+        for name in names:
+            self.capture(self.root / "holdout", name)
+            self.capture(candidate, name, teacher=False)
+        teacher = grade.evaluate(self.packet_path, digest, "holdout")
+        teacher_digest = write_json(self.root / "holdout-teacher.json", teacher)
+        for layers in ({"999": 1}, {"38": 1_114_112}, {"39": 1}, {"39": True},
+                       {"39": 1_114_112.0}, {"39": "1114112"}, {"039": 1_114_112}):
+            with self.subTest(layers=layers):
+                for name in names:
+                    log = candidate / f"{name}.log"
+                    row = json.loads(log.read_text().splitlines()[0])
+                    row.update(gguf_q4_k_m=False, persisted_q8_shared_down=True,
+                               packed_shared_down_matmuls=2, persisted_q8_layer_bytes=layers)
+                    log.write_text(json.dumps(row) + "\n", encoding="utf-8")
+                for declared in ({"39": 1_114_112}, layers):
+                    runner = self.runner_receipt(digest, "holdout", candidate, format="persisted_q8",
+                                                 layer_bytes=declared)
+                    with self.assertRaisesRegex(ValueError, "unsupported .*layer|Unsupported .*layer"):
+                        self.grade_candidate(digest, "holdout", candidate, teacher_digest, runner)
+
+    def test_runner_freezes_case_asset_build_and_capture_identity(self):
+        digest = self.packet("holdout", ["held-one", "held-two"])
+        candidate = self.root / "candidate"
+        for name in ["held-one", "held-two"]:
+            self.capture(self.root / "holdout", name)
+            self.capture(candidate, name, teacher=False)
+        teacher = grade.evaluate(self.packet_path, digest, "holdout")
+        teacher_digest = write_json(self.root / "holdout-teacher.json", teacher)
+        runner = self.runner_receipt(digest, "holdout", candidate)
+        verdict = self.grade_candidate(digest, "holdout", candidate, teacher_digest, runner)
+        self.assertTrue(verdict["holdout_pass"])
+        self.assertEqual(verdict["candidate_identity"], runner["identity"])
+        for key, changed in (("asset_pins_sha256", "f" * 64), ("binary_sha256", "e" * 64),
+                             ("source_tree", "d" * 40), ("prefill_chunk_tokens", 4)):
+            modified = {**runner, "identity": {**runner["identity"], key: changed}}
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "identity differs|chunk size differs"):
+                self.grade_candidate(digest, "holdout", candidate, teacher_digest, modified)
+        self.capture(candidate, "held-two", text="red", teacher=False)
+        with self.assertRaisesRegex(ValueError, "capture bytes differ"):
+            self.grade_candidate(digest, "holdout", candidate, teacher_digest, runner)
+        path = self.root / "runner.json"
+        with self.assertRaisesRegex(ValueError, "runner receipt digest differs"):
+            grade.evaluate(self.packet_path, digest, "holdout", candidate, teacher_digest,
+                           runner_path=path, runner_digest="0" * 64)
+
+    def test_historical_replay_requires_frozen_verdict_and_cannot_grade_new_pass(self):
+        digest = self.packet("calibration", ["cal-color"])
+        candidate = self.root / "candidate"
+        self.capture(self.root / "calibration", "cal-color")
+        self.capture(candidate, "cal-color", teacher=False)
+        teacher = grade.evaluate(self.packet_path, digest, "calibration")
+        teacher_digest = write_json(self.root / "calibration-teacher.json", teacher)
+        with self.assertRaisesRegex(ValueError, "explicit historical replay"):
             grade.evaluate(self.packet_path, digest, "calibration", candidate, teacher_digest)
+        archived = self.grade_candidate(digest, "calibration", candidate, teacher_digest)
+        archived["schema"] = "candle.qwen4.candidate-eval.v1"
+        for key in ("candidate_receipt_sha256", "candidate_identity", "candidate_profile"):
+            archived.pop(key)
+        path = self.root / "archive.json"
+        archive_sha = write_json(path, archived)
+        legacy = dict(legacy_path=path, legacy_digest=archive_sha)
+        report = grade.evaluate(self.packet_path, digest, "calibration", candidate, teacher_digest, **legacy)
+        self.assertNotIn("holdout_pass", report)
+        self.assertEqual(report["historical_verdict"], archived)
+        self.capture(candidate, "cal-color", text="red", teacher=False)
+        with self.assertRaisesRegex(ValueError, "Historical verdict does not match"):
+            grade.evaluate(self.packet_path, digest, "calibration", candidate, teacher_digest, **legacy)
 
 
 if __name__ == "__main__":

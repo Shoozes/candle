@@ -19,15 +19,15 @@ profiles. [Persisted Q8 qualification](#persisted-layers-38-and-39-shared-down-o
 The released Q4_K_M Windows CPU prefix through zero-based block 7 shipped
 at `3880cc39`. The six-token replay matched pinned ggml on `6`, `5+1`, and
 `3+2+1`. [Published GGUF qualification](#released-gguf-layers-47-on-windows-cpu).
-The local authenticated Windows CPU decoder reaches block 39 with the
+The authenticated Windows CPU decoder published at `501c574c` reaches
+block 39 with the
 same three schedules. It preserves zero-read context refusal and exact
 rollback, continuation and reset in the 40-block prefix.
-[Local decoder proof](#forty-block-gguf-cpu-decoder).
+[Decoder proof and source scope](#integrated-gguf-decoder-and-ple).
 The isolated [layer-11 QSA proof](#released-qsa-selection-limit) also
 matched ggml selection membership and decode output through 2,052 tokens.
-The local Q4_K_M CPU text path also matches the pinned final vocabulary
-rows and supports bounded prompt generation through the qwen4 example.
-[Local text qualification](#bounded-gguf-cpu-prompt-to-answer).
+The published Q4_K_M CPU text path supports bounded prompt generation
+through the qwen4 example. [Text qualification](#bounded-gguf-cpu-prompt-to-answer).
 The CPU context profile reaches 256 positions on the tested host.
 [Context qualification](#windows-cpu-gguf-context-profile). CUDA remains on hold.
 
@@ -952,10 +952,29 @@ least the teacher's total correct count. The pilot requires a teacher
 floor of two held-out successes. This packet meets that floor.
 [Frozen packet](D:/Compact_Evidence/candle/runs/qwen4-compression-eval-20261205/packet.json), [Verification](D:/Compact_Evidence/candle/runs/qwen4-compression-eval-20261205/verification.json).
 
-Pass the packet digest, candidate capture directory and sealed teacher
-digest. Each verdict records one packed profile and refuses mixed
-modes or Q8 layer maps. Calibration is the default split.
-[Profile tests and archived replays](D:/Compact_Evidence/candle/runs/qwen4-eval-profile-binding-20261206/verification.json).
+Calibration is the default split. For candidate grading, pass the capture
+directory, sealed teacher digest and the runner receipt and digest via
+`--candidate-receipt` and `--candidate-receipt-sha256`. The runner records
+one `candle.qwen4.candidate-run.v1` object with `packet_sha256`, `split`,
+`identity`, and `cases` keyed by the case IDs in that split.
+
+- Freeze the identity before the split runs. Record `format` (`q4_k_m`
+  or `persisted_q8`), `source_tree`, `binary_sha256`, `executable_name`,
+  `asset_pins_sha256`, `context_limit`, and `prefill_chunk_tokens`. For
+  persisted Q8, include `layer_bytes` for layer 39 alone or layers 38 and
+  39 together. Both use 1,114,112 packed bytes per layer.
+- Verify the executable and existing runtime asset pins in the capture
+  runner. Hash the exact asset-pin evidence used by that runner. Record
+  each case's verified `identity_sha256` using
+  `candidate_identity_digest`, plus the SHA-256s of the native log,
+  logits, and Job record under `log_sha256`, `logits_sha256`, and
+  `job_sha256`. Seal the complete receipt before passing it to the grader.
+  The grader compares these observations with the frozen identity and
+  reads the actual capture bytes. Source, build and asset attestations
+  depend on the trusted capture runner.
+- To reproduce an archived v1 verdict, use `--legacy-verdict` and
+  `--legacy-verdict-sha256` with its original inputs. The replay returns
+  a historical receipt and preserves the archived decision.
 
 ```powershell
 python -B tools/qwen4/eval_packet.py --packet "D:/Compact_Evidence/candle/runs/qwen4-compression-eval-20261205/packet.json" --packet-sha256 86f19a3036ca8764b001e0c7bff6e55278c177affa800463bee8d39d4b258a60
@@ -989,12 +1008,54 @@ and 2/4 Q4_K_M. BF16 missed the teacher floor.
 Short-answer arithmetic held-out scored 4/4 BF16 and 4/4 Q4_K_M.
 [CPU proof](D:/Compact_Evidence/candle/runs/qwen4-short-answer-quality-20261206/verification.json).
 
+### Sealed short-answer CPU compression comparison
+
+A fresh two-case calibration and four-case holdout used the same
+32-position Windows CPU profile, pinned tokenizer, and 5 GiB Job cap.
+Both BF16 receipts were sealed before either candidate ran. The executable
+was built from runtime tree `8d27b337`, whose runtime source and lock match
+published `501c574c`. Candidate runner receipts bind the exact source,
+executable, asset pins and capture bytes.
+
+| Profile | Calibration | Holdout | Model inputs (GiB) | Peak Job (GiB) | Load / prefill / decode (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| BF16 | 1/2 | 3/4 | 105.842 | 3.053 | 294.4 / 543.0 / 49.3 |
+| Persisted Q8 shared down, layers 38 and 39 | 1/2 | 3/4 | 105.846 | 3.059 | 298.4 / 545.7 / 49.9 |
+| Q4_K_M | 1/2 | 3/4 | 30.638 | 3.119 | 106.6 / 26.2 / 1.3 |
+
+Times sum six independent process starts. The Q8 profile used 2,228,224
+packed projection bytes and still needed all BF16 shards. Both candidates
+preserved all three BF16-correct holdout cases. The temperature-choice
+case failed for all three profiles. Q4_K_M required the least storage and
+time in this packet. The earlier failed holdout still stands at its recorded
+profile. The released loader currently admits the pinned Q4_K_M split.
+[Teacher seal, verdicts and 18 Windows Jobs](D:/Compact_Evidence/candle/runs/qwen4-admitted-compression-20261206/verification.json).
+
 ### Integrated GGUF decoder and PLE
 
-The local candidate matches all 36 vocabulary rows and 1,440 expert routes
-against pinned ggml, including weights and reset. Zero-read admission,
-late layer-39 refusal and refusal after finite logits preserve session state
-and continuation. [Replay and proof](GGUF_CPU_REPLAY.md).
+The published `501c574c` build matches all 36 vocabulary rows and 1,440
+ordered expert routes against pinned ggml on both the first and reset replays.
+It passed zero-read admission, layer-39 refusal and continuation, and refusal
+after finite logits. The separate layers 4–7 control passed all three chunk
+schedules. The full replay peaked at 3.08 GiB under the 5 GiB cap.
+[Exact Windows CPU receipt](D:/Compact_Evidence/candle/runs/qwen4-published-reference-replay-retry-20261206/verification.json).
+
+The bounded generation, context and short-answer holdout receipts use tree
+`8d27b337`, whose runtime source and lock match published `501c574c`.
+[Replay and proof](GGUF_CPU_REPLAY.md)
+· [Bounded Windows qualification](D:/Compact_Evidence/candle/runs/qwen4-scoped-cpu-candidate-win-20261206/closeout.json).
+
+### Sparse attention at the 32-position boundary
+
+A model-free fixture uses asymmetric nonzero Q/K/V with two KV banks and
+two distinct queries per bank. Every output bit at visible lengths 31,
+32 and 33 matches the independently run, pinned ggml AVX2 reference.
+Compared with the 79-test starting Qwen4 suite, it adds detection of swapped
+queries within a bank, a wrong key bank, loss of position 32 at length 33,
+and missing score scaling. Four other faults already failed the starting
+suite. The final source retains only the fixture, and its 80 model-free
+Qwen4 tests passed on Windows.
+[Oracle, mutation results and native receipts](D:/Compact_Evidence/candle/runs/qwen4-sparse-attention-regression-20261206/native/verification.json).
 
 ## Reproduction
 
@@ -1039,4 +1100,4 @@ reference fixtures exist. This queue does not consume another experiment's
 sealed execution allowance or rewrite earlier LFM/Qwen receipts.
 
 ---
-AI-edited: 2026-12-06 | agent=Codex/root | task=docs | change=record profile-bound compression grading
+AI-edited: 2026-12-06 | agent=Codex/root | task=docs | change=record qualified Qwen4 CPU replay, grading and sparse attention

@@ -18,7 +18,9 @@ VOCAB = 248320
 STOP_IDS = (248044, 248046)
 METADATA_BYTES = 256 * 1024
 SPLITS = ("calibration", "holdout")
-Q8_PREFILL_CHUNK = 5
+PREFILL_CHUNK = 5
+Q8_LAYER_BYTES = 1_114_112
+CAPTURE_DIGESTS = ("log_sha256", "logits_sha256", "job_sha256")
 
 
 def json_value(raw):
@@ -70,24 +72,26 @@ def normalized(text, rule):
     return text.casefold().removesuffix(".")
 
 
+def q8_layers(value):
+    return (isinstance(value, dict) and set(value) in ({"39"}, {"38", "39"})
+            and all(type(size) is int and size == Q8_LAYER_BYTES for size in value.values()))
+
+
 def q8_profile(capture, prompt_tokens, decision_count, stem):
     # Earlier single-layer captures reported dispatches without a layer map.
     # Keep those receipts replayable without equating them with an explicit map.
     layer_bytes = None
     if "persisted_q8_layer_bytes" in capture:
         layer_bytes = capture["persisted_q8_layer_bytes"]
-        require(isinstance(layer_bytes, dict) and layer_bytes
-                and all(re.fullmatch(r"0|[1-9][0-9]*", layer)
-                        and type(size) is int and size > 0 for layer, size in layer_bytes.items()),
-                f"{stem}: invalid persisted Q8 layer byte map")
+        require(q8_layers(layer_bytes), f"{stem}: unsupported persisted Q8 layer byte map")
     layers = 1 if layer_bytes is None else len(layer_bytes)
-    forwards = (prompt_tokens + Q8_PREFILL_CHUNK - 1) // Q8_PREFILL_CHUNK + decision_count - 1
+    forwards = (prompt_tokens + PREFILL_CHUNK - 1) // PREFILL_CHUNK + decision_count - 1
     require(capture["packed_shared_down_matmuls"] == layers * forwards,
             f"{stem}: packed dispatch count differs from the persisted Q8 profile")
     return {"format": "persisted_q8", "layer_bytes": layer_bytes}
 
 
-def read_capture(directory, case, prompt_ids, context, job_bytes, *, teacher):
+def read_capture(directory, case, prompt_ids, context, job_bytes, *, teacher, runner=None):
     stem = directory / case["id"]
     log_raw = read_bounded(stem.with_suffix(".log"), METADATA_BYTES)
     reports = [json_value(line) for line in log_raw.decode("utf-8-sig").splitlines()
@@ -114,6 +118,14 @@ def read_capture(directory, case, prompt_ids, context, job_bytes, *, teacher):
         require((persisted is False and gguf is True and dispatches == 0)
                 or (persisted is True and gguf is False and dispatches > 0),
                 f"{stem}: candidate capture is not a qualified packed mode")
+        if runner is not None:
+            admitted = runner["identity"]
+            mode = "q4_k_m" if gguf else "persisted_q8"
+            require(mode == admitted["format"], f"{stem}: format differs from the runner profile")
+            if gguf:
+                require(capture["gguf_profile"]["memory_plan"]["max_chunk_tokens"]
+                        == admitted["prefill_chunk_tokens"],
+                        f"{stem}: runtime chunk limit differs from the runner profile")
     if persisted is False:
         require("persisted_q8_layer_bytes" not in capture,
                 f"{stem}: persisted Q8 layer bytes reported without a packed sidecar")
@@ -161,10 +173,61 @@ def read_capture(directory, case, prompt_ids, context, job_bytes, *, teacher):
         "peak_job_memory_bytes": job["peak_job_memory_bytes"],
     }
     if not teacher:
-        evidence["candidate_profile"] = (
+        profile = (
             {"format": "q4_k_m"} if gguf else q8_profile(capture, len(prompt_ids), len(decisions), stem)
         )
+        if runner is not None:
+            require(not persisted or profile["layer_bytes"] == admitted["layer_bytes"],
+                    f"{stem}: persisted Q8 layers differ from the runner profile")
+            observed = runner["cases"][case["id"]]
+            require(job.get("command_executable") == admitted["executable_name"],
+                    f"{stem}: Job executable differs from the runner profile")
+            require(all(evidence[key] == observed[key] for key in CAPTURE_DIGESTS),
+                    f"{stem}: capture bytes differ from the runner receipt")
+        evidence["candidate_profile"] = profile
     return evidence, rows
+
+
+def sealed_json(path, digest, label):
+    raw = read_bounded(path, METADATA_BYTES)
+    require(sha256(raw) == digest, f"{label} digest differs")
+    return json_value(raw)
+
+
+def candidate_identity_digest(identity):
+    return sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode())
+
+
+def candidate_receipt(path, digest, packet_digest, split, cases, context, bounds):
+    receipt = sealed_json(path, digest, "Candidate runner receipt")
+    require(receipt["schema"] == "candle.qwen4.candidate-run.v1"
+            and receipt["packet_sha256"] == packet_digest and receipt["split"] == split,
+            "Candidate runner receipt is for a different packet or split")
+    identity = receipt["identity"]
+    mode = identity["format"]
+    require(mode in ("q4_k_m", "persisted_q8"), "Unsupported candidate format")
+    require(q8_layers(identity.get("layer_bytes")) if mode == "persisted_q8"
+            else "layer_bytes" not in identity, "Unsupported candidate layer profile")
+    require(type(identity["context_limit"]) is int and identity["context_limit"] == context
+            and type(identity["prefill_chunk_tokens"]) is int
+            and identity["prefill_chunk_tokens"] == min(PREFILL_CHUNK, context)
+            and bounds.get("cache_chunk_tokens") == PREFILL_CHUNK,
+            "Candidate context or chunk size differs from the frozen packet")
+    for key, width in (("source_tree", 40), ("binary_sha256", 64), ("asset_pins_sha256", 64)):
+        value = identity[key]
+        require(isinstance(value, str) and re.fullmatch(rf"[0-9a-f]{{{width}}}", value),
+                f"Invalid candidate {key}")
+    executable = identity["executable_name"]
+    require(isinstance(executable, str) and re.fullmatch(r"[A-Za-z0-9_.-]+\.exe", executable),
+            "Invalid candidate executable name")
+    identity_sha256 = candidate_identity_digest(identity)
+    observed = receipt["cases"]
+    require(isinstance(observed, dict) and set(observed) == {case["id"] for case in cases},
+            "Candidate runner case membership differs")
+    for case_id, capture in observed.items():
+        require(capture["identity_sha256"] == identity_sha256,
+                f"{case_id}: candidate identity differs within {split}")
+    return receipt
 
 
 def common_history(teacher, candidate, teacher_rows, candidate_rows):
@@ -184,7 +247,8 @@ def common_history(teacher, candidate, teacher_rows, candidate_rows):
     return results
 
 
-def evaluate(packet_path, packet_digest, split, candidate=None, teacher_digest=None):
+def evaluate(packet_path, packet_digest, split, candidate=None, teacher_digest=None, *,
+             runner_path=None, runner_digest=None, legacy_path=None, legacy_digest=None):
     packet, cases, tokens, ids_digest = packet_cases(packet_path, packet_digest, split)
     bounds = packet["teacher"]
     context, job_bytes = bounds["total_context_positions"], bounds["job_bytes"]
@@ -210,6 +274,11 @@ def evaluate(packet_path, packet_digest, split, candidate=None, teacher_digest=N
     require(json_value(frozen) == receipt,
             f"{split} teacher captures differ from the verified receipt")
 
+    require((runner_path is not None and legacy_path is None)
+            or (runner_path is None and legacy_path is not None),
+            "Candidate grading requires a frozen runner receipt or an explicit historical replay")
+    runner = (candidate_receipt(runner_path, runner_digest, packet_digest, split, cases, context, bounds)
+              if runner_path is not None else None)
     comparisons = {}
     candidate_profile = None
     for case in cases:
@@ -218,7 +287,8 @@ def evaluate(packet_path, packet_digest, split, candidate=None, teacher_digest=N
         teacher, teacher_rows = read_capture(teacher_dir, case, tokens[name], context, job_bytes,
                                              teacher=True)
         require(teacher == baselines[name], f"{name}: teacher capture changed during grading")
-        result, rows = read_capture(candidate, case, tokens[name], context, job_bytes, teacher=False)
+        result, rows = read_capture(candidate, case, tokens[name], context, job_bytes,
+                                    teacher=False, runner=runner)
         profile = result.pop("candidate_profile")
         if candidate_profile is None:
             candidate_profile = profile
@@ -229,7 +299,7 @@ def evaluate(packet_path, packet_digest, split, candidate=None, teacher_digest=N
     candidate_correct = sum(item["correct"] for item in comparisons.values())
     regressions = [name for name, item in baselines.items()
                    if item["correct"] and not comparisons[name]["correct"]]
-    return {
+    verdict = {
         "schema": "candle.qwen4.candidate-eval.v1",
         "packet_sha256": packet_digest, "split": split, "teacher_receipt_sha256": teacher_digest,
         "candidate_profile": candidate_profile,
@@ -239,6 +309,18 @@ def evaluate(packet_path, packet_digest, split, candidate=None, teacher_digest=N
                         if split == "holdout" else None,
         "cases": comparisons,
     }
+    if runner is not None:
+        verdict["schema"] = "candle.qwen4.candidate-eval.v2"
+        verdict["candidate_receipt_sha256"] = runner_digest
+        verdict["candidate_identity"] = runner["identity"]
+        return verdict
+    historical = sealed_json(legacy_path, legacy_digest, "Historical verdict")
+    # Early v1 verdicts predate the candidate profile field.
+    if "candidate_profile" not in historical:
+        verdict.pop("candidate_profile")
+    require(historical == verdict, "Historical verdict does not match the retained captures")
+    return {"schema": "candle.qwen4.historical-replay.v1", "legacy_verdict_sha256": legacy_digest,
+            "reproduced": True, "historical_verdict": historical}
 
 
 def main():
@@ -248,13 +330,24 @@ def main():
     parser.add_argument("--split", choices=SPLITS, default="calibration")
     parser.add_argument("--candidate", type=Path, help="Directory of captures for the selected split")
     parser.add_argument("--teacher-receipt-sha256", help="Required when grading a candidate")
+    parser.add_argument("--candidate-receipt", type=Path, help="Frozen runner receipt for new grading")
+    parser.add_argument("--candidate-receipt-sha256")
+    parser.add_argument("--legacy-verdict", type=Path, help="Replay an existing v1 verdict without grading anew")
+    parser.add_argument("--legacy-verdict-sha256")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if bool(args.candidate) != bool(args.teacher_receipt_sha256):
         parser.error("--candidate and --teacher-receipt-sha256 must be used together")
+    if (bool(args.candidate_receipt) != bool(args.candidate_receipt_sha256)
+            or bool(args.legacy_verdict) != bool(args.legacy_verdict_sha256)):
+        parser.error("Runner receipts and legacy verdicts require their respective SHA-256")
+    if (bool(args.candidate_receipt) + bool(args.legacy_verdict)) != bool(args.candidate):
+        parser.error("Use one candidate runner receipt or explicit historical verdict with --candidate")
     try:
         report = evaluate(args.packet, args.packet_sha256, args.split, args.candidate,
-                          args.teacher_receipt_sha256)
+                          args.teacher_receipt_sha256, runner_path=args.candidate_receipt,
+                          runner_digest=args.candidate_receipt_sha256, legacy_path=args.legacy_verdict,
+                          legacy_digest=args.legacy_verdict_sha256)
         result = (json.dumps(report, ensure_ascii=True, indent=2) + "\n").encode("utf-8")
         if args.output is not None:
             publish_bytes(args.output, result)

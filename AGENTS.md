@@ -14,6 +14,7 @@ for source responsibility and support claims.
 
 Use the capability owner first. Start with [LFM2-MoE](docs/lfm2-moe/STATUS.md),
 [LFM3 audio](docs/lfm3-audio/STATUS.md), [Qwen GGUF](docs/qwen35/STATUS.md),
+[Qwen4](docs/qwen4/STATUS.md),
 or [GPT-OSS](docs/gpt-oss/STATUS.md). The overlay registry also routes
 diffusion and fork compatibility. Use the linked queues for current gates.
 
@@ -44,7 +45,8 @@ Cross-overlay ownership and dependency direction are defined in
 application-derived primitive into Candle. LFM2-VL evidence and any
 SnapFlash-derived diffusion work remain independently reviewable.
 
-Read both before planning or editing, then read `docs/lfm2-vl/STATUS.md` and `docs/lfm2-vl/TODO.md`. Use `summary_bank.json` to load only the focused implementation/test group needed by the task.
+For LFM2.5-VL work, load `workflow__lfm2_vl_start` before planning
+or editing. For other capabilities, load their owner and focused group.
 
 ## Authority Order
 
@@ -156,9 +158,9 @@ After every task:
 3. Run targeted `cargo check` for affected crates and examples.
 4. Run `git diff --check`.
 5. Inspect the complete diff.
-6. Update `docs/lfm2-vl/STATUS.md`.
-7. Update `docs/lfm2-vl/DECISIONS.md` when architecture or compatibility decisions changed.
-8. Update `docs/lfm2-vl/TODO.md`, `HISTORY.md`, `MOD_MANIFEST.md`, and `summary_bank.json` only when their owned state changed.
+6. Update the affected capability's status and queue as needed.
+7. Record new LFM2.5-VL architecture or compatibility decisions in `docs/lfm2-vl/DECISIONS.md`.
+8. Update each manifest, history record, and `summary_bank.json` when its owned state changes.
 9. Run the summary-bank and mod-manifest verifiers when routes or publication paths changed.
 10. Run `scripts/verify-fork-overlays.sh` whenever overlay ownership, a shared
     path, or the baseline-to-current publication inventory changed.
@@ -211,7 +213,7 @@ Do not hide pre-existing failures. Record them separately from failures caused b
 - Keep commits limited to one proven responsibility.
 - Owner-reviewed work lands directly on `main`; do not open a pull request
   unless the owner explicitly changes this workflow.
-- Create a checkpoint commit after every green phase gate.
+- Create a checkpoint at a green phase gate when the current task authorizes the commit.
 - Review staged files before committing.
 - Canonical checkout is `C:\DevStuff\candle` on local `main` (WSL path
   `/mnt/c/DevStuff/candle`). Native Windows Git owns status, staging, commits,
