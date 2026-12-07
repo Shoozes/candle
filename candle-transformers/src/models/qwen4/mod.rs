@@ -7,6 +7,8 @@ mod bf16_projection;
 pub mod config;
 pub mod gdn;
 pub mod gguf_gdn;
+mod gguf_gsq_rco;
+pub mod gguf_mixed;
 mod gguf_moe;
 pub mod gguf_ple_rows;
 pub mod gguf_ple_weights;

@@ -3,6 +3,77 @@ use crate::models::qwen4::gguf_ple_rows::tests::released_inputs;
 use std::path::Path;
 
 #[test]
+#[ignore = "requires authenticated GSQ-RCO CPU files and the frozen five-token control chunk"]
+fn trace_gsq_rco_first_gdn_and_moe() -> Result<()> {
+    use super::super::{gguf_gsq_rco, gguf_moe};
+    use std::{collections::BTreeMap, fs, path::PathBuf};
+
+    let path = |key: &str| {
+        std::env::var_os(key)
+            .map(PathBuf::from)
+            .ok_or_else(|| Error::msg(format!("set {key} to the sealed local path")))
+    };
+    let assets = path("CANDLE_QWEN4_GSQ_ASSETS")?;
+    let output = path("CANDLE_QWEN4_GSQ_BOUNDARIES_OUT")?;
+    let ids = fs::read_to_string(path("CANDLE_QWEN4_GSQ_TRACE_INPUTS")?.join("control.ids"))?
+        .split_whitespace()
+        .take(5)
+        .map(|id| id.parse::<u32>().map_err(Error::wrap))
+        .collect::<Result<Vec<_>>>()?;
+    assert_eq!(ids.len(), 5);
+    let pins = gguf_gsq_rco::pins(&assets)?;
+    let (mut parts, _, _) = gguf_split::open_bf16_authenticated(
+        &pins,
+        gguf_gsq_rco::FILE_BYTES,
+        gguf_gsq_rco::STARTUP_BYTES,
+    )?;
+    let binding = parts.bind_gsq_rco()?;
+    let mut layer = LayerZero::from_split(parts, 64 * 1024 * 1024, ids.len())?;
+    let embedding = layer.embed(&ids)?;
+    let (rows, width) = embedding.dims2()?;
+    let residual = embedding
+        .unsqueeze(1)?
+        .broadcast_as((rows, layer.attention.streams, width))?
+        .reshape((rows, ()))?;
+    let mixed = layer.attention.attention.mix(&residual)?;
+    let mut stages = BTreeMap::from([("embedding", embedding), ("gdn_input", mixed.mixed.clone())]);
+    let projected = layer
+        .attention
+        .mixer
+        .start()?
+        .forward_with(&mixed.mixed, |name, value| {
+            stages.insert(name, value.clone());
+        })?;
+    let attention = mixed.combine(&projected)?;
+    stages.insert("attention_residual", attention.clone());
+    let parts = layer.borrow_split();
+    let moe = gguf_moe::Layer::open(
+        parts,
+        0,
+        64 * 1024 * 1024,
+        binding.largest_expert_bytes * 40,
+    )?;
+    let (residual, _) = moe.forward(parts, &attention, |name, value| {
+        if value.dtype() == DType::F32 {
+            stages.insert(name, value.clone());
+        }
+    })?;
+    stages.insert("layer0", residual);
+    fs::create_dir(&output)?;
+    for (name, value) in stages {
+        let data: Vec<_> = value
+            .flatten_all()?
+            .to_vec1::<f32>()?
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        fs::write(output.join(format!("{name}.f32")), data)?;
+        println!("{name} {:?}", value.dims());
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires the authenticated GGUF split and a pinned incoming layer-4 residual"]
 fn trace_released_gguf_layer4_on_pinned_input() -> Result<()> {
     use candle::Device;

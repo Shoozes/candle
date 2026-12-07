@@ -35,7 +35,7 @@ pub(super) fn validate_limits(memory: MemoryLimits, sequence: usize) -> Result<(
     Ok(())
 }
 
-pub(super) fn admit(
+pub(in crate::models::qwen4) fn admit(
     parts: &Parts,
     limits: Limits,
     memory: MemoryLimits,
@@ -205,7 +205,7 @@ pub(super) fn admit(
 
 fn fixed_weights(parts: &Parts, blocks: usize) -> Result<(usize, usize)> {
     let mut by_layer = BTreeMap::new();
-    for (_, directory) in parts {
+    for (_, directory) in parts.iter() {
         for (name, info) in &directory.tensor_infos {
             let Some((layer, role)) = name
                 .strip_prefix("blk.")

@@ -37,4 +37,9 @@
 # Qwen4 source/fixture hashes must also survive native Windows checkout.
 /tools/qwen4/*.py text eol=lf
 /tests/fixtures/qwen4/*.json text eol=lf
+/tests/fixtures/qwen4/iq3_xxs_core.bin -text
+/tests/fixtures/qwen4/iq4_xs_core.bin -text
+/tests/fixtures/qwen4/iq_routed_core.bin -text
+/candle-core/src/quantized/iq_codebooks/*.bin -text
 /docs/qwen4/*.json text eol=lf
+/candle-transformers/src/models/qwen4/gsq_rco_slots.tsv text eol=lf

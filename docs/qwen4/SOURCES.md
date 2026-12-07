@@ -99,6 +99,11 @@ rustc --test --edition=2021 -D warnings -O tools/qwen4/iq3_xxs_fixture.rs -o $pr
 
 ## Packed IQ3_XXS CPU row fixture
 
+The [core CPU witness](../../tests/fixtures/qwen4/README.md#iq3_xxs-core-cpu-witness)
+reuses that packed row and its F32 activations. It adds independent ggml
+outputs for half ties, a zero row and the swapped-block output column.
+Run it through `cargo test --locked --offline -p candle-core --lib iq3_xxs`.
+
 The row reuses the checked block and codebook above and reads one adjacent
 98-byte block from the same pinned shard. The retained `b12973` Haswell DLL
 at the same ggml revision packs the 512 fixed activations to Q8_K and invokes

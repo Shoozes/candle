@@ -53,8 +53,10 @@ impl Projection {
                 linear(input, &weight.to_dtype(DType::F32)?.t()?)
             }
             Self::BlockedBf16(weight) => project(input, weight),
-            Self::Gguf(weight @ QMatMul::QTensor(packed)) if packed.dtype() == GgmlDType::Q4K => {
-                // The generic CPU path preserves ggml's packed Q4_K integer groups and dot fold.
+            Self::Gguf(weight @ QMatMul::QTensor(packed))
+                if matches!(packed.dtype(), GgmlDType::Q4K | GgmlDType::Q6K) =>
+            {
+                // The generic CPU path preserves ggml's integer groups and AVX2 dot fold.
                 with_cpu_quantized_matmul_mode(CpuQuantizedMatmulMode::GenericTiled, || {
                     weight.forward_ggml_q8_0(input)
                 })

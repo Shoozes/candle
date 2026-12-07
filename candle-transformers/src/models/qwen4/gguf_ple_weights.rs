@@ -1,15 +1,18 @@
 //! Bounded loading of one Qwen4-Exp CPU PLE layer and its shared GGUF row table.
 
 use super::{
+    bf16_projection::Projection,
     gguf_ple_rows::{RowReader, Spec},
-    gguf_split::{self, Table},
+    gguf_split::{self, Parts, Table},
     gguf_weight::{require_weight_budget, Location},
     layer_math::Geometry,
     ngram, ple,
 };
-use candle::quantized::{gguf_file::Directory, GgmlDType, QTensor};
+use candle::quantized::GgmlDType;
+#[cfg(test)]
+use candle::quantized::QTensor;
 use candle::{DType, Error, Result, Tensor};
-use std::{fs::File, path::PathBuf};
+use std::path::PathBuf;
 
 /// Admitted CPU geometry and the maximum total on-disk bytes for the six weights.
 pub struct LayerSpec {
@@ -19,8 +22,7 @@ pub struct LayerSpec {
     pub max_weight_bytes: usize,
 }
 
-/// One loaded F32 CPU PLE layer. The two projections stay in Q8_0 and the
-/// shared IQ4_NL table stays on disk until a session requests rows.
+/// One loaded F32 CPU PLE layer with a file-backed shared row table.
 pub struct GgufLayer {
     layer: ple::Layer,
     rows: RowReader,
@@ -42,7 +44,7 @@ impl GgufLayer {
     }
 
     pub(super) fn from_split(
-        parts: &mut [(File, Directory)],
+        parts: &mut Parts,
         table: Option<Table>,
         config: ngram::Config,
         limits: ngram::Limits,
@@ -66,8 +68,7 @@ impl GgufLayer {
                     kernel,
                     layer.max_weight_bytes,
                 )?;
-                let packed_bytes =
-                    weights.key.storage_size_in_bytes() + weights.value.storage_size_in_bytes();
+                let packed_bytes = weights.projection_bytes;
                 let layer = ple::Layer::from_gguf(geometry, width, kernel, layer.epsilon, weights)?;
                 Ok((layer, packed_bytes))
             })?;
@@ -90,8 +91,9 @@ impl GgufLayer {
 }
 
 pub(super) struct LoadedWeights {
-    pub(super) key: QTensor,
-    pub(super) value: QTensor,
+    pub(super) key: Projection,
+    pub(super) value: Projection,
+    projection_bytes: usize,
     pub(super) key_norm: Tensor,
     pub(super) query_norm: Tensor,
     pub(super) conv_norm: Tensor,
@@ -99,7 +101,7 @@ pub(super) struct LoadedWeights {
 }
 
 fn load_weights(
-    parts: &mut [(File, Directory)],
+    parts: &mut Parts,
     layer: i32,
     geometry: Geometry,
     width: usize,
@@ -108,7 +110,7 @@ fn load_weights(
 ) -> Result<LoadedWeights> {
     let channels = geometry.channels;
     let locate = |role, dtype, shape: &[usize]| {
-        Location::find(
+        Location::find_for(
             parts,
             format!("blk.{layer}.ple_{role}.weight"),
             dtype,
@@ -126,8 +128,9 @@ fn load_weights(
         max_bytes,
     )?;
     Ok(LoadedWeights {
-        key: key.read_q8(parts)?,
-        value: value.read_q8(parts)?,
+        projection_bytes: super::gguf_prefix::memory::sum(&[key.bytes(), value.bytes()])?,
+        key: key.read_projection(parts)?,
+        value: value.read_projection(parts)?,
         key_norm: key_norm.read_f32(parts)?,
         query_norm: query_norm.read_f32(parts)?,
         conv_norm: conv_norm.read_f32(parts)?,

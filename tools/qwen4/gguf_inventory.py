@@ -34,7 +34,7 @@ ALLOCATION_SHA = "2aa6449494848b7ed101e593c808d0b67f7c213b243a5b0253d4cc16ef4b4d
 RANGE_BYTES = 1024 * 1024
 MTP_LAYER = 40
 PLE_TABLE = "per_layer_token_embd.weight"
-CANDLE_DTYPES = frozenset((0, 1, 2, 3, *range(6, 16), 30, 41, 42, 142, 143))
+CANDLE_DTYPES = frozenset((0, 1, 2, 3, *range(6, 16), 16, 17, 18, 21, 22, 23, 29, 30, 41, 42, 142, 143))
 
 # Storage requirements in gguf_{gdn,qsa,moe,ple_weights,split,text}.
 GLOBAL_SLOTS = {
@@ -209,6 +209,16 @@ def encode(value: dict) -> bytes:
     return (json.dumps(value, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
 
+def encode_slots(result: dict) -> bytes:
+    """Serialize the exact slot contract consumed by Candle's pinned CPU profile."""
+    lines = []
+    for name, row in sorted(result["tensors"].items()):
+        shape = ",".join(map(str, row["shape"]))
+        lines.append(f"{name}\t{row['role']}\t{row['shard']}\t{row['dtype_code']}\t"
+                     f"{shape}\t{row['offset']}\t{row['bytes']}\n")
+    return "".join(lines).encode("utf-8")
+
+
 def capture(directory: Path) -> dict:
     require(not directory.exists(), f"Select a fresh capture directory: {directory}")
     with urllib.request.urlopen(BASE_URL + ALLOCATION, timeout=30) as response:
@@ -242,11 +252,17 @@ def main() -> int:
     parser.add_argument("mode", choices=("capture", "replay"))
     parser.add_argument("--inputs", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--slots-output", type=Path, help="write the pinned CPU slot TSV")
     args = parser.parse_args()
     try:
         require(not args.output.exists(), f"Select a fresh inventory output: {args.output}")
+        if args.slots_output:
+            require(args.slots_output.resolve() != args.output.resolve() and not args.slots_output.exists(),
+                    f"Select a separate fresh slot output: {args.slots_output}")
         result = capture(args.inputs) if args.mode == "capture" else replay(args.inputs)
         publish_bytes(args.output, encode(result))
+        if args.slots_output:
+            publish_bytes(args.slots_output, encode_slots(result))
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")
     print(json.dumps(result["profile"], sort_keys=True))

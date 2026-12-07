@@ -66,3 +66,44 @@ The exact-integer proof covers one logical unpadded sequence at a time. Packed
 request IDs and padding-mask normalization are not implemented by this helper.
 Empty input is explicitly rejected. Generation stop248046 must not reset PLE
 history; the hash EOS is248044. Boundary padding uses EOS, not token0.
+
+## IQ3_XXS core CPU witness
+
+`iq3_xxs_core.bin` is a 5,044-byte offline witness linked into the
+[core tests](../../../candle-core/src/quantized/iq3_xxs_tests.rs).
+Its SHA-256 is
+`b572c32b8908144fc65891655b83d14800f3ccf420e349c7eb7d2e98feb0ef76`.
+It contains the 196-byte GSQ-RCO expert-0 row of `blk.8.ffn_down_exps.weight`,
+the first block's 1,024 decoded bytes, the retained 2,048-byte F32 activation,
+1,752 bytes of Q8_K for three activation rows, and six F32 outputs in row-major
+order. Column two swaps the two original blocks. The extra activation rows
+exercise half ties and zero. All numerical fields are little-endian.
+
+The expected results come from the CPU AVX2/FMA pack, decode and dot functions
+at ggml `59b716523f1ba73be12a9f0f51eb4c072b7fa523`. The original row and its
+oracle provenance are recorded in the [packed row source](../../../docs/qwen4/SOURCES.md#packed-iq3_xxs-cpu-row-fixture).
+
+## IQ4_XS core CPU witness
+
+`iq4_xs_core.bin` is a 1,308-byte offline witness with SHA-256
+`6bd31f4db1fd02a83c15d64ad20070e712a4b17151777520316b8dad2e3ac8e7`.
+It contains the first two packed blocks of row 0 from
+`blk.1.attn_qkv_gate.weight`, their first block's 256 decoded F32 values,
+and the packed dot outputs for the same three input rows used by the IQ3_XXS
+core witness. Only those two blocks enter the tiny split.
+
+The [packed QKV source](../../../docs/qwen4/SOURCES.md#packed-iq4_xs-cpu-qkv-gate-row-fixture)
+documents the full-row provenance. The tiny split also uses a synthetic
+Q6_K head and BF16 rows with exact F32 expectations from the same pinned ggml.
+
+## Routed IQ CPU witnesses
+
+`iq_routed_core.bin` is 20,880 bytes with SHA-256
+`721dbf9b6be3d75c5a80265468c10bc520edf623fef5545f212571c3538a54ff`.
+It retains one full packed row for each of IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S,
+and IQ3_S. Each row is followed by the first block's decoded F32 values
+and the full-row and individual-block dot outputs from pinned ggml. The
+two F32/Q8_K activation pairs follow the five row records. The witnesses
+are the same bytes as the [retained row proofs](../../../docs/qwen4/SOURCES.md#packed-iq3_s-cpu-row-fixture).
+The small GGUF test inserts those rows into selected expert banks and
+compares actual CPU matmul outputs against the retained bytes.

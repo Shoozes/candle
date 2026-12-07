@@ -2,7 +2,7 @@
 
 use super::{
     bf16_projection::Projection,
-    gguf_ple_rows, gguf_ple_weights,
+    gguf_gsq_rco, gguf_ple_rows, gguf_ple_weights,
     gguf_prefix::{self, memory, MemoryLimits, MemoryPlan, PartPin, Prefix},
     gguf_split,
     gguf_weight::Location,
@@ -63,22 +63,112 @@ pub struct Model {
     head: Head,
     limits: Limits,
     memory: MemoryPlan,
+    startup_read_bytes: Option<u64>,
 }
 
 impl Model {
     /// Load the pinned Q4_K_M text split with the decoder and final head under one budget.
     pub fn open_released(directory: &Path, limits: Limits) -> Result<Self> {
+        Self::check_limits(limits)?;
+        let pins = released_pins(directory)?;
+        let (parts, table) = gguf_split::open_authenticated(&pins)?;
+        Self::open_split(parts, table, limits, None, None)
+    }
+
+    /// Authenticate the pinned GSQ-RCO and BF16 PLE pair and load its 40 CPU text blocks.
+    /// The MTP spans are verified during admission and are excluded from text execution.
+    pub fn open_gsq_rco(directory: &Path, limits: Limits) -> Result<Self> {
+        Self::check_limits(limits)?;
+        let pins = gguf_gsq_rco::pins(directory)?;
+        let (mut parts, table, startup) = gguf_split::open_bf16_authenticated(
+            &pins,
+            gguf_gsq_rco::FILE_BYTES,
+            gguf_gsq_rco::STARTUP_BYTES,
+        )?;
+        let bindings = parts.bind_gsq_rco()?;
+        Self::open_split(parts, Some(table), limits, Some(bindings), Some(startup))
+    }
+
+    fn check_limits(limits: Limits) -> Result<()> {
         if limits.max_chunk_tokens == 0 || limits.max_chunk_tokens > limits.max_tokens {
             bail!("qwen4 GGUF text: chunk limit must be positive and fit the sequence limit")
         }
-        let pins = released_pins(directory)?;
-        let (parts, table) = gguf_split::open_authenticated(&pins)?;
-        let metadata = &parts[0].1;
-        let dim = |name| memory::dimension(metadata, name);
-        let head = HeadPlan::locate(&parts, limits.max_chunk_tokens)?;
-        let table_spec = table
+        Ok(())
+    }
+
+    fn open_split(
+        parts: gguf_split::Parts,
+        table: Option<gguf_split::Table>,
+        limits: Limits,
+        bindings: Option<gguf_gsq_rco::Bindings>,
+        startup_read_bytes: Option<u64>,
+    ) -> Result<Self> {
+        let spec = table
             .as_ref()
             .ok_or_else(|| Error::msg("qwen4 GGUF text: missing PLE table"))?;
+        let plan = SplitPlan::locate(&parts, spec, limits, bindings)?;
+        let mut prefix = Prefix::from_budgeted_split(
+            (parts, table),
+            plan.decoder,
+            plan.memory,
+            plan.hash,
+            plan.hash_limits,
+            plan.rows,
+            plan.ple,
+        )?;
+        let memory = plan.head.total_memory(
+            prefix
+                .memory_plan()
+                .ok_or_else(|| Error::msg("qwen4 GGUF text: missing decoder admission"))?,
+        )?;
+        let head = plan.head.load(prefix.retained_parts())?;
+        Ok(Self {
+            prefix,
+            head,
+            limits,
+            memory,
+            startup_read_bytes,
+        })
+    }
+
+    pub fn memory_plan(&self) -> MemoryPlan {
+        self.memory
+    }
+
+    /// Bytes read for full-file authentication and parsing the pinned GSQ-RCO directories.
+    pub fn startup_read_bytes(&self) -> Option<u64> {
+        self.startup_read_bytes
+    }
+
+    pub fn start(&mut self) -> Result<Session<'_>> {
+        Ok(Session {
+            decoder: self.prefix.start()?,
+            head: &self.head,
+            limits: self.limits,
+        })
+    }
+}
+
+struct SplitPlan {
+    head: HeadPlan,
+    decoder: gguf_prefix::Limits,
+    memory: MemoryLimits,
+    hash: ngram::Config,
+    hash_limits: ngram::Limits,
+    rows: gguf_ple_rows::Spec,
+    ple: gguf_ple_weights::LayerSpec,
+}
+
+impl SplitPlan {
+    fn locate(
+        parts: &gguf_split::Parts,
+        table: &gguf_split::Table,
+        limits: Limits,
+        bindings: Option<gguf_gsq_rco::Bindings>,
+    ) -> Result<Self> {
+        let metadata = &parts[0].1;
+        let dim = |name| memory::dimension(metadata, name);
+        let head = HeadPlan::locate(parts, limits.max_chunk_tokens)?;
         let ngram_size = dim("ple.ngram_size")?;
         let heads_per_ngram = dim("ple.heads_per_ngram")?;
         let row_width = dim("embedding_length_per_layer_input")?;
@@ -90,7 +180,7 @@ impl Model {
             ngram_size,
             heads_per_ngram,
             row_width,
-            padded_rows: u64::try_from(table_spec.rows).map_err(Error::wrap)?,
+            padded_rows: u64::try_from(table.rows).map_err(Error::wrap)?,
             shard_count: 1,
         };
         let hash_limits = ngram::Limits {
@@ -105,70 +195,51 @@ impl Model {
         let prefix_budget = limits.max_bytes.checked_sub(head_charge).ok_or_else(|| {
             Error::msg(format!("qwen4 GGUF text: the final head requires {head_charge} bytes within the {}-byte budget", limits.max_bytes))
         })?;
-        let q4 = GgmlDType::Q4K;
-        let elements =
-            memory::product(&[head.geometry.hidden, dim("expert_feed_forward_length")?])?;
-        if !elements.is_multiple_of(q4.block_size()) {
-            bail!("qwen4 GGUF text: expert projection is not Q4_K block aligned")
-        }
         let selected = memory::product(&[limits.max_chunk_tokens, dim("expert_used_count")?])?
             .min(dim("expert_count")?);
-        let selected_expert_bytes =
-            memory::product(&[3, selected, elements / q4.block_size(), q4.type_size()])?;
-        let blocks = dim("block_count")?;
+        let (blocks, bytes_per_expert) = match bindings {
+            Some(bindings) => (bindings.blocks, bindings.largest_expert_bytes),
+            None => {
+                let q4 = GgmlDType::Q4K;
+                let elements =
+                    memory::product(&[head.geometry.hidden, dim("expert_feed_forward_length")?])?;
+                if !elements.is_multiple_of(q4.block_size()) {
+                    bail!("qwen4 GGUF text: expert projection is not Q4_K block aligned")
+                }
+                (
+                    dim("block_count")?,
+                    memory::product(&[3, elements / q4.block_size(), q4.type_size()])?,
+                )
+            }
+        };
+        let selected_expert_bytes = memory::product(&[selected, bytes_per_expert])?;
         let convolution_kernel = u32::try_from(dim("ple.conv_kernel")?).map_err(Error::wrap)?;
-        let mut prefix = Prefix::from_budgeted_split(
-            (parts, table),
-            gguf_prefix::Limits {
+        Ok(Self {
+            decoder: gguf_prefix::Limits {
                 attention_weight_bytes: prefix_budget,
                 fixed_expert_weight_bytes: prefix_budget,
                 selected_expert_bytes,
                 max_tokens: limits.max_tokens,
             },
-            MemoryLimits {
+            memory: MemoryLimits {
                 blocks,
                 max_chunk_tokens: limits.max_chunk_tokens,
                 max_bytes: prefix_budget,
             },
             hash,
             hash_limits,
-            gguf_ple_rows::Spec {
+            rows: gguf_ple_rows::Spec {
                 layer: 1,
                 convolution_kernel,
                 max_decoded_bytes: memory::product(&[entries, row_width, size_of::<f32>()])?,
             },
-            gguf_ple_weights::LayerSpec {
+            ple: gguf_ple_weights::LayerSpec {
                 streams: head.geometry.streams,
                 hidden: head.geometry.hidden,
                 epsilon: head.epsilon,
                 max_weight_bytes: prefix_budget,
             },
-        )?;
-        let mut memory = prefix
-            .memory_plan()
-            .ok_or_else(|| Error::msg("qwen4 GGUF text: missing decoder admission"))?;
-        memory.fixed_weight_bytes = memory::sum(&[memory.fixed_weight_bytes, head.fixed_bytes])?;
-        memory.peak_workspace_bytes =
-            memory::sum(&[memory.peak_workspace_bytes, head.workspace_bytes])?;
-        memory.required_bytes = memory::sum(&[memory.required_bytes, head_charge])?;
-        let head = head.load(prefix.retained_parts())?;
-        Ok(Self {
-            prefix,
             head,
-            limits,
-            memory,
-        })
-    }
-
-    pub fn memory_plan(&self) -> MemoryPlan {
-        self.memory
-    }
-
-    pub fn start(&mut self) -> Result<Session<'_>> {
-        Ok(Session {
-            decoder: self.prefix.start()?,
-            head: &self.head,
-            limits: self.limits,
         })
     }
 }
@@ -297,6 +368,18 @@ struct Head {
 }
 
 impl HeadPlan {
+    fn total_memory(&self, mut memory: MemoryPlan) -> Result<MemoryPlan> {
+        memory.fixed_weight_bytes = memory::sum(&[memory.fixed_weight_bytes, self.fixed_bytes])?;
+        memory.peak_workspace_bytes =
+            memory::sum(&[memory.peak_workspace_bytes, self.workspace_bytes])?;
+        memory.required_bytes = memory::sum(&[
+            memory.required_bytes,
+            self.fixed_bytes,
+            self.workspace_bytes,
+        ])?;
+        Ok(memory)
+    }
+
     fn locate(parts: &gguf_split::Parts, chunk: usize) -> Result<Self> {
         let directory = &parts[0].1;
         let dim = |name| memory::dimension(directory, name);
@@ -318,8 +401,9 @@ impl HeadPlan {
             _ => bail!("qwen4 GGUF text: invalid RMS epsilon"),
         };
         let wide = geometry.channels;
-        let locate =
-            |name: &str, dtype, shape: &[usize]| Location::find(parts, name.into(), dtype, shape);
+        let locate = |name: &str, dtype, shape: &[usize]| {
+            Location::find_for(parts, name.into(), dtype, shape)
+        };
         let norm = locate("output_hc_norm.weight", GgmlDType::F32, &[wide])?;
         let down = locate("output_hc_down.weight", GgmlDType::BF16, &[rank, wide])?;
         let up = locate("output_hc_up.weight", GgmlDType::BF16, &[wide, rank])?;
@@ -349,7 +433,7 @@ impl HeadPlan {
         );
         Ok(Head {
             mixer,
-            output: Projection::gguf(output.read_q8(parts)?),
+            output: output.read_projection(parts)?,
             vocab: self.vocab,
         })
     }
@@ -372,6 +456,14 @@ fn released_pins(directory: &Path) -> Result<Vec<PartPin>> {
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "gguf_gsq_rco_tests.rs"]
+mod gsq_rco_tests;
+
+#[cfg(all(test, windows))]
+#[path = "gguf_gsq_rco_parity.rs"]
+mod gsq_rco_parity;
 
 #[cfg(test)]
 mod tests {

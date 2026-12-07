@@ -972,12 +972,35 @@ one `candle.qwen4.candidate-run.v1` object with `packet_sha256`, `split`,
   The grader compares these observations with the frozen identity and
   reads the actual capture bytes. Source, build and asset attestations
   depend on the trusted capture runner.
-- To reproduce an archived v1 verdict, use `--legacy-verdict` and
-  `--legacy-verdict-sha256` with its original inputs. The replay returns
-  a historical receipt and preserves the archived decision.
+- Freeze the selected candidate before running holdout. The trusted
+  runner uses the chosen v2 calibration verdict and its SHA-256 to
+  emit a selection receipt. New holdout grading takes that selection
+  and its SHA-256, plus the original calibration verdict. The grader
+  authenticates the packet and calibration verdict and checks the
+  holdout runner's candidate identity before opening candidate captures.
+  Its v3 verdict records the selection and calibration verdict digests.
+- To reproduce an archived verdict, use `--legacy-verdict` and
+  `--legacy-verdict-sha256` with its original inputs. Add the original
+  candidate runner receipt and digest for v2 replays. The reproduction
+  returns the historical result without making a new holdout decision.
 
 ```powershell
 python -B tools/qwen4/eval_packet.py --packet "D:/Compact_Evidence/candle/runs/qwen4-compression-eval-20261205/packet.json" --packet-sha256 86f19a3036ca8764b001e0c7bff6e55278c177affa800463bee8d39d4b258a60
+```
+
+After trusted calibration, seal the selected candidate and pass the
+selection digest to the holdout grader.
+
+```powershell
+$grader = 'tools/qwen4/eval_packet.py'
+python -B $grader --packet $packet --packet-sha256 $packetSha --seal-selection `
+  --calibration-verdict $calibration --calibration-verdict-sha256 $calibrationSha --output $selection
+if ($LASTEXITCODE) { throw 'Could not seal the calibration selection' }
+$selectionSha = (Get-FileHash -LiteralPath $selection -Algorithm SHA256).Hash.ToLowerInvariant()
+python -B $grader --packet $packet --packet-sha256 $packetSha --split holdout `
+  --candidate $captures --teacher-receipt-sha256 $teacherSha `
+  --candidate-receipt $runner --candidate-receipt-sha256 $runnerSha `
+  --selection $selection --selection-sha256 $selectionSha --calibration-verdict $calibration
 ```
 
 ### Packed CPU compression comparison
@@ -1056,6 +1079,19 @@ and missing score scaling. Four other faults already failed the starting
 suite. The final source retains only the fixture, and its 80 model-free
 Qwen4 tests passed on Windows.
 [Oracle, mutation results and native receipts](D:/Compact_Evidence/candle/runs/qwen4-sparse-attention-regression-20261206/native/verification.json).
+
+### GDN recurrence at widths 32 and 33
+
+The Windows CPU fixtures match pinned ggml AVX2 at
+`59b716523f1ba73be12a9f0f51eb4c072b7fa523` for all output bits and
+recurrent-state bits across two heads and three tokens. The cases cover
+full execution and both `1+2` and `2+1` splits, including the intermediate
+states. Both widths fail if the body uses separate multiply and add.
+Width 33 fails if the tail uses FMA, while width 32 still passes.
+The final source contains the fixtures, and all 82 model-free Qwen4
+tests passed on Windows.
+[Oracle, FMA controls and native receipts](D:/Compact_Evidence/candle/runs/qwen4-gdn-vector-regression-20261206/native/verification.json).
+
 ### GSQ-RCO IQ3_XXS split inventory
 
 The ISTA-DASLab `IQ3_XXS` main shard and BF16 n-gram PLE shard at
@@ -1104,6 +1140,69 @@ controls matched at `0x3dce56ca` and `0xbe3fb9d0`. Summing those separately
 rounded block results yields `0xbdb11cd6`, so this fixture detects a change
 to the full-row accumulation order. The earlier decode and truncation checks
 also passed. [Verification](D:/Compact_Evidence/candle/runs/qwen4-iq3-xxs-row-20261206/verification.json).
+
+### IQ3_XXS core CPU import and matmul
+
+The ordinary Candle-core test reads a tiny GGUF with GGML type 18 and
+imports its real IQ3_XXS bytes into a packed CPU QTensor. It verifies
+256 dequantized values, Q8_K activation bytes for the retained F32
+witness, half ties and a zero row, and six matmul outputs across two
+columns against pinned ggml. The first row also matches in single-row
+decode. GGUF span and shape, nonfinite scale, and all four encoding
+entry points have refusal checks. The imported codec is CPU-only.
+
+`python -B -m unittest discover -s tools/qwen4 -p "test_*.py" -v`
+now collects the mixed GGUF inventory suite, including the overlap
+regression. Newly generated IQ4_XS block receipts use a null expert
+field for rank-two weights. The existing calibration-selection tests
+verify that changing identity is refused before opening holdout captures.
+
+The newer inventory replay retains all tensor shapes and spans and
+moves the ten IQ3_XXS tensors from missing codec to Qwen4 slot mismatch.
+The original seven standalone receipts retain their historical identities.
+
+### IQ4_XS and tiny authenticated mixed split
+
+The core CPU importer recognizes GGML type 23 with 136-byte blocks of
+256 values. Its offline test replays two real IQ4_XS blocks through
+packed matmul and verifies decoded values, output bits, and refusals.
+The importer shares the IQ3_XXS CPU storage and activation packing.
+
+The tiny two-part Qwen4 test independently pins both whole files and
+matches pinned ggml for BF16 token and PLE rows, a Q6_K head, one selected
+IQ3_XXS expert, and a rank-two IQ4_XS projection. It reads both retained
+handles after pathname replacement, preserves row order and duplicates,
+and refuses bad identities, split ordinals, roles, rows, spans and budgets.
+MTP spans are validated during admission and excluded from tensor reads.
+
+Windows CPU measured 6,562 fixture file bytes including replacements,
+7,403 logical startup read bytes, and 1,090,630 cumulative requested heap
+bytes through the positive test. The cumulative count bounds live heap
+buffers without counting Rust test-process overhead outside the measured
+interval. The limits were 64 KiB, 128 KiB and 8 MiB respectively.
+See the [admission plan and command](CPU_ADMISSION.md#tiny-consuming-check).
+Full text parity and the bounded short-answer quality comparison are recorded
+in [GSQ-RCO CPU admission](CPU_ADMISSION.md).
+
+### Remaining routed IQ codecs on Windows CPU
+
+The core importer and authenticated Qwen4 routed readers cover IQ1_M,
+IQ2_XXS, IQ2_XS, IQ2_S, and IQ3_S. The two tiny split profiles pin gate,
+up, and down storage and geometry separately, and charge the sum of
+their selected expert slices. Each codec imports a selected real row,
+matches 256 decoded F32 values, and compares the whole dot and each
+isolated block against ggml `59b716523f1ba73be12a9f0f51eb4c072b7fa523`
+from identical F32 activations. IQ1_M preserves separate AVX2 reduction
+lanes for the signed delta and grid sums. The shared Q8_K pack check
+binds the 2,048-value activation bytes to the same oracle.
+
+The larger tiny split used 9,856 fixture file bytes, 10,845 startup
+read bytes, and about 1.18 MB of cumulative requested heap, within the
+64 KiB, 128 KiB and 8 MiB limits. The original IQ3_XXS/IQ4_XS tiny
+split remains covered by the same integration test. The inventory replay
+reports 577 matching storage slots, 305 slots requiring Qwen4 binding,
+and zero required tensors with a missing core CPU codec.
+[Admission test and full-profile boundary](CPU_ADMISSION.md#tiny-consuming-check).
 
 ### IQ3_S routed down-projection block on Windows CPU
 
@@ -1239,6 +1338,34 @@ The seven codecs identified by the mixed-format inventory now have
 standalone Windows CPU block and packed-row parity fixtures.
 [Verification](D:/Compact_Evidence/candle/runs/qwen4-iq4-xs-row-20261206/verification.json).
 
+### Complete GSQ-RCO CPU slot binding
+
+`gguf_text::Model::open_gsq_rco` binds the pinned split to all 40 text
+blocks. The model-free Windows replay verified 882 required slots and all 30
+MTP spans against the retained headers. The inventory replay reproduced the
+compiled slot map exactly, including the 305 storage differences from
+Q4_K_M.
+[Admission and replay](CPU_ADMISSION.md#full-profile-header-replay) ·
+[Native receipt](D:/Compact_Evidence/candle/runs/qwen4-gsq-rco-full-binding-20261207/verification.json).
+
+### Pinned GSQ-RCO Windows CPU parity
+
+The verified IQ3_XXS and BF16 PLE pair passed full logits and routing parity
+at 5+1, 3+2+1 and 30 positions after correcting Q6_K's compatible CPU dot
+dispatch. All 10,429,440 logits and 1,680 route rows were exact. Reset
+reproduced the cache and result bits, and Candle peaked at 2.22 GiB of working
+set.
+[Qualified scope](CPU_ADMISSION.md#bounded-windows-cpu-qualification) ·
+[CPU receipt](D:/Compact_Evidence/candle/runs/qwen4-gsq-rco-cpu-20261207/verification.json).
+
+### Sealed GSQ-RCO CPU quality comparison
+
+GSQ-RCO passed the frozen short-answer quality gate at 1/2 calibration and
+3/4 holdout. It preserved every BF16-correct holdout and matched all 12
+decision tokens from both the BF16 teacher and frozen Q4_K_M verdict.
+The 52.62 GiB GSQ-RCO pair peaked at 2.26 GiB Job commit. Q4_K_M used
+30.64 GiB on disk and peaked at 3.12 GiB. The GSQ-RCO calibration seal
+preceded its holdout runs. [Results and scope](CPU_ADMISSION.md#sealed-short-answer-quality).
 
 ## Reproduction
 
@@ -1283,4 +1410,7 @@ reference fixtures exist. This queue does not consume another experiment's
 sealed execution allowance or rewrite earlier LFM/Qwen receipts.
 
 ---
-AI-edited: 2026-12-06 | agent=Codex/root | task=docs | change=record qualified Qwen4 CPU replay, grading and sparse attention
+AI-edited: 2026-12-06 | agent=Codex/root | task=docs | change=record exact Windows CPU parity for the packed IQ4_XS QKV gate row
+AI-edited: 2026-12-07 | agent=Codex/root | task=work | change=record the pinned GSQ-RCO full slot and MTP header replay
+AI-edited: 2026-12-07 | agent=Codex/root | task=work | change=record exact bounded GSQ-RCO Windows CPU inference and routing
+AI-edited: 2026-12-07 | agent=Codex/root | task=work | change=record the completed GSQ-RCO sealed CPU quality gate

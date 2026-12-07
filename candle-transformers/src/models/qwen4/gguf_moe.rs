@@ -197,7 +197,7 @@ impl Layer {
             _ => bail!("qwen4 GGUF MoE: expected positive F32 RMS epsilon"),
         };
         let locate = |role, dtype, shape: &[usize]| {
-            Location::find(parts, format!("blk.{layer}.{role}.weight"), dtype, shape)
+            Location::find_for(parts, format!("blk.{layer}.{role}.weight"), dtype, shape)
         };
         let norm = locate("hc_ffn_norm", GgmlDType::F32, &[geo.channels])?;
         let mix_down = locate(
@@ -242,8 +242,8 @@ impl Layer {
         Ok(Self {
             mix: GatedResidual::from_gguf(
                 GroupedRmsNorm::from_gguf_scale(geo, norm.read_f32(parts)?, epsilon)?,
-                Projection::GgufBf16(mix_down.read_bf16(parts)?),
-                Projection::GgufBf16(mix_up.read_bf16(parts)?),
+                mix_down.read_projection(parts)?,
+                mix_up.read_projection(parts)?,
                 rank,
             ),
             router: Router::new(&router.read_f32(parts)?, top_k, true)?,
@@ -334,9 +334,9 @@ impl Layer {
             packed.insert(
                 id,
                 Expert {
-                    gate: Projection::gguf(self.gate.read_q4k_expert(parts, id)?),
-                    up: Projection::gguf(self.up.read_q4k_expert(parts, id)?),
-                    down: Projection::gguf(self.down.read_q4k_expert(parts, id)?),
+                    gate: Projection::gguf(self.gate.read_routed(parts, id)?),
+                    up: Projection::gguf(self.up.read_routed(parts, id)?),
+                    down: Projection::gguf(self.down.read_routed(parts, id)?),
                     activate: gguf_silu,
                 },
             );

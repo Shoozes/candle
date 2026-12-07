@@ -87,6 +87,7 @@ pub(super) fn scan(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
 
     #[test]
     fn gguf_gdn_recurrence_matches_pinned_scan_and_split_state() -> Result<()> {
@@ -196,5 +197,141 @@ mod tests {
         assert_eq!(bit_row(&Tensor::cat(&[first, last], 0)?)?, expected_output);
         assert_eq!(bit_row(&state.transpose(1, 2)?)?, expected_state);
         Ok(())
+    }
+
+    fn assert_ggml_bits(tensor: &Tensor, expected: &str, label: &str) -> Result<()> {
+        let mut digest = Sha256::new();
+        for value in tensor.flatten_all()?.to_vec1::<f32>()? {
+            digest.update(value.to_le_bytes());
+        }
+        assert_eq!(format!("{:x}", digest.finalize()), expected, "{label}");
+        Ok(())
+    }
+
+    fn vector_scan_parity(
+        width: usize,
+        output: &str,
+        state: &str,
+        split_states: [&str; 2],
+    ) -> Result<()> {
+        const HEADS: usize = 2;
+        const TOKENS: usize = 3;
+        let cpu = &Device::Cpu;
+        let input = |row: fn(usize, usize) -> f32| {
+            Tensor::from_iter((0..TOKENS * HEADS * width).map(|i| row(i, width)), cpu)?
+                .reshape((TOKENS, HEADS, width))
+        };
+        // Powers of two for the tail query and initial tail state isolate the
+        // rank-one update from any difference in rounding the scalar dot.
+        let q = input(|i, w| {
+            if i % w == 32 {
+                if (i / w).is_multiple_of(HEADS) {
+                    0.5
+                } else {
+                    -0.25
+                }
+            } else {
+                (((i * 17 + 11) % 83) as f32 - 41.) / 109.
+            }
+        })?;
+        let k = input(|i, w| {
+            if i % w != 32 {
+                (((i * 37 + 13) % 97) as f32 - 48.) / 127.
+            } else if i < w {
+                175. / 256.
+            } else if i < 2 * w {
+                -125. / 256.
+            } else {
+                0.
+            }
+        })?;
+        let v = input(|i, _| (((i * 47 + 3) % 113) as f32 - 56.) / 79.)?;
+        let beta = Tensor::from_iter((0..TOKENS * HEADS).map(|i| (2 * i + 3) as f32 / 29.), cpu)?
+            .reshape((TOKENS, HEADS))?;
+        let decay = Tensor::from_iter(
+            (0..TOKENS * HEADS).map(|i| {
+                if i % 3 == 1 {
+                    -std::f32::consts::LN_2
+                } else {
+                    0.
+                }
+            }),
+            cpu,
+        )?
+        .reshape((TOKENS, HEADS))?;
+        let initial = Tensor::from_iter(
+            (0..HEADS * width * width).map(|i| {
+                if i % width != 32 {
+                    (((i * 53 + 7) % 127) as f32 - 63.) / 251.
+                } else if (i / width).is_multiple_of(2) {
+                    0.125
+                } else {
+                    -0.25
+                }
+            }),
+            cpu,
+        )?
+        .reshape((HEADS, width, width))?
+        .transpose(1, 2)?;
+        let scale = f64::from((width as f32).sqrt().recip());
+        let run = |initial: &Tensor, start, len| {
+            scan(
+                initial,
+                &q.narrow(0, start, len)?,
+                &k.narrow(0, start, len)?,
+                &v.narrow(0, start, len)?,
+                &beta.narrow(0, start, len)?,
+                &decay.narrow(0, start, len)?,
+            )
+        };
+        let (full_output, full_state) = run(&initial, 0, TOKENS)?;
+        assert_ggml_bits(&full_state.transpose(1, 2)?, state, "full final state")?;
+        // Apply the scale after dot reduction, as the GGUF caller does.
+        assert_ggml_bits(&(full_output * scale)?, output, "full output")?;
+
+        for (first, intermediate) in (1..TOKENS).zip(split_states) {
+            let (prefix, cached) = run(&initial, 0, first)?;
+            assert_ggml_bits(
+                &cached.transpose(1, 2)?,
+                intermediate,
+                &format!("state after {first}"),
+            )?;
+            let (suffix, end) = run(&cached, first, TOKENS - first)?;
+            assert_ggml_bits(&end.transpose(1, 2)?, state, "split final state")?;
+            assert_ggml_bits(
+                &(Tensor::cat(&[prefix, suffix], 0)? * scale)?,
+                output,
+                "split output",
+            )?;
+        }
+        Ok(())
+    }
+
+    // SHA-256 of all little-endian F32 output and state bits from
+    // ggml_gated_delta_net_ext at 59b716523f1ba73be12a9f0f51eb4c072b7fa523 (AVX2).
+    #[test]
+    fn gguf_gdn_width32_matches_pinned_vector_scan() -> Result<()> {
+        vector_scan_parity(
+            32,
+            "b80d6238f1cc03513df64299b201450fee052c98f5a674d0113639558549ebe7",
+            "c46510ed773b89352e7e9821dfced2618cd0e7b6969b8999a98f75ea43eadbc2",
+            [
+                "7cceb32a450f0f41f3f633fbaae7af3d979ee55d74521ea1e341e3fa570c8da9",
+                "ff86628b317803a920cb2b6a110581186fc76bdd4a8b1af8dd6771cdb0ec1fa9",
+            ],
+        )
+    }
+
+    #[test]
+    fn gguf_gdn_width33_matches_pinned_vector_and_tail_scan() -> Result<()> {
+        vector_scan_parity(
+            33,
+            "d67617443765dadfd356d8873b16caa8c8671d329a2f0cbc451355d0ca54ed01",
+            "f7c89c1151f50e260b0f882c6209aacad590fd4495eec760ce5b26441fc06697",
+            [
+                "8f6b22f3f41e6d584a71640dd81a327bb905c3bebc7379228876fe8c6021dd09",
+                "06dab89bae2f220f27e6d9d40c9e10b2594f29eff670512bc4321669fee31b54",
+            ],
+        )
     }
 }

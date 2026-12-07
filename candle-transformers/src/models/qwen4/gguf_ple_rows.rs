@@ -1,10 +1,12 @@
 //! Bounded CPU reads from the Qwen4-Exp GGUF PLE table.
 
-use super::gguf_split::{self, Table, BLOCK_BYTES, BLOCK_WIDTH};
+use super::gguf_split::{self, Parts, Table, BLOCK_BYTES, BLOCK_WIDTH};
 use super::ngram::{self, Layout};
-use candle::quantized::gguf_file::{Directory, Value};
+#[cfg(test)]
+use candle::quantized::gguf_file::Directory;
+use candle::quantized::gguf_file::Value;
 use candle::{bail, Error, Result};
-use half::f16;
+use half::{bf16, f16};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
@@ -31,6 +33,7 @@ pub(super) struct PackedTable {
     file: File,
     offset: u64,
     stride: usize,
+    bf16: bool,
     max_decoded_bytes: usize,
 }
 
@@ -50,24 +53,31 @@ impl RowReader {
     }
 
     pub(super) fn from_split<T>(
-        parts: &mut [(File, Directory)],
+        parts: &mut Parts,
         table: Option<Table>,
         config: ngram::Config,
         limits: ngram::Limits,
         spec: Spec,
-        load: impl FnOnce(&mut [(File, Directory)], &Layout) -> Result<T>,
+        load: impl FnOnce(&mut Parts, &Layout) -> Result<T>,
     ) -> Result<(Self, T)> {
         if config.shard_count != 1 || spec.layer < 0 {
             bail!("qwen4 GGUF PLE: expected an ordered split and one table with a zero-based layer")
         }
         let width = config.row_width;
         let padded = config.padded_rows;
-        if width == 0 || width > limits.max_row_width || !width.is_multiple_of(BLOCK_WIDTH) {
-            bail!("qwen4 GGUF PLE: IQ4_NL row width must be a bounded multiple of 32")
+        let table = table.ok_or_else(|| Error::msg("qwen4 GGUF PLE: missing packed table"))?;
+        if width == 0
+            || width > limits.max_row_width
+            || (!table.bf16 && !width.is_multiple_of(BLOCK_WIDTH))
+        {
+            bail!("qwen4 GGUF PLE: row width is out of bounds for the table dtype")
         }
-        let stride = (width / BLOCK_WIDTH)
-            .checked_mul(BLOCK_BYTES)
-            .ok_or_else(|| Error::msg("qwen4 GGUF PLE: row stride overflow"))?;
+        let stride = if table.bf16 {
+            width.checked_mul(2)
+        } else {
+            (width / BLOCK_WIDTH).checked_mul(BLOCK_BYTES)
+        }
+        .ok_or_else(|| Error::msg("qwen4 GGUF PLE: row stride overflow"))?;
         let row_bytes = width
             .checked_mul(std::mem::size_of::<f32>())
             .ok_or_else(|| Error::msg("qwen4 GGUF PLE: decoded row size overflow"))?;
@@ -82,7 +92,6 @@ impl RowReader {
             bail!("qwen4 GGUF PLE: architecture, exact zero-based layer or convolution kernel differs")
         }
         let layout = Layout::from_gguf_metadata(config, metadata, limits)?;
-        let table = table.ok_or_else(|| Error::msg("qwen4 GGUF PLE: missing packed table"))?;
         if u64::try_from(table.rows).map_err(Error::wrap)? != padded || table.width != width {
             bail!("qwen4 GGUF PLE: table differs from the configured padded geometry")
         }
@@ -97,6 +106,7 @@ impl RowReader {
                 file,
                 offset: table.offset,
                 stride,
+                bf16: table.bf16,
                 max_decoded_bytes: spec.max_decoded_bytes,
             },
         };
@@ -123,6 +133,17 @@ impl RowReader {
 
 impl PackedTable {
     pub(super) fn read_rows(&mut self, layout: &Layout, rows: &[u64]) -> Result<Vec<f32>> {
+        if self.bf16 && !rows.is_empty() {
+            return read_bf16_rows(
+                &mut self.file,
+                self.offset,
+                layout.row_width(),
+                layout.logical_rows(),
+                rows,
+                self.max_decoded_bytes,
+                &mut 0,
+            );
+        }
         let count = rows
             .len()
             .checked_mul(layout.row_width())
@@ -154,6 +175,50 @@ fn row_offset(table: u64, stride: u64, row: u64) -> Result<u64> {
     row.checked_mul(stride)
         .and_then(|n| table.checked_add(n))
         .ok_or_else(|| Error::msg("qwen4 GGUF PLE: row offset overflow"))
+}
+
+pub(super) fn read_bf16_rows(
+    file: &mut File,
+    offset: u64,
+    width: usize,
+    logical_rows: u64,
+    rows: &[u64],
+    max_bytes: usize,
+    read_count: &mut usize,
+) -> Result<Vec<f32>> {
+    let elements = rows
+        .len()
+        .checked_mul(width)
+        .ok_or_else(|| Error::msg("Qwen4 mixed GGUF: BF16 row batch too large"))?;
+    if width == 0
+        || rows.is_empty()
+        || elements > max_bytes / std::mem::size_of::<f32>()
+        || rows.iter().any(|&row| row >= logical_rows)
+    {
+        bail!("Qwen4 mixed GGUF: BF16 row request out of range or beyond the decoded byte limit")
+    }
+    let stride = width
+        .checked_mul(2)
+        .ok_or_else(|| Error::msg("Qwen4 mixed GGUF: BF16 stride overflow"))?;
+    let mut output = Vec::new();
+    output.try_reserve_exact(elements).map_err(Error::wrap)?;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(stride).map_err(Error::wrap)?;
+    bytes.resize(stride, 0);
+    for &row in rows {
+        let start = row_offset(offset, u64::try_from(stride).map_err(Error::wrap)?, row)?;
+        file.seek(SeekFrom::Start(start))?;
+        *read_count = read_count.saturating_add(1);
+        file.read_exact(&mut bytes)?;
+        for pair in bytes.chunks_exact(2) {
+            let value = bf16::from_le_bytes([pair[0], pair[1]]);
+            if !value.is_finite() {
+                bail!("Qwen4 mixed GGUF: non-finite BF16 row value")
+            }
+            output.push(value.to_f32());
+        }
+    }
+    Ok(output)
 }
 
 fn decode_row(bytes: &[u8], output: &mut Vec<f32>) -> Result<()> {

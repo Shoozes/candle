@@ -1313,11 +1313,31 @@
         "candle-transformers/src/models/qwen4/gguf_weight.rs"
       ]
     },
-    "workflow__qwen4_gguf_mixed_cpu": {
-      "description": "Qwen4 GSQ-RCO CPU admission plan, pinned inventory and seven Windows CPU block and packed-row fixtures. Use feature__qwen4 for the queue, workflow__qwen4_gguf_ple for split and table contracts, and the Qwen4 status for the released text entry point.",
+    "workflow__qwen4_gsq_rco_slots": {
+      "description": "Pinned GSQ-RCO CPU text slots, MTP span admission, header replay and full-model qualification harness. Use workflow__qwen4_gguf_text for the decoder and workflow__qwen4_gguf_mixed_cpu for codec evidence.",
       "status": "active",
       "paths": [
         "docs/qwen4/CPU_ADMISSION.md",
+        "candle-transformers/src/models/qwen4/gguf_gsq_rco.rs",
+        "candle-transformers/src/models/qwen4/gguf_gsq_rco_tests.rs",
+        "candle-transformers/src/models/qwen4/gguf_gsq_rco_parity.rs",
+        "candle-transformers/src/models/qwen4/gsq_rco_slots.tsv"
+      ]
+    },
+    "workflow__qwen4_gguf_mixed_cpu": {
+      "description": "Qwen4 GSQ-RCO CPU admission, inventory replay, core IQ codecs, and authenticated tiny routed split parity. Use workflow__qwen4_gsq_rco_slots for exact full-profile binding and feature__qwen4 for qualification status.",
+      "status": "active",
+      "paths": [
+        "docs/qwen4/CPU_ADMISSION.md",
+        "candle-core/src/quantized/iq3_xxs.rs",
+        "candle-core/src/quantized/iq3_xxs_tests.rs",
+        "candle-core/src/quantized/iq4_xs.rs",
+        "candle-core/src/quantized/iq_cpu.rs",
+        "candle-core/src/quantized/iq1_m.rs",
+        "candle-core/src/quantized/iq2.rs",
+        "candle-core/src/quantized/iq3_s.rs",
+        "candle-transformers/src/models/qwen4/gguf_mixed.rs",
+        "candle-transformers/tests/qwen4_mixed_split.rs",
         "tools/qwen4/gguf_inventory.py",
         "tools/qwen4/test_gguf_inventory.py",
         "tools/lfm2_vl/reference/inspect_gguf_header.py",

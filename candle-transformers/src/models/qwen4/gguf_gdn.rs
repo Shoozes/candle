@@ -40,7 +40,7 @@ impl LayerZero {
             Some(Value::Array(values)) if !values.is_empty() => values.len(),
             _ => bail!("qwen4 GGUF GDN: missing tokenizer vocabulary"),
         };
-        let embedding = Location::find(
+        let embedding = Location::find_for(
             &parts,
             "token_embd.weight".into(),
             GgmlDType::Q8_0,
@@ -188,7 +188,7 @@ impl Recurrent {
             return Err(bad_dimensions());
         }
         let locate = |role, dtype, shape: &[usize]| {
-            Location::find(parts, format!("blk.{layer}.{role}"), dtype, shape)
+            Location::find_for(parts, format!("blk.{layer}.{role}"), dtype, shape)
         };
         let qkv_gate = locate(
             "attn_qkv_gate.weight",
@@ -245,8 +245,8 @@ impl Recurrent {
             Projection::gguf(attention_up.read_q8(parts)?),
             rank,
         );
-        let qkv_gate = qkv_gate.read_q8(parts)?;
-        let out = out.read_q8(parts)?;
+        let qkv_gate = qkv_gate.read_packed(parts)?;
+        let out = out.read_packed(parts)?;
         let packed_projection_bytes =
             qkv_gate.storage_size_in_bytes() + out.storage_size_in_bytes();
         let mixer = gdn::Layer::from_gguf(

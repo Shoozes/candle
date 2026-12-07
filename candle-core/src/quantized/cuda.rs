@@ -628,7 +628,7 @@ impl QCudaStorage {
     }
 
     pub fn zeros(device: &CudaDevice, el_count: usize, dtype: GgmlDType) -> Result<Self> {
-        if dtype.is_bonsai_low_bit() && dtype != GgmlDType::PTQ1_0 {
+        if dtype.requires_exact_storage() && dtype != GgmlDType::PTQ1_0 {
             crate::bail!("{dtype:?} requires CPU storage")
         }
         let size_in_bytes = ceil_div(el_count, dtype.block_size()) * dtype.type_size();
@@ -701,7 +701,16 @@ impl QCudaStorage {
             GgmlDType::Q6K => deq::<crate::quantized::BlockQ6K>(&buffer, block_len, &mut out),
             GgmlDType::Q8K => deq::<crate::quantized::BlockQ8K>(&buffer, block_len, &mut out),
             GgmlDType::PTQ1_0 => deq::<super::BlockPTQ1_0>(&buffer, block_len, &mut out),
-            GgmlDType::Q1_0 | GgmlDType::Q2_0 | GgmlDType::PQ2_0 => {
+            GgmlDType::Q1_0
+            | GgmlDType::Q2_0
+            | GgmlDType::PQ2_0
+            | GgmlDType::Iq3Xxs
+            | GgmlDType::Iq4Xs
+            | GgmlDType::Iq1M
+            | GgmlDType::Iq2Xxs
+            | GgmlDType::Iq2Xs
+            | GgmlDType::Iq2S
+            | GgmlDType::Iq3S => {
                 crate::bail!("{:?} requires CPU storage", self.dtype)
             }
         }
@@ -1374,7 +1383,7 @@ pub fn load_quantized<T: super::GgmlType + Send + Sync + 'static>(
     data: &[T],
 ) -> Result<super::QStorage> {
     let dtype = T::DTYPE;
-    if dtype.is_bonsai_low_bit() && dtype != GgmlDType::PTQ1_0 {
+    if dtype.requires_exact_storage() && dtype != GgmlDType::PTQ1_0 {
         crate::bail!("{dtype:?} requires CPU storage")
     }
     let data = unsafe {

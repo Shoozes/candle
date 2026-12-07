@@ -127,6 +127,11 @@ def native_reference(dll_path: Path, block: bytes, fixture: BlockFixture) -> byt
     return bytes(decoded)
 
 
+def tensor_selection(fixture: BlockFixture) -> dict:
+    return {"tensor": fixture.tensor, "expert": 0 if len(fixture.shape) == 3 else None,
+            "row": 0, "block": 0, "offset": fixture.offset}
+
+
 def prepare(args: argparse.Namespace, fixture: BlockFixture = IQ3_XXS) -> dict:
     require(not args.output.exists(), f"Select a fresh fixture directory: {args.output}")
     report = replay(args.inventory_inputs)
@@ -148,7 +153,7 @@ def prepare(args: argparse.Namespace, fixture: BlockFixture = IQ3_XXS) -> dict:
     outputs = {"block.bin": block, f"grid.{prefix}{8 * fixture.grid_word_bytes}le": grid,
                "ggml.f32le": reference}
     receipt = {
-        "tensor": fixture.tensor, "expert": 0, "row": 0, "block": 0, "offset": fixture.offset,
+        **tensor_selection(fixture),
         "length": fixture.block_bytes, "values": VALUES, "source_url": url, "revision": REVISION,
         "publisher_lfs_sha256": lfs_sha, "header_sha256": HEADER_SHA256,
         "ggml_revision": GGML_REVISION, "ggml_common_sha256": GGML_COMMON_SHA256,

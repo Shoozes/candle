@@ -2390,7 +2390,9 @@ impl GgmlType for BlockQ8K {
     #[allow(unreachable_code)]
     fn from_float(xs: &[f32], ys: &mut [Self]) {
         #[cfg(target_feature = "neon")]
-        return super::neon::quantize_row_q8k(xs, ys);
+        if !ggml_q8_0_activation() {
+            return super::neon::quantize_row_q8k(xs, ys);
+        }
 
         let k = xs.len();
         debug_assert!(
@@ -2564,6 +2566,7 @@ pub fn matmul<T: GgmlType>(
         let quads_total = n_quad / 4;
         let n_tail = n - n_quad; // 0..=3
         let pool = crate::utils::barrier_pool();
+        let ggml_q6k = T::DTYPE == GgmlDType::Q6K && ggml_q8_0_activation();
         let lhs_b: &[T::VecDotType] = lhs_b;
         let dst_ptr = dst.as_mut_ptr() as usize;
         let lhs_row =
@@ -2628,7 +2631,7 @@ pub fn matmul<T: GgmlType>(
             if cfg!(target_arch = "x86_64") && T::DTYPE == GgmlDType::Q6K {
                 // Compact Q6K GEMV has equal-sized dot products; static ranges
                 // avoid the shared cursor overhead on this short decode path.
-                if ggml_q8_0_activation() {
+                if ggml_q6k {
                     // CPU quantization and output dots run on different threads.
                     pool.execute_static(quads_total, |range| {
                         with_ggml_q8_0_activation(|| dot_range(range))
@@ -2645,11 +2648,18 @@ pub fn matmul<T: GgmlType>(
 
         if mode == super::CpuQuantizedMatmulMode::GenericRowwise {
             for row_idx in 0..m {
-                pool.execute_chunked(quads_total, |range| {
+                let dot_range = |range: std::ops::Range<usize>| {
                     for quad_idx in range {
                         dot_quad(row_idx, quad_idx * 4)
                     }
-                });
+                };
+                if ggml_q6k {
+                    pool.execute_chunked(quads_total, |range| {
+                        with_ggml_q8_0_activation(|| dot_range(range))
+                    });
+                } else {
+                    pool.execute_chunked(quads_total, dot_range);
+                }
                 dot_tail(row_idx);
             }
             return Ok(());
@@ -2659,7 +2669,7 @@ pub fn matmul<T: GgmlType>(
         // worker walking a range of items keeps one tile of quantized lhs rows hot in L1 and
         // reads each weight quad once per tile instead of once per row.
         let row_tiles = m.div_ceil(MATMUL_ROW_TILE);
-        pool.execute_chunked(row_tiles * quads_total, |range| {
+        let dot_range = |range: std::ops::Range<usize>| {
             for item in range {
                 let row_start = (item / quads_total) * MATMUL_ROW_TILE;
                 let row_end = m.min(row_start.saturating_add(MATMUL_ROW_TILE));
@@ -2668,13 +2678,25 @@ pub fn matmul<T: GgmlType>(
                     dot_quad(row_idx, col)
                 }
             }
-        });
+        };
+        if ggml_q6k {
+            pool.execute_chunked(row_tiles * quads_total, |range| {
+                with_ggml_q8_0_activation(|| dot_range(range))
+            });
+        } else {
+            pool.execute_chunked(row_tiles * quads_total, dot_range);
+        }
         if n_tail > 0 {
-            pool.execute_chunked(m, |rows| {
+            let tail_rows = |rows: std::ops::Range<usize>| {
                 for row_idx in rows {
                     dot_tail(row_idx)
                 }
-            });
+            };
+            if ggml_q6k {
+                pool.execute_chunked(m, |rows| with_ggml_q8_0_activation(|| tail_rows(rows)));
+            } else {
+                pool.execute_chunked(m, tail_rows);
+            }
         }
         Ok(())
     })

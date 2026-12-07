@@ -14,7 +14,7 @@ pub struct QMetalStorage {
 
 impl QMetalStorage {
     pub fn zeros(device: &MetalDevice, elem_count: usize, dtype: GgmlDType) -> Result<Self> {
-        if dtype.is_bonsai_low_bit() {
+        if dtype.requires_exact_storage() {
             crate::bail!("{dtype:?} requires CPU storage")
         }
         let size = elem_count * dtype.type_size() / dtype.block_size();
@@ -120,7 +120,17 @@ impl QMetalStorage {
                 let vec: Vec<crate::quantized::BlockQ8K> = read_to_vec(&buffer, block_len);
                 crate::quantized::BlockQ8K::to_float(&vec, &mut out);
             }
-            GgmlDType::Q1_0 | GgmlDType::Q2_0 | GgmlDType::PQ2_0 | GgmlDType::PTQ1_0 => {
+            GgmlDType::Q1_0
+            | GgmlDType::Q2_0
+            | GgmlDType::PQ2_0
+            | GgmlDType::PTQ1_0
+            | GgmlDType::Iq3Xxs
+            | GgmlDType::Iq4Xs
+            | GgmlDType::Iq1M
+            | GgmlDType::Iq2Xxs
+            | GgmlDType::Iq2Xs
+            | GgmlDType::Iq2S
+            | GgmlDType::Iq3S => {
                 crate::bail!("{:?} requires CPU storage", self.dtype)
             }
         }
@@ -269,7 +279,7 @@ impl QMetalStorage {
             device.device(),
             &encoder,
             device.kernels(),
-            self.dtype.into(),
+            self.dtype.try_into()?,
             hidden,
             hidden * self.dtype.type_size() / self.dtype.block_size(),
             ids_len,
@@ -334,7 +344,7 @@ impl QMetalStorage {
                 device.device(),
                 &encoder,
                 device.kernels(),
-                self.dtype.into(),
+                self.dtype.try_into()?,
                 (1, 1, n, k),
                 storage.buffer(),
                 (layout.start_offset() + batch_id * k) * storage.dtype().size_in_bytes(),
@@ -423,7 +433,7 @@ impl QMetalStorage {
             device.device(),
             &encoder,
             device.kernels(),
-            self.dtype.into(),
+            self.dtype.try_into()?,
             src0_l.dims(),
             &src0_stride,
             &self.buffer,
@@ -467,7 +477,7 @@ pub fn load_quantized<T: super::GgmlType + Send + Sync + 'static>(
     device: &MetalDevice,
     data: &[T],
 ) -> Result<QStorage> {
-    if T::DTYPE.is_bonsai_low_bit() {
+    if T::DTYPE.requires_exact_storage() {
         crate::bail!("{:?} requires CPU storage", T::DTYPE)
     }
     let buffer = device
@@ -490,9 +500,11 @@ fn read_to_vec<T: Clone>(buffer: &Buffer, n: usize) -> Vec<T> {
     slice.to_vec()
 }
 
-impl From<GgmlDType> for candle_metal_kernels::GgmlDType {
-    fn from(value: GgmlDType) -> Self {
-        match value {
+impl TryFrom<GgmlDType> for candle_metal_kernels::GgmlDType {
+    type Error = crate::Error;
+
+    fn try_from(value: GgmlDType) -> Result<Self> {
+        Ok(match value {
             GgmlDType::Q4_0 => candle_metal_kernels::GgmlDType::Q4_0,
             GgmlDType::Q4_1 => candle_metal_kernels::GgmlDType::Q4_1,
             GgmlDType::Q5_0 => candle_metal_kernels::GgmlDType::Q5_0,
@@ -512,6 +524,13 @@ impl From<GgmlDType> for candle_metal_kernels::GgmlDType {
             GgmlDType::Q2_0 => candle_metal_kernels::GgmlDType::Q2_0,
             GgmlDType::PQ2_0 => candle_metal_kernels::GgmlDType::PQ2_0,
             GgmlDType::PTQ1_0 => candle_metal_kernels::GgmlDType::PTQ1_0,
-        }
+            GgmlDType::Iq3Xxs
+            | GgmlDType::Iq4Xs
+            | GgmlDType::Iq1M
+            | GgmlDType::Iq2Xxs
+            | GgmlDType::Iq2Xs
+            | GgmlDType::Iq2S
+            | GgmlDType::Iq3S => crate::bail!("{value:?} requires CPU storage"),
+        })
     }
 }

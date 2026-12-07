@@ -44,8 +44,22 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 - `candle-core/src/quantized/avx.rs`
 - `candle-core/src/quantized/k_quants.rs`
 - `candle-core/src/quantized/cuda.rs`
+- `candle-core/src/quantized/metal/moe.rs`
 - `candle-core/src/quantized/fast_mmvq.rs`
 - `candle-core/src/quantized/mod.rs`
+- `candle-core/src/quantized/iq1_m.rs`
+- `candle-core/src/quantized/iq2.rs`
+- `candle-core/src/quantized/iq3_s.rs`
+- `candle-core/src/quantized/iq3_xxs.rs`
+- `candle-core/src/quantized/iq3_xxs_tests.rs`
+- `candle-core/src/quantized/iq4_xs.rs`
+- `candle-core/src/quantized/iq_codebooks/LICENSE`
+- `candle-core/src/quantized/iq_codebooks/iq1_m.bin`
+- `candle-core/src/quantized/iq_codebooks/iq2_s.bin`
+- `candle-core/src/quantized/iq_codebooks/iq2_xs.bin`
+- `candle-core/src/quantized/iq_codebooks/iq2_xxs.bin`
+- `candle-core/src/quantized/iq_codebooks/iq3_s.bin`
+- `candle-core/src/quantized/iq_cpu.rs`
 - `candle-core/src/quantized/repack_x86.rs`
 - `candle-kernels/src/mmvq_gguf.cu`
 - `scripts/qwen35/run-bounded-parity.ps1`
@@ -60,6 +74,12 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 
 ## Qwen4 additions
 
+- `candle-transformers/src/models/qwen4/gguf_gsq_rco.rs`
+- `candle-transformers/src/models/qwen4/gguf_gsq_rco_parity.rs`
+- `candle-transformers/src/models/qwen4/gguf_gsq_rco_tests.rs`
+- `candle-transformers/src/models/qwen4/gguf_mixed.rs`
+- `candle-transformers/src/models/qwen4/gsq_rco_slots.tsv`
+- `candle-transformers/tests/qwen4_mixed_split.rs`
 - `candle-transformers/src/models/qwen4/mod.rs`
 - `candle-transformers/src/models/qwen4/ngram.rs`
 - `candle-transformers/src/models/qwen4/ngram_tests.rs`
@@ -105,6 +125,9 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 - `docs/qwen4/sources.lock.json`
 - `docs/qwen4/upstream-reuse.json`
 - `tests/fixtures/qwen4/README.md`
+- `tests/fixtures/qwen4/iq3_xxs_core.bin`
+- `tests/fixtures/qwen4/iq4_xs_core.bin`
+- `tests/fixtures/qwen4/iq_routed_core.bin`
 - `tests/fixtures/qwen4/checkpoint-config.json`
 - `tests/fixtures/qwen4/checkpoint-ple-constants.json`
 - `tests/fixtures/qwen4/ngram-golden.json`
@@ -188,3 +211,4 @@ The Qwen example uses the Pillow RGB resizer from `candle-vlm::image`.
 
 ---
 AI-edited: 2026-12-05T22:50:20-05:00 | agent=Codex/root | task=docs | change=bind the exact GGUF CPU session proof and replay
+AI-edited: 2026-12-07 | agent=Codex/root | task=closeout | change=register the Qwen4 IQ storage and GSQ-RCO CPU session

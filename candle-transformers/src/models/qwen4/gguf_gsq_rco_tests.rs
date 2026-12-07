@@ -1,0 +1,175 @@
+use super::*;
+use candle::quantized::gguf_file::Directory;
+use sha2::{Digest, Sha256};
+use std::{
+    fs::File,
+    io::{self, Cursor, Read, Seek, SeekFrom},
+    path::PathBuf,
+};
+
+struct HeaderOnly {
+    data: Cursor<Vec<u8>>,
+    file_bytes: u64,
+    read_bytes: u64,
+}
+
+impl Read for HeaderOnly {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let count = self.data.read(buf)?;
+        self.read_bytes += count as u64;
+        Ok(count)
+    }
+}
+
+impl Seek for HeaderOnly {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        if let SeekFrom::End(delta) = from {
+            let offset = self
+                .file_bytes
+                .checked_add_signed(delta)
+                .ok_or_else(|| io::Error::other("bad fixture seek"))?;
+            self.data.seek(SeekFrom::Start(offset))
+        } else {
+            self.data.seek(from)
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires two pinned headers; set CANDLE_QWEN4_GSQ_HEADER_DIR"]
+fn gsq_rco_binds_complete_inventory_without_model_payloads() -> Result<()> {
+    let directory = std::env::var_os("CANDLE_QWEN4_GSQ_HEADER_DIR")
+        .map(PathBuf::from)
+        .ok_or_else(|| Error::msg("set CANDLE_QWEN4_GSQ_HEADER_DIR to the two retained headers"))?;
+    let mut parts = Vec::new();
+    let mut read_bytes = 0;
+    let pins = gguf_gsq_rco::pins(&directory)?;
+    for ((file, digest), pin) in [
+        (
+            "main.header",
+            "c6cae00e0cb7e9beeebf26ef4a2594c0a865d6f9049b4c458a2c7b61900a0645",
+        ),
+        (
+            "ple.header",
+            "5a81afe35790442d5771a4440430edc8614cb3885cbf61c2213fb65753139759",
+        ),
+    ]
+    .into_iter()
+    .zip(&pins)
+    {
+        let path = directory.join(file);
+        let data = std::fs::read(&path)?;
+        assert_eq!(format!("{:x}", Sha256::digest(&data)), digest);
+        let mut input = HeaderOnly {
+            data: Cursor::new(data),
+            file_bytes: pin.bytes,
+            read_bytes: 0,
+        };
+        let header = Directory::read_with_limits(&mut input, gguf_split::DIRECTORY_LIMITS)?;
+        assert_eq!(header.tensor_data_offset, input.data.get_ref().len() as u64);
+        assert!(input.read_bytes <= header.tensor_data_offset);
+        read_bytes += input.read_bytes;
+        let mut spans = header.tensor_infos.values().collect::<Vec<_>>();
+        spans.sort_unstable_by_key(|entry| entry.offset);
+        let mut end = 0;
+        for entry in spans {
+            assert!(entry.offset >= end);
+            end = entry
+                .offset
+                .checked_add(entry.packed_size()? as u64)
+                .unwrap();
+        }
+        assert!(header.tensor_data_offset.checked_add(end).unwrap() <= pin.bytes);
+        parts.push((File::open(path)?, header));
+    }
+    assert_eq!(
+        parts
+            .iter()
+            .map(|(_, dir)| dir.tensor_infos.len())
+            .sum::<usize>(),
+        912
+    );
+    let startup = pins.iter().map(|pin| pin.bytes).sum::<u64>() + read_bytes;
+    assert_eq!(gguf_gsq_rco::STARTUP_BYTES, 56_509_838_784);
+    assert!(startup <= gguf_gsq_rco::STARTUP_BYTES);
+    let mut parts = gguf_split::Parts::from_test_headers(parts);
+
+    let required = "blk.0.ffn_down_exps.weight";
+    let entry = parts[0].1.tensor_infos.remove(required).unwrap();
+    assert!(parts.bind_gsq_rco().is_err());
+    parts[0].1.tensor_infos.insert(required.into(), entry);
+    let required = parts[0].1.tensor_infos.get_mut(required).unwrap();
+    let original_type = std::mem::replace(&mut required.ggml_type, 12);
+    assert!(parts.bind_gsq_rco().is_err());
+    parts[0]
+        .1
+        .tensor_infos
+        .get_mut("blk.0.ffn_down_exps.weight")
+        .unwrap()
+        .ggml_type = original_type;
+
+    let mtp = "blk.40.nextn.hnorm.weight";
+    let entry = parts[0].1.tensor_infos.get_mut(mtp).unwrap();
+    let near_overflow = std::mem::replace(&mut entry.offset, u64::MAX - 31);
+    assert!(parts.bind_gsq_rco().is_err());
+    parts[0].1.tensor_infos.get_mut(mtp).unwrap().offset = near_overflow;
+    assert!(!parts.is_gsq_rco());
+    let bindings = parts.bind_gsq_rco()?;
+    assert_eq!(bindings.blocks, 40);
+    assert_eq!(bindings.largest_expert_bytes, 1_351_680);
+
+    let table_dir = &parts[1].1;
+    let entry = &table_dir.tensor_infos[gguf_split::TABLE];
+    let (rows, width) = entry.shape.dims2()?;
+    let table = gguf_split::Table {
+        part: 1,
+        offset: table_dir.tensor_data_offset + entry.offset,
+        rows,
+        width,
+        bf16: true,
+    };
+    let limits = Limits {
+        max_tokens: 128,
+        max_chunk_tokens: 6,
+        max_bytes: 5 * 1024 * 1024 * 1024,
+    };
+    let plan = SplitPlan::locate(&parts, &table, limits, Some(bindings))?;
+    assert_eq!(plan.decoder.selected_expert_bytes, 6 * 8 * 1_351_680);
+    assert_eq!(plan.rows.max_decoded_bytes, 6 * 16 * 128 * size_of::<f32>());
+    let (memory, interval) = memory::admit(
+        &parts,
+        plan.decoder,
+        plan.memory,
+        &plan.hash,
+        plan.hash_limits,
+        &plan.rows,
+        &plan.ple,
+    )?;
+    assert_eq!(interval, 4);
+    let total = plan.head.total_memory(memory)?;
+    assert!(total.required_bytes <= limits.max_bytes);
+    assert!(memory::admit(
+        &parts,
+        plan.decoder,
+        MemoryLimits {
+            max_bytes: memory.required_bytes - 1,
+            ..plan.memory
+        },
+        &plan.hash,
+        plan.hash_limits,
+        &plan.rows,
+        &plan.ple
+    )
+    .is_err());
+    let (reader, ()) = gguf_ple_rows::RowReader::from_split(
+        &mut parts,
+        Some(table),
+        plan.hash,
+        plan.hash_limits,
+        plan.rows,
+        |_, _| Ok(()),
+    )?;
+    assert_eq!(reader.layout().row_width(), 128);
+    println!("verified required=882 mtp=30 blocks=40 header_bytes={read_bytes} projected_startup_bytes={startup} selected_expert_bytes={} memory={total:?}", plan.decoder.selected_expert_bytes);
+    Ok(())
+}

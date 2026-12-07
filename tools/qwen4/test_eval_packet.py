@@ -24,29 +24,34 @@ class EvalPacketTests(unittest.TestCase):
         self.addCleanup(vocabulary.stop)
         self.small_job = 1024
 
-    def packet(self, split, ids):
-        cases = [
-            {"id": name, "prompt": name, "prompt_utf8_sha256": grade.sha256(name.encode()),
-             "prompt_positions": 1, "max_new_tokens": 2, "expected": "blue", "rule": "word"}
-            for name in ids
-        ]
-        split_digest = write_json(self.root / f"{split}.json", cases)
-        other_split = "holdout" if split == "calibration" else "calibration"
+    def packet(self, split, ids, *, paired=False):
+        splits = {split: ids}
+        if paired:
+            splits["calibration"] = ["cal-selected"]
+        pins = {}
+        for section, names in splits.items():
+            cases = [
+                {"id": name, "prompt": name, "prompt_utf8_sha256": grade.sha256(name.encode()),
+                 "prompt_positions": 1, "max_new_tokens": 2, "expected": "blue", "rule": "word"}
+                for name in names
+            ]
+            filename = f"{section}.json"
+            pins[section] = {"path": filename, "sha256": write_json(self.root / filename, cases), "ids": names}
+        for section in ("calibration", "holdout"):
+            pins.setdefault(section, {"path": f"{section}.json", "sha256": "missing", "ids": ["isolated"]})
         self.packet_path = self.root / "packet.json"
         digest = write_json(self.packet_path, {
             "schema": "candle.qwen4.compression-eval.v1",
             "assets": {"model_revision": "test", "vocab_sha256": "test"},
             "teacher": {"total_context_positions": 32, "cache_chunk_tokens": 5, "job_bytes": self.small_job},
-            "splits": {
-                split: {"path": f"{split}.json", "sha256": split_digest, "ids": ids},
-                other_split: {"path": f"{other_split}.json", "sha256": "missing", "ids": ["isolated"]},
-            },
+            "splits": pins,
         })
-        write_json(self.root / f"{split}-prompt-ids.json", {
-            "packet_sha256": digest, "split_sha256": split_digest,
-            "tokenizer": {"vocabulary_size": 4, "model_revision": "test", "vocabulary_sha256": "test"},
-            "ids": {name: [0] for name in ids},
-        })
+        for section, names in splits.items():
+            write_json(self.root / f"{section}-prompt-ids.json", {
+                "packet_sha256": digest, "split_sha256": pins[section]["sha256"],
+                "tokenizer": {"vocabulary_size": 4, "model_revision": "test", "vocabulary_sha256": "test"},
+                "ids": {name: [0] for name in names},
+            })
         return digest
 
     def capture(self, folder, name, text=" Blue. ", decisions=(1, 2), teacher=True):
@@ -92,26 +97,85 @@ class EvalPacketTests(unittest.TestCase):
         return {"schema": "candle.qwen4.candidate-run.v1", "packet_sha256": packet_digest,
                 "split": split, "identity": identity, "cases": observed}
 
-    def grade_candidate(self, digest, split, folder, teacher_digest, receipt=None):
+    def grade_candidate(self, digest, split, folder, teacher_digest, receipt=None, **options):
         runner = self.root / "runner.json"
         if receipt is None:
             receipt = self.runner_receipt(digest, split, folder)
         runner_digest = write_json(runner, receipt)
         return grade.evaluate(self.packet_path, digest, split, folder, teacher_digest,
-                              runner_path=runner, runner_digest=runner_digest)
+                              runner_path=runner, runner_digest=runner_digest, **options)
+
+    def seal_calibration(self, digest, **profile):
+        self.capture(self.root / "calibration", "cal-selected")
+        folder = self.root / "calibration-candidate"
+        self.capture(folder, "cal-selected", teacher=False)
+        if profile.get("format") == "persisted_q8":
+            path = folder / "cal-selected.log"
+            row = json.loads(path.read_text().splitlines()[0])
+            layers = profile["layer_bytes"]
+            row.update(gguf_q4_k_m=False, persisted_q8_shared_down=True, persisted_q8_layer_bytes=layers,
+                       packed_shared_down_matmuls=2 * len(layers))
+            path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+        teacher = grade.evaluate(self.packet_path, digest, "calibration")
+        teacher_digest = write_json(self.root / "calibration-teacher.json", teacher)
+        runner = self.runner_receipt(digest, "calibration", folder, **profile)
+        verdict = self.grade_candidate(digest, "calibration", folder, teacher_digest, runner)
+        calibration = self.root / "selected-calibration.json"
+        selection = self.root / "selection.json"
+        calibration_digest = write_json(calibration, verdict)
+        selected = grade.selection_receipt(digest, calibration, calibration_digest)
+        return dict(selection_path=selection, selection_digest=write_json(selection, selected),
+                    calibration_path=calibration)
 
     def test_calibration_never_opens_holdout(self):
-        digest = self.packet("calibration", ["cal-color"])
-        self.capture(self.root / "calibration", "cal-color")
+        digest = self.packet("calibration", ["cal-selected"])
+        self.capture(self.root / "calibration", "cal-selected")
         receipt = grade.evaluate(self.packet_path, digest, "calibration")
         self.assertEqual(receipt["correct"], 1)
+        selection = self.seal_calibration(digest)
+        calibration = selection["calibration_path"]
+        output = self.root / "cli-selection.json"
+        argv = ["eval_packet.py", "--packet", str(self.packet_path), "--packet-sha256", digest,
+                "--seal-selection", "--calibration-verdict", str(calibration),
+                "--calibration-verdict-sha256", grade.sha256(calibration.read_bytes()), "--output", str(output)]
+        with patch.object(grade.sys, "argv", argv):
+            self.assertEqual(grade.main(), 0)
+        self.assertEqual(json.loads(output.read_bytes()), json.loads(selection["selection_path"].read_bytes()))
         self.assertFalse((self.root / "holdout.json").exists())
         with self.assertRaisesRegex(ValueError, "packet digest differs"):
             grade.evaluate(self.packet_path, "wrong", "calibration")
 
+    def test_gsq_rco_requires_an_unambiguous_sealed_profile(self):
+        name = "cal-mixed"
+        digest = self.packet("calibration", [name])
+        self.capture(self.root / "calibration", name)
+        candidate = self.root / "mixed-candidate"
+        self.capture(candidate, name, teacher=False)
+        log = candidate / f"{name}.log"
+        row = json.loads(log.read_text().splitlines()[0])
+        row.update(gguf_q4_k_m=False, gguf_gsq_rco=True)
+        log.write_text(json.dumps(row) + "\n", encoding="utf-8")
+        teacher = grade.evaluate(self.packet_path, digest, "calibration")
+        teacher_digest = write_json(self.root / "calibration-teacher.json", teacher)
+        with self.assertRaisesRegex(ValueError, "requires a sealed runner"):
+            grade.read_capture(candidate, {"id": name, "max_new_tokens": 2}, [0], 32,
+                               self.small_job, teacher=False)
+        with self.assertRaisesRegex(ValueError, "format differs"):
+            self.grade_candidate(digest, "calibration", candidate, teacher_digest)
+        runner = self.runner_receipt(digest, "calibration", candidate, format="gsq_rco")
+        verdict = self.grade_candidate(digest, "calibration", candidate, teacher_digest, runner)
+        self.assertEqual(verdict["candidate_profile"], {"format": "gsq_rco"})
+        self.assertEqual(verdict["candidate_correct"], 1)
+        row["gguf_q4_k_m"] = True
+        log.write_text(json.dumps(row) + "\n", encoding="utf-8")
+        runner = self.runner_receipt(digest, "calibration", candidate, format="gsq_rco")
+        with self.assertRaisesRegex(ValueError, "ambiguous GSQ-RCO"):
+            self.grade_candidate(digest, "calibration", candidate, teacher_digest, runner)
+
     def test_holdout_protects_teacher_correct_cases_and_common_histories(self):
         names = ["held-one", "held-two"]
-        digest = self.packet("holdout", names)
+        digest = self.packet("holdout", names, paired=True)
+        selection = self.seal_calibration(digest)
         for name in names:
             self.capture(self.root / "holdout", name)
         candidate = self.root / "candidate"
@@ -121,13 +185,13 @@ class EvalPacketTests(unittest.TestCase):
         teacher_digest = write_json(self.root / "holdout-teacher.json", teacher)
         with self.assertRaisesRegex(ValueError, "teacher captures differ"):
             grade.evaluate(self.packet_path, digest, "holdout", candidate, "wrong")
-        result = self.grade_candidate(digest, "holdout", candidate, teacher_digest)
+        result = self.grade_candidate(digest, "holdout", candidate, teacher_digest, **selection)
         self.assertFalse(result["holdout_pass"])
         self.assertEqual(result["regressions"], [names[0]])
         self.assertEqual(len(result["cases"][names[0]]["common_history"]), 1)
         self.assertEqual(len(result["cases"][names[1]]["common_history"]), 2)
         self.capture(candidate, names[0], teacher=False)
-        corrected = self.grade_candidate(digest, "holdout", candidate, teacher_digest)
+        corrected = self.grade_candidate(digest, "holdout", candidate, teacher_digest, **selection)
         self.assertTrue(corrected["holdout_pass"])
         self.assertEqual(corrected["candidate_profile"], {"format": "q4_k_m"})
 
@@ -194,18 +258,18 @@ class EvalPacketTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "candidate capture is not a qualified packed mode"):
                         self.grade_candidate(digest, "calibration", packed, teacher_digest, runner)
 
-    def test_holdout_rejects_mixed_packed_profiles(self):
+    def test_rejects_mixed_packed_profiles(self):
         names = ["held-first", "held-second"]
-        digest = self.packet("holdout", names)
+        digest = self.packet("calibration", names)
         candidate = self.root / "candidate"
         logs = []
         for name in names:
-            self.capture(self.root / "holdout", name)
+            self.capture(self.root / "calibration", name)
             self.capture(candidate, name, teacher=False)
             path = candidate / f"{name}.log"
             logs.append((path, json.loads(path.read_text().splitlines()[0])))
-        teacher = grade.evaluate(self.packet_path, digest, "holdout")
-        teacher_digest = write_json(self.root / "holdout-teacher.json", teacher)
+        teacher = grade.evaluate(self.packet_path, digest, "calibration")
+        teacher_digest = write_json(self.root / "calibration-teacher.json", teacher)
         legacy = {"gguf_q4_k_m": False, "persisted_q8_shared_down": True,
                   "packed_shared_down_matmuls": 2}
         one_layer = {**legacy, "persisted_q8_layer_bytes": {"39": 1_114_112}}
@@ -219,16 +283,16 @@ class EvalPacketTests(unittest.TestCase):
                     path.write_text(json.dumps({**capture, **profile}) + "\n", encoding="utf-8")
                 profile = ({"format": "persisted_q8", "layer_bytes": first["persisted_q8_layer_bytes"]}
                            if first else {})
-                runner = self.runner_receipt(digest, "holdout", candidate, **profile)
+                runner = self.runner_receipt(digest, "calibration", candidate, **profile)
                 if first == second:
-                    verdict = self.grade_candidate(digest, "holdout", candidate, teacher_digest, runner)
-                    self.assertTrue(verdict["holdout_pass"])
+                    verdict = self.grade_candidate(digest, "calibration", candidate, teacher_digest, runner)
+                    self.assertIsNone(verdict["holdout_pass"])
                     self.assertEqual(verdict["candidate_profile"], {
                         "format": "persisted_q8", "layer_bytes": first["persisted_q8_layer_bytes"],
                     })
                 else:
                     with self.assertRaisesRegex(ValueError, "held-second: .*differ.* from the runner profile"):
-                        self.grade_candidate(digest, "holdout", candidate, teacher_digest, runner)
+                        self.grade_candidate(digest, "calibration", candidate, teacher_digest, runner)
 
     def test_q8_declared_layers_must_match_native_dispatches(self):
         digest = self.packet("calibration", ["cal-color"])
@@ -273,14 +337,14 @@ class EvalPacketTests(unittest.TestCase):
             self.grade_candidate(digest, "calibration", candidate, teacher_digest, runner)
 
     def test_impossible_layer_maps_refuse_even_with_matching_dispatches(self):
-        digest = self.packet("holdout", ["held-one", "held-two"])
+        digest = self.packet("calibration", ["held-one", "held-two"])
         candidate = self.root / "candidate"
         names = ["held-one", "held-two"]
         for name in names:
-            self.capture(self.root / "holdout", name)
+            self.capture(self.root / "calibration", name)
             self.capture(candidate, name, teacher=False)
-        teacher = grade.evaluate(self.packet_path, digest, "holdout")
-        teacher_digest = write_json(self.root / "holdout-teacher.json", teacher)
+        teacher = grade.evaluate(self.packet_path, digest, "calibration")
+        teacher_digest = write_json(self.root / "calibration-teacher.json", teacher)
         for layers in ({"999": 1}, {"38": 1_114_112}, {"39": 1}, {"39": True},
                        {"39": 1_114_112.0}, {"39": "1114112"}, {"039": 1_114_112}):
             with self.subTest(layers=layers):
@@ -291,34 +355,34 @@ class EvalPacketTests(unittest.TestCase):
                                packed_shared_down_matmuls=2, persisted_q8_layer_bytes=layers)
                     log.write_text(json.dumps(row) + "\n", encoding="utf-8")
                 for declared in ({"39": 1_114_112}, layers):
-                    runner = self.runner_receipt(digest, "holdout", candidate, format="persisted_q8",
+                    runner = self.runner_receipt(digest, "calibration", candidate, format="persisted_q8",
                                                  layer_bytes=declared)
                     with self.assertRaisesRegex(ValueError, "unsupported .*layer|Unsupported .*layer"):
-                        self.grade_candidate(digest, "holdout", candidate, teacher_digest, runner)
+                        self.grade_candidate(digest, "calibration", candidate, teacher_digest, runner)
 
     def test_runner_freezes_case_asset_build_and_capture_identity(self):
-        digest = self.packet("holdout", ["held-one", "held-two"])
+        digest = self.packet("calibration", ["held-one", "held-two"])
         candidate = self.root / "candidate"
         for name in ["held-one", "held-two"]:
-            self.capture(self.root / "holdout", name)
+            self.capture(self.root / "calibration", name)
             self.capture(candidate, name, teacher=False)
-        teacher = grade.evaluate(self.packet_path, digest, "holdout")
-        teacher_digest = write_json(self.root / "holdout-teacher.json", teacher)
-        runner = self.runner_receipt(digest, "holdout", candidate)
-        verdict = self.grade_candidate(digest, "holdout", candidate, teacher_digest, runner)
-        self.assertTrue(verdict["holdout_pass"])
+        teacher = grade.evaluate(self.packet_path, digest, "calibration")
+        teacher_digest = write_json(self.root / "calibration-teacher.json", teacher)
+        runner = self.runner_receipt(digest, "calibration", candidate)
+        verdict = self.grade_candidate(digest, "calibration", candidate, teacher_digest, runner)
+        self.assertIsNone(verdict["holdout_pass"])
         self.assertEqual(verdict["candidate_identity"], runner["identity"])
         for key, changed in (("asset_pins_sha256", "f" * 64), ("binary_sha256", "e" * 64),
                              ("source_tree", "d" * 40), ("prefill_chunk_tokens", 4)):
             modified = {**runner, "identity": {**runner["identity"], key: changed}}
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, "identity differs|chunk size differs"):
-                self.grade_candidate(digest, "holdout", candidate, teacher_digest, modified)
+                self.grade_candidate(digest, "calibration", candidate, teacher_digest, modified)
         self.capture(candidate, "held-two", text="red", teacher=False)
         with self.assertRaisesRegex(ValueError, "capture bytes differ"):
-            self.grade_candidate(digest, "holdout", candidate, teacher_digest, runner)
+            self.grade_candidate(digest, "calibration", candidate, teacher_digest, runner)
         path = self.root / "runner.json"
         with self.assertRaisesRegex(ValueError, "runner receipt digest differs"):
-            grade.evaluate(self.packet_path, digest, "holdout", candidate, teacher_digest,
+            grade.evaluate(self.packet_path, digest, "calibration", candidate, teacher_digest,
                            runner_path=path, runner_digest="0" * 64)
 
     def test_historical_replay_requires_frozen_verdict_and_cannot_grade_new_pass(self):
@@ -343,6 +407,96 @@ class EvalPacketTests(unittest.TestCase):
         self.capture(candidate, "cal-color", text="red", teacher=False)
         with self.assertRaisesRegex(ValueError, "Historical verdict does not match"):
             grade.evaluate(self.packet_path, digest, "calibration", candidate, teacher_digest, **legacy)
+
+    def test_holdout_rejects_candidate_identity_changes_before_reading_captures(self):
+        names = ["held-one", "held-two"]
+        digest = self.packet("holdout", names, paired=True)
+        for name in names:
+            self.capture(self.root / "holdout", name)
+        candidate = self.root / "candidate"
+        for name in names:
+            self.capture(candidate, name, teacher=False)
+        teacher = grade.evaluate(self.packet_path, digest, "holdout")
+        teacher_digest = write_json(self.root / "holdout-teacher.json", teacher)
+        selected = self.seal_calibration(digest)
+        changes = (
+            {"source_tree": "d" * 40}, {"binary_sha256": "e" * 64}, {"asset_pins_sha256": "f" * 64},
+            {"source_tree": "d" * 40, "binary_sha256": "e" * 64, "asset_pins_sha256": "f" * 64},
+            {"format": "persisted_q8", "layer_bytes": {"39": 1_114_112}},
+        )
+        for profile in changes:
+            runner = self.runner_receipt(digest, "holdout", candidate, **profile)
+            with self.subTest(profile=profile), self.assertRaisesRegex(ValueError, "Holdout candidate identity differs"):
+                self.grade_candidate(digest, "holdout", self.root / "unopened", teacher_digest, runner, **selected)
+        selected = self.seal_calibration(digest, format="persisted_q8", layer_bytes={"39": 1_114_112})
+        runner = self.runner_receipt(digest, "holdout", candidate, format="persisted_q8",
+                                     layer_bytes={"38": 1_114_112, "39": 1_114_112})
+        with self.assertRaisesRegex(ValueError, "Holdout candidate identity differs"):
+            self.grade_candidate(digest, "holdout", self.root / "unopened", teacher_digest, runner, **selected)
+
+    def test_holdout_requires_authentic_selection_and_calibration(self):
+        names = ["held-one", "held-two"]
+        digest = self.packet("holdout", names, paired=True)
+        candidate = self.root / "candidate"
+        for name in names:
+            self.capture(self.root / "holdout", name)
+            self.capture(candidate, name, teacher=False)
+        teacher = grade.evaluate(self.packet_path, digest, "holdout")
+        teacher_digest = write_json(self.root / "holdout-teacher.json", teacher)
+        selected = self.seal_calibration(digest)
+        runner = self.runner_receipt(digest, "holdout", candidate)
+        unread = self.root / "unopened"
+        with self.assertRaisesRegex(ValueError, "requires a sealed selection"):
+            self.grade_candidate(digest, "holdout", unread, teacher_digest, runner)
+        with self.assertRaisesRegex(ValueError, "Selection receipt digest differs"):
+            self.grade_candidate(digest, "holdout", unread, teacher_digest, runner,
+                                 **{**selected, "selection_digest": "0" * 64})
+
+        path = selected["selection_path"]
+        original = json.loads(path.read_bytes())
+        for edited, message in (
+            ([], "malformed"),
+            ({**original, "packet_sha256": "0" * 64}, "different packet"),
+            ({**original, "candidate_identity_sha256": "0" * 64}, "differs from the authenticated calibration"),
+        ):
+            with self.subTest(selection=edited), self.assertRaisesRegex(ValueError, message):
+                self.grade_candidate(digest, "holdout", unread, teacher_digest, runner,
+                                     **{**selected, "selection_digest": write_json(path, edited)})
+        write_json(path, original)
+        calibration = selected["calibration_path"]
+        valid = json.loads(calibration.read_bytes())
+        for changes in ({"split": "holdout"}, {"packet_sha256": "0" * 64}):
+            with self.subTest(calibration=changes):
+                bad_digest = write_json(calibration, {**valid, **changes})
+                write_json(path, original)
+                with self.assertRaisesRegex(ValueError, "Calibration verdict digest differs"):
+                    self.grade_candidate(digest, "holdout", unread, teacher_digest, runner, **selected)
+                bad_selection = {**original, "calibration_verdict_sha256": bad_digest}
+                with self.assertRaisesRegex(ValueError, "requires a current calibration verdict"):
+                    self.grade_candidate(digest, "holdout", unread, teacher_digest, runner,
+                                         **{**selected, "selection_digest": write_json(path, bad_selection)})
+
+    def test_historical_v2_holdout_replays_without_a_new_selection(self):
+        names = ["held-one", "held-two"]
+        digest = self.packet("holdout", names, paired=True)
+        candidate = self.root / "candidate"
+        for name in names:
+            self.capture(self.root / "holdout", name)
+            self.capture(candidate, name, teacher=False)
+        teacher = grade.evaluate(self.packet_path, digest, "holdout")
+        teacher_digest = write_json(self.root / "holdout-teacher.json", teacher)
+        selection = self.seal_calibration(digest)
+        archived = self.grade_candidate(digest, "holdout", candidate, teacher_digest, **selection)
+        self.assertEqual(archived["schema"], "candle.qwen4.candidate-eval.v3")
+        self.assertEqual(archived.pop("selection_receipt_sha256"), selection["selection_digest"])
+        archived.pop("calibration_verdict_sha256")
+        archived["schema"] = grade.CANDIDATE_SCHEMA
+        path = self.root / "old-holdout.json"
+        old_digest = write_json(path, archived)
+        replay = self.grade_candidate(digest, "holdout", candidate, teacher_digest,
+                                      legacy_path=path, legacy_digest=old_digest)
+        self.assertEqual(replay["historical_verdict"], archived)
+        self.assertNotIn("holdout_pass", replay)
 
 
 if __name__ == "__main__":

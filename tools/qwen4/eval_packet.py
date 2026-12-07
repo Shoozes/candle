@@ -21,6 +21,8 @@ SPLITS = ("calibration", "holdout")
 PREFILL_CHUNK = 5
 Q8_LAYER_BYTES = 1_114_112
 CAPTURE_DIGESTS = ("log_sha256", "logits_sha256", "job_sha256")
+SELECTION_SCHEMA = "candle.qwen4.candidate-selection.v1"
+CANDIDATE_SCHEMA = "candle.qwen4.candidate-eval.v2"
 
 
 def json_value(raw):
@@ -105,24 +107,28 @@ def read_capture(directory, case, prompt_ids, context, job_bytes, *, teacher, ru
             f"{stem}: generation budget or bounded context differs")
     persisted = capture["persisted_q8_shared_down"]
     gguf = capture.get("gguf_q4_k_m")
+    gsq = capture.get("gguf_gsq_rco", False)
     # The original single-layer Q8 capture predates the GGUF mode flag.
     if ("gguf_q4_k_m" not in capture and persisted is True
             and "persisted_q8_layer_bytes" not in capture):
         gguf = False
     dispatches = capture["packed_shared_down_matmuls"]
     require(type(dispatches) is int and dispatches >= 0, f"{stem}: invalid packed dispatch count")
+    require(type(gsq) is bool and (not gsq or (gguf is False and persisted is False)),
+            f"{stem}: ambiguous GSQ-RCO capture format")
     if teacher:
-        require(persisted is False and gguf is False and dispatches == 0,
+        require(persisted is False and gguf is False and not gsq and dispatches == 0,
                 f"{stem}: teacher capture is not the BF16 path")
     else:
-        require((persisted is False and gguf is True and dispatches == 0)
+        require((persisted is False and (gguf is True or gsq) and dispatches == 0)
                 or (persisted is True and gguf is False and dispatches > 0),
                 f"{stem}: candidate capture is not a qualified packed mode")
+        require(not gsq or runner is not None, f"{stem}: GSQ-RCO requires a sealed runner profile")
+        mode = "gsq_rco" if gsq else "q4_k_m" if gguf else "persisted_q8"
         if runner is not None:
             admitted = runner["identity"]
-            mode = "q4_k_m" if gguf else "persisted_q8"
             require(mode == admitted["format"], f"{stem}: format differs from the runner profile")
-            if gguf:
+            if gguf or gsq:
                 require(capture["gguf_profile"]["memory_plan"]["max_chunk_tokens"]
                         == admitted["prefill_chunk_tokens"],
                         f"{stem}: runtime chunk limit differs from the runner profile")
@@ -173,9 +179,8 @@ def read_capture(directory, case, prompt_ids, context, job_bytes, *, teacher, ru
         "peak_job_memory_bytes": job["peak_job_memory_bytes"],
     }
     if not teacher:
-        profile = (
-            {"format": "q4_k_m"} if gguf else q8_profile(capture, len(prompt_ids), len(decisions), stem)
-        )
+        profile = (q8_profile(capture, len(prompt_ids), len(decisions), stem)
+                   if persisted else {"format": mode})
         if runner is not None:
             require(not persisted or profile["layer_bytes"] == admitted["layer_bytes"],
                     f"{stem}: persisted Q8 layers differ from the runner profile")
@@ -198,6 +203,38 @@ def candidate_identity_digest(identity):
     return sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode())
 
 
+def selection_receipt(packet_digest, calibration_path, calibration_digest):
+    calibration = sealed_json(calibration_path, calibration_digest, "Calibration verdict")
+    require(isinstance(calibration, dict)
+            and calibration.get("schema") == CANDIDATE_SCHEMA
+            and calibration.get("split") == "calibration"
+            and calibration.get("packet_sha256") == packet_digest
+            and calibration.get("holdout_pass", False) is None,
+            "Selection requires a current calibration verdict for this packet")
+    identity = calibration.get("candidate_identity")
+    require(isinstance(identity, dict) and identity, "Calibration verdict lacks a candidate identity")
+    return {
+        "schema": SELECTION_SCHEMA,
+        "packet_sha256": packet_digest,
+        "calibration_verdict_sha256": calibration_digest,
+        "candidate_identity_sha256": candidate_identity_digest(identity),
+    }
+
+
+def check_holdout_selection(packet_digest, identity, selection_path, selection_digest, calibration_path):
+    require(selection_path is not None and selection_digest is not None and calibration_path is not None,
+            "New holdout grading requires a sealed selection and its calibration verdict")
+    selection = sealed_json(selection_path, selection_digest, "Selection receipt")
+    require(isinstance(selection, dict) and selection.get("schema") == SELECTION_SCHEMA
+            and selection.get("packet_sha256") == packet_digest,
+            "Selection receipt is malformed or for a different packet")
+    expected = selection_receipt(packet_digest, calibration_path, selection.get("calibration_verdict_sha256"))
+    require(selection == expected, "Selection receipt differs from the authenticated calibration verdict")
+    require(candidate_identity_digest(identity) == expected["candidate_identity_sha256"],
+            "Holdout candidate identity differs from the calibration selection")
+    return expected
+
+
 def candidate_receipt(path, digest, packet_digest, split, cases, context, bounds):
     receipt = sealed_json(path, digest, "Candidate runner receipt")
     require(receipt["schema"] == "candle.qwen4.candidate-run.v1"
@@ -205,7 +242,7 @@ def candidate_receipt(path, digest, packet_digest, split, cases, context, bounds
             "Candidate runner receipt is for a different packet or split")
     identity = receipt["identity"]
     mode = identity["format"]
-    require(mode in ("q4_k_m", "persisted_q8"), "Unsupported candidate format")
+    require(mode in ("q4_k_m", "persisted_q8", "gsq_rco"), "Unsupported candidate format")
     require(q8_layers(identity.get("layer_bytes")) if mode == "persisted_q8"
             else "layer_bytes" not in identity, "Unsupported candidate layer profile")
     require(type(identity["context_limit"]) is int and identity["context_limit"] == context
@@ -248,7 +285,8 @@ def common_history(teacher, candidate, teacher_rows, candidate_rows):
 
 
 def evaluate(packet_path, packet_digest, split, candidate=None, teacher_digest=None, *,
-             runner_path=None, runner_digest=None, legacy_path=None, legacy_digest=None):
+             runner_path=None, runner_digest=None, legacy_path=None, legacy_digest=None,
+             selection_path=None, selection_digest=None, calibration_path=None):
     packet, cases, tokens, ids_digest = packet_cases(packet_path, packet_digest, split)
     bounds = packet["teacher"]
     context, job_bytes = bounds["total_context_positions"], bounds["job_bytes"]
@@ -274,11 +312,20 @@ def evaluate(packet_path, packet_digest, split, candidate=None, teacher_digest=N
     require(json_value(frozen) == receipt,
             f"{split} teacher captures differ from the verified receipt")
 
-    require((runner_path is not None and legacy_path is None)
-            or (runner_path is None and legacy_path is not None),
+    require(runner_path is not None or legacy_path is not None,
             "Candidate grading requires a frozen runner receipt or an explicit historical replay")
+    new_holdout = split == "holdout" and legacy_path is None
+    require(new_holdout or all(arg is None for arg in (selection_path, selection_digest, calibration_path)),
+            "A calibration selection applies only to new holdout grading")
+    historical = sealed_json(legacy_path, legacy_digest, "Historical verdict") if legacy_path is not None else None
+    if legacy_path is not None:
+        expected_schema = CANDIDATE_SCHEMA if runner_path is not None else "candle.qwen4.candidate-eval.v1"
+        require(isinstance(historical, dict) and historical.get("schema") == expected_schema,
+                "Historical replay requires a matching verdict schema and runner receipt mode")
     runner = (candidate_receipt(runner_path, runner_digest, packet_digest, split, cases, context, bounds)
               if runner_path is not None else None)
+    selection = (check_holdout_selection(packet_digest, runner["identity"], selection_path, selection_digest,
+                                         calibration_path) if new_holdout else None)
     comparisons = {}
     candidate_profile = None
     for case in cases:
@@ -310,11 +357,15 @@ def evaluate(packet_path, packet_digest, split, candidate=None, teacher_digest=N
         "cases": comparisons,
     }
     if runner is not None:
-        verdict["schema"] = "candle.qwen4.candidate-eval.v2"
+        verdict["schema"] = CANDIDATE_SCHEMA
         verdict["candidate_receipt_sha256"] = runner_digest
         verdict["candidate_identity"] = runner["identity"]
+    if selection is not None:
+        verdict["schema"] = "candle.qwen4.candidate-eval.v3"
+        verdict["selection_receipt_sha256"] = selection_digest
+        verdict["calibration_verdict_sha256"] = selection["calibration_verdict_sha256"]
+    if historical is None:
         return verdict
-    historical = sealed_json(legacy_path, legacy_digest, "Historical verdict")
     # Early v1 verdicts predate the candidate profile field.
     if "candidate_profile" not in historical:
         verdict.pop("candidate_profile")
@@ -332,8 +383,13 @@ def main():
     parser.add_argument("--teacher-receipt-sha256", help="Required when grading a candidate")
     parser.add_argument("--candidate-receipt", type=Path, help="Frozen runner receipt for new grading")
     parser.add_argument("--candidate-receipt-sha256")
-    parser.add_argument("--legacy-verdict", type=Path, help="Replay an existing v1 verdict without grading anew")
+    parser.add_argument("--legacy-verdict", type=Path, help="Replay an existing v1 or v2 verdict without grading anew")
     parser.add_argument("--legacy-verdict-sha256")
+    parser.add_argument("--seal-selection", action="store_true", help="Seal a candidate from a v2 calibration verdict")
+    parser.add_argument("--calibration-verdict", type=Path, help="Selected candidate's sealed calibration verdict")
+    parser.add_argument("--calibration-verdict-sha256", help="Required when sealing a selection")
+    parser.add_argument("--selection", type=Path, help="Sealed calibration selection for new holdout grading")
+    parser.add_argument("--selection-sha256")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if bool(args.candidate) != bool(args.teacher_receipt_sha256):
@@ -341,13 +397,27 @@ def main():
     if (bool(args.candidate_receipt) != bool(args.candidate_receipt_sha256)
             or bool(args.legacy_verdict) != bool(args.legacy_verdict_sha256)):
         parser.error("Runner receipts and legacy verdicts require their respective SHA-256")
-    if (bool(args.candidate_receipt) + bool(args.legacy_verdict)) != bool(args.candidate):
-        parser.error("Use one candidate runner receipt or explicit historical verdict with --candidate")
+    if bool(args.candidate_receipt or args.legacy_verdict) != bool(args.candidate):
+        parser.error("Use a candidate runner receipt or explicit historical verdict with --candidate")
+    if args.seal_selection:
+        if (args.split != "calibration" or args.candidate or args.selection or args.selection_sha256
+                or not args.calibration_verdict or not args.calibration_verdict_sha256):
+            parser.error("Seal a selection with the calibration verdict and SHA-256, without grading a candidate")
+    elif args.calibration_verdict_sha256:
+        parser.error("--calibration-verdict-sha256 applies only to --seal-selection")
+    elif any((args.selection, args.selection_sha256, args.calibration_verdict)) and (
+            args.split != "holdout" or not args.candidate or args.legacy_verdict):
+        parser.error("Selection and calibration verdict arguments apply only to new holdout grading")
     try:
-        report = evaluate(args.packet, args.packet_sha256, args.split, args.candidate,
-                          args.teacher_receipt_sha256, runner_path=args.candidate_receipt,
-                          runner_digest=args.candidate_receipt_sha256, legacy_path=args.legacy_verdict,
-                          legacy_digest=args.legacy_verdict_sha256)
+        if args.seal_selection:
+            packet_cases(args.packet, args.packet_sha256, "calibration")
+            report = selection_receipt(args.packet_sha256, args.calibration_verdict, args.calibration_verdict_sha256)
+        else:
+            report = evaluate(args.packet, args.packet_sha256, args.split, args.candidate,
+                              args.teacher_receipt_sha256, runner_path=args.candidate_receipt,
+                              runner_digest=args.candidate_receipt_sha256, legacy_path=args.legacy_verdict,
+                              legacy_digest=args.legacy_verdict_sha256, selection_path=args.selection,
+                              selection_digest=args.selection_sha256, calibration_path=args.calibration_verdict)
         result = (json.dumps(report, ensure_ascii=True, indent=2) + "\n").encode("utf-8")
         if args.output is not None:
             publish_bytes(args.output, result)

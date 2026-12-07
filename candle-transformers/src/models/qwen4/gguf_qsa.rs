@@ -126,7 +126,7 @@ impl Layer {
             .checked_mul(index_width)
             .ok_or_else(bad_shape)?;
         let locate = |role, dtype, shape: &[usize]| {
-            Location::find(parts, format!("blk.{layer}.{role}.weight"), dtype, shape)
+            Location::find_for(parts, format!("blk.{layer}.{role}.weight"), dtype, shape)
         };
         let hc_norm = locate("hc_attn_norm", GgmlDType::F32, &[geometry.channels])?;
         let hc_down = locate(
@@ -191,10 +191,10 @@ impl Layer {
         let attention = attention::Layer::from_gguf(
             config,
             attention::GgufWeights {
-                query_gate: Projection::gguf(query.read_q8(parts)?),
-                key: Projection::gguf(key.read_q8(parts)?),
-                value: Projection::gguf(value.read_q8(parts)?),
-                output: Projection::gguf(output.read_q8(parts)?),
+                query_gate: query.read_projection(parts)?,
+                key: key.read_projection(parts)?,
+                value: value.read_projection(parts)?,
+                output: output.read_projection(parts)?,
                 query_norm: query_norm.read_f32(parts)?,
                 key_norm: key_norm.read_f32(parts)?,
                 indexer,

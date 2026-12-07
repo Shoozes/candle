@@ -1,5 +1,6 @@
 //! Shape-checked weight reads from an admitted Qwen4 GGUF split.
 
+use super::{bf16_projection::Projection, gguf_split::Parts};
 use candle::quantized::{
     gguf_file::{Directory, TensorInfo},
     GgmlDType, QTensor,
@@ -46,6 +47,32 @@ impl Location {
         self.bytes
     }
 
+    pub(super) fn part(&self) -> usize {
+        self.part
+    }
+
+    pub(super) fn dtype(&self) -> GgmlDType {
+        self.info.ggml_dtype
+    }
+
+    pub(super) fn find_for(
+        parts: &Parts,
+        name: String,
+        released: GgmlDType,
+        shape: &[usize],
+    ) -> Result<Self> {
+        let dtype = if parts.is_gsq_rco() {
+            parts
+                .iter()
+                .find_map(|(_, directory)| directory.tensor_infos.get(&name))
+                .ok_or_else(|| Error::msg(format!("Qwen4 GSQ-RCO: missing bound tensor {name}")))?
+                .dtype()?
+        } else {
+            released
+        };
+        Self::find(parts, name, dtype, shape)
+    }
+
     pub(super) fn find(
         parts: &[(File, Directory)],
         name: String,
@@ -74,7 +101,7 @@ impl Location {
         })
     }
 
-    /// Read only requested token rows, using the existing Q8_0 decoder.
+    /// Read only requested token rows in the admitted storage format.
     pub(super) fn embedding(&self, parts: &mut [(File, Directory)], ids: &[u32]) -> Result<Tensor> {
         let (rows, width) = self.info.shape.dims2()?;
         if ids.is_empty() || ids.iter().any(|&id| id as usize >= rows) {
@@ -82,6 +109,12 @@ impl Location {
                 "qwen4 GGUF: {} received an empty or out-of-range token batch",
                 self.name
             )
+        }
+        if self.dtype() == GgmlDType::BF16 {
+            let bytes = super::gguf_prefix::memory::product(&[ids.len(), width, size_of::<f32>()])?;
+            let row_ids = ids.iter().copied().map(u64::from).collect::<Vec<_>>();
+            let values = self.bf16_rows(parts, &row_ids, rows as u64, bytes, &mut 0)?;
+            return Tensor::from_vec(values, (ids.len(), width), &Device::Cpu);
         }
         let stride = self.bytes / rows;
         let (file, directory) = &mut parts[self.part];
@@ -107,10 +140,41 @@ impl Location {
         Tensor::cat(&output, 0)
     }
 
-    fn read(&self, parts: &mut [(File, Directory)]) -> Result<QTensor> {
+    pub(super) fn read(&self, parts: &mut [(File, Directory)]) -> Result<QTensor> {
         let (file, directory) = &mut parts[self.part];
         self.info
             .read(file, directory.tensor_data_offset, &Device::Cpu)
+    }
+
+    pub(super) fn bf16_rows(
+        &self,
+        parts: &mut [(File, Directory)],
+        ids: &[u64],
+        logical_rows: u64,
+        max_bytes: usize,
+        read_count: &mut usize,
+    ) -> Result<Vec<f32>> {
+        let (rows, width) = self.info.shape.dims2()?;
+        if self.info.ggml_dtype != GgmlDType::BF16 || logical_rows > rows as u64 {
+            bail!(
+                "Qwen4 mixed GGUF: invalid BF16 row binding for {}",
+                self.name
+            )
+        }
+        let (file, directory) = &mut parts[self.part];
+        let offset = directory
+            .tensor_data_offset
+            .checked_add(self.info.offset)
+            .ok_or_else(|| Error::msg("Qwen4 mixed GGUF: BF16 table offset overflow"))?;
+        super::gguf_ple_rows::read_bf16_rows(
+            file,
+            offset,
+            width,
+            logical_rows,
+            ids,
+            max_bytes,
+            read_count,
+        )
     }
 
     pub(super) fn read_q8(&self, parts: &mut [(File, Directory)]) -> Result<QTensor> {
@@ -120,6 +184,25 @@ impl Location {
             check_q8(&data, self.bytes, &self.name)?;
         }
         Ok(tensor)
+    }
+
+    pub(super) fn read_packed(&self, parts: &mut [(File, Directory)]) -> Result<QTensor> {
+        match self.dtype() {
+            GgmlDType::Q8_0 => self.read_q8(parts),
+            GgmlDType::Q4K | GgmlDType::Q5K | GgmlDType::Q6K | GgmlDType::Iq4Xs => self.read(parts),
+            dtype => bail!(
+                "qwen4 GGUF: unsupported packed projection {dtype:?} for {}",
+                self.name
+            ),
+        }
+    }
+
+    pub(super) fn read_projection(&self, parts: &mut [(File, Directory)]) -> Result<Projection> {
+        if self.dtype() == GgmlDType::BF16 {
+            Ok(Projection::GgufBf16(self.read_bf16(parts)?))
+        } else {
+            Ok(Projection::gguf(self.read_packed(parts)?))
+        }
     }
 
     pub(super) fn read_bf16(&self, parts: &mut [(File, Directory)]) -> Result<Tensor> {
@@ -154,24 +237,8 @@ impl Location {
         parts: &mut [(File, Directory)],
         id: u32,
     ) -> Result<QTensor> {
-        let (experts, rows, width) = self.info.shape.dims3()?;
-        if id as usize >= experts || self.info.ggml_dtype != GgmlDType::Q4K {
-            bail!("qwen4 GGUF: invalid Q4_K expert {id} in {}", self.name)
-        }
+        let weight = self.read_expert(parts, id, GgmlDType::Q4K)?;
         let bytes = self.expert_bytes()?;
-        let offset = u64::from(id)
-            .checked_mul(u64::try_from(bytes).map_err(Error::wrap)?)
-            .and_then(|offset| self.info.offset.checked_add(offset))
-            .ok_or_else(|| Error::msg("qwen4 GGUF: expert offset overflow"))?;
-        let info = TensorInfo {
-            ggml_dtype: GgmlDType::Q4K,
-            shape: Shape::from((rows, width)),
-            offset,
-        };
-        let (file, directory) = &mut parts[self.part];
-        #[cfg(test)]
-        read_attempts::record(read_attempts::Kind::Expert);
-        let weight = info.read(file, directory.tensor_data_offset, &Device::Cpu)?;
         let data = weight.data()?;
         if data.len() != bytes
             || data.chunks_exact(GgmlDType::Q4K.type_size()).any(|block| {
@@ -186,6 +253,46 @@ impl Location {
         }
         drop(data);
         Ok(weight)
+    }
+
+    pub(super) fn read_routed(&self, parts: &mut [(File, Directory)], id: u32) -> Result<QTensor> {
+        match self.dtype() {
+            GgmlDType::Q4K => self.read_q4k_expert(parts, id),
+            dtype if dtype.is_imported_iq() => self.read_expert(parts, id, dtype),
+            dtype => bail!(
+                "qwen4 GGUF: unsupported expert format {dtype:?} for {}",
+                self.name
+            ),
+        }
+    }
+
+    pub(super) fn read_expert(
+        &self,
+        parts: &mut [(File, Directory)],
+        id: u32,
+        dtype: GgmlDType,
+    ) -> Result<QTensor> {
+        let (experts, rows, width) = self.info.shape.dims3()?;
+        if id as usize >= experts || self.info.ggml_dtype != dtype {
+            if dtype == GgmlDType::Q4K {
+                bail!("qwen4 GGUF: invalid Q4_K expert {id} in {}", self.name)
+            }
+            bail!("qwen4 GGUF: invalid {dtype:?} expert {id} in {}", self.name)
+        }
+        let bytes = self.expert_bytes()?;
+        let offset = u64::from(id)
+            .checked_mul(u64::try_from(bytes).map_err(Error::wrap)?)
+            .and_then(|offset| self.info.offset.checked_add(offset))
+            .ok_or_else(|| Error::msg("qwen4 GGUF: expert offset overflow"))?;
+        let info = TensorInfo {
+            ggml_dtype: dtype,
+            shape: Shape::from((rows, width)),
+            offset,
+        };
+        let (file, directory) = &mut parts[self.part];
+        #[cfg(test)]
+        read_attempts::record(read_attempts::Kind::Expert);
+        info.read(file, directory.tensor_data_offset, &Device::Cpu)
     }
 
     pub(super) fn read_f32(&self, parts: &mut [(File, Directory)]) -> Result<Tensor> {

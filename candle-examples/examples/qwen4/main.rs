@@ -28,9 +28,12 @@ struct Args {
         conflicts_with = "gguf_dir"
     )]
     shards: Option<PathBuf>,
-    /// Pinned directory containing the three released Q4_K_M GGUF parts.
+    /// Pinned GGUF directory. Uses the released Q4_K_M split by default.
     #[arg(long)]
     gguf_dir: Option<PathBuf>,
+    /// Use the pinned GSQ-RCO text and BF16 PLE files under --gguf-dir.
+    #[arg(long, requires = "gguf_dir", conflicts_with = "shards")]
+    gguf_gsq_rco: bool,
     /// GGUF prompt plus generation positions. The default is 32.
     #[arg(
         long,
@@ -308,12 +311,18 @@ fn main() -> anyhow::Result<()> {
     let start = Instant::now();
     let mut gguf_model;
     let mut gguf_plan = None;
+    let mut gguf_startup_bytes = None;
     let mut session = if let (Some(model), Some(shards)) = (serial_model.as_ref(), &args.shards) {
         Session::Safetensors(Box::new(model.start(shards)?))
     } else {
         let directory = args.gguf_dir.as_deref().context("missing GGUF directory")?;
-        gguf_model = gguf_text::Model::open_released(directory, gguf_limits)?;
+        gguf_model = if args.gguf_gsq_rco {
+            gguf_text::Model::open_gsq_rco(directory, gguf_limits)?
+        } else {
+            gguf_text::Model::open_released(directory, gguf_limits)?
+        };
         gguf_plan = Some(gguf_model.memory_plan());
+        gguf_startup_bytes = gguf_model.startup_read_bytes();
         Session::Gguf(Box::new(gguf_model.start()?))
     };
     let authentication_ms = start.elapsed().as_millis();
@@ -353,7 +362,7 @@ fn main() -> anyhow::Result<()> {
             "max_new_tokens": limit,
             "forwarded_positions": session.position(),
             "reset_verified": args.verify_reset,
-            "gguf_q4_k_m": args.gguf_dir.is_some(),
+            "gguf_q4_k_m": args.gguf_dir.is_some() && !args.gguf_gsq_rco,
             "persisted_q8_shared_down": !packed_layer_bytes.is_empty(),
             "packed_shared_down_matmuls": answer.packed_shared_down_matmuls,
             "logits_sha256": first.digests,
@@ -386,6 +395,10 @@ fn main() -> anyhow::Result<()> {
             })),
         });
     }
+    if let Some(bytes) = gguf_startup_bytes {
+        report["gguf_gsq_rco"] = json!(true);
+        report["gguf_profile"]["startup_read_bytes"] = json!(bytes);
+    }
     println!("{report}");
     Ok(())
 }
@@ -393,6 +406,28 @@ fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_gguf_profile_requires_the_gguf_directory() {
+        let args = [
+            "qwen4", "--inputs", "inputs", "--vocab", "vocab", "--prompt", "Say OK.",
+        ];
+        let parse = |flags| Args::try_parse_from(args.into_iter().chain(flags));
+        let Err(error) = parse(["--shards", "weights", "--gguf-gsq-rco"]) else {
+            panic!("accepted GSQ-RCO with Safetensors");
+        };
+        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+        assert!(
+            parse(["--gguf-dir", "weights", "--gguf-gsq-rco"])
+                .unwrap()
+                .gguf_gsq_rco
+        );
+        assert!(
+            !Args::try_parse_from(args.into_iter().chain(["--gguf-dir", "weights"]))
+                .unwrap()
+                .gguf_gsq_rco
+        );
+    }
 
     #[test]
     fn second_packed_layer_requires_the_original_package() {

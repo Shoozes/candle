@@ -1,12 +1,16 @@
 //! Shared directory admission for the bounded Qwen4-Exp GGUF CPU loaders.
 
-use candle::quantized::gguf_file::{ContentReadLimits, Directory, Value};
+use candle::quantized::{
+    gguf_file::{ContentReadLimits, Directory, Value},
+    GgmlDType,
+};
 use candle::{bail, Error, Result};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     fs::{File, OpenOptions},
-    io::{Read, Seek, SeekFrom},
+    io::{self, Read, Seek, SeekFrom},
+    ops::{Deref, DerefMut},
     path::PathBuf,
 };
 
@@ -31,13 +35,51 @@ pub struct PartPin {
     pub sha256: [u8; 32],
 }
 
-pub(super) type Parts = Vec<(File, Directory)>;
+pub(super) struct Parts {
+    files: Vec<(File, Directory)>,
+    gsq_rco: bool,
+}
+
+impl Parts {
+    #[cfg(test)]
+    pub(super) fn from_test_headers(files: Vec<(File, Directory)>) -> Self {
+        Self {
+            files,
+            gsq_rco: false,
+        }
+    }
+
+    pub(super) fn is_gsq_rco(&self) -> bool {
+        self.gsq_rco
+    }
+
+    pub(super) fn bind_gsq_rco(&mut self) -> Result<super::gguf_gsq_rco::Bindings> {
+        let bindings = super::gguf_gsq_rco::bind(self.files.iter().map(|(_, dir)| dir))?;
+        self.gsq_rco = true;
+        Ok(bindings)
+    }
+}
+
+impl Deref for Parts {
+    type Target = [(File, Directory)];
+
+    fn deref(&self) -> &Self::Target {
+        &self.files
+    }
+}
+
+impl DerefMut for Parts {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.files
+    }
+}
 
 pub(super) struct Table {
     pub part: usize,
     pub offset: u64,
     pub rows: usize,
     pub width: usize,
+    pub bf16: bool,
 }
 
 pub(super) fn open(paths: &[PathBuf]) -> Result<(Parts, Option<Table>)> {
@@ -54,12 +96,71 @@ pub(super) fn open(paths: &[PathBuf]) -> Result<(Parts, Option<Table>)> {
 
 pub(super) fn open_authenticated(pins: &[PartPin]) -> Result<(Parts, Option<Table>)> {
     check_count(pins.len())?;
+    read_split(authenticate_all(pins)?)
+}
+
+fn authenticate_all(pins: &[PartPin]) -> Result<Vec<File>> {
     let mut buffer = vec![0; 1024 * 1024];
-    let files = pins
-        .iter()
+    pins.iter()
         .map(|pin| authenticate(pin, &mut buffer))
-        .collect::<Result<Vec<_>>>()?;
-    read_split(files)
+        .collect()
+}
+
+pub(super) fn open_mixed_authenticated(
+    pins: &[PartPin; 2],
+    max_files_bytes: u64,
+    max_startup_bytes: u64,
+) -> Result<(Parts, u64)> {
+    let (parts, _, bytes) = open_bf16_authenticated(pins, max_files_bytes, max_startup_bytes)?;
+    Ok((parts, bytes))
+}
+
+pub(super) fn open_bf16_authenticated(
+    pins: &[PartPin; 2],
+    max_files_bytes: u64,
+    max_startup_bytes: u64,
+) -> Result<(Parts, Table, u64)> {
+    let files_bytes = pins[0]
+        .bytes
+        .checked_add(pins[1].bytes)
+        .ok_or_else(|| Error::msg("Qwen4 mixed GGUF: file size overflow"))?;
+    if files_bytes > max_files_bytes || files_bytes >= max_startup_bytes {
+        bail!("Qwen4 mixed GGUF: file or startup byte limit exceeded")
+    }
+    let files = authenticate_all(pins)?;
+    let mut remaining = max_startup_bytes - files_bytes;
+    let (parts, table) = read_directories(files, true, &mut remaining)?;
+    let table = table.filter(|table| table.part == 1).ok_or_else(|| {
+        Error::msg("Qwen4 mixed GGUF: expected the BF16 PLE table in the second part")
+    })?;
+    Ok((parts, table, max_startup_bytes - remaining))
+}
+
+struct Metered<'a> {
+    file: &'a mut File,
+    remaining: &'a mut u64,
+}
+
+impl Read for Metered<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let allowed = buf
+            .len()
+            .min(usize::try_from(*self.remaining).unwrap_or(usize::MAX));
+        if allowed == 0 && !buf.is_empty() {
+            return Err(io::Error::other(
+                "Qwen4 mixed GGUF: startup read byte limit exceeded",
+            ));
+        }
+        let read = self.file.read(&mut buf[..allowed])?;
+        *self.remaining -= read as u64;
+        Ok(read)
+    }
+}
+
+impl Seek for Metered<'_> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.file.seek(pos)
+    }
 }
 
 fn check_count(count: usize) -> Result<()> {
@@ -114,13 +215,27 @@ fn authenticate(pin: &PartPin, buffer: &mut [u8]) -> Result<File> {
 }
 
 fn read_split(files: Vec<File>) -> Result<(Parts, Option<Table>)> {
+    read_directories(files, false, &mut { u64::MAX })
+}
+
+fn read_directories(
+    files: Vec<File>,
+    bf16_ple: bool,
+    remaining: &mut u64,
+) -> Result<(Parts, Option<Table>)> {
     let count = files.len();
     let mut parts = Vec::with_capacity(count);
     let mut total = None;
     let mut seen = HashSet::new();
     let mut table = None;
     for (index, mut file) in files.into_iter().enumerate() {
-        let directory = Directory::read_with_limits(&mut file, DIRECTORY_LIMITS)?;
+        let directory = Directory::read_with_limits(
+            &mut Metered {
+                file: &mut file,
+                remaining,
+            },
+            DIRECTORY_LIMITS,
+        )?;
         let metadata = &directory.metadata;
         if !matches!(metadata.get("split.no"), Some(Value::U16(n)) if usize::from(*n)==index)
             || !matches!(metadata.get("split.count"), Some(Value::U16(n)) if usize::from(*n)==count)
@@ -150,27 +265,35 @@ fn read_split(files: Vec<File>) -> Result<(Parts, Option<Table>)> {
                 .ok_or_else(|| Error::msg("qwen4 GGUF: tensor offset overflow"))?;
             let bytes = if name == TABLE {
                 let (rows, width) = entry.shape.dims2()?;
-                if entry.ggml_type != IQ4_NL
-                    || rows == 0
-                    || width == 0
-                    || !width.is_multiple_of(BLOCK_WIDTH)
-                {
-                    bail!("qwen4 GGUF: invalid IQ4_NL table geometry")
-                }
                 table = Some(Table {
                     part: index,
                     offset: start,
                     rows,
                     width,
+                    bf16: bf16_ple,
                 });
-                let stride = (width / BLOCK_WIDTH)
-                    .checked_mul(BLOCK_BYTES)
-                    .ok_or_else(|| Error::msg("qwen4 GGUF: packed row stride overflow"))?;
-                u64::try_from(
-                    rows.checked_mul(stride)
-                        .ok_or_else(|| Error::msg("qwen4 GGUF: packed table size overflow"))?,
-                )
-                .map_err(Error::wrap)?
+                if bf16_ple {
+                    if entry.dtype()? != GgmlDType::BF16 || rows == 0 || width == 0 {
+                        bail!("Qwen4 mixed GGUF: invalid BF16 PLE table geometry")
+                    }
+                    u64::try_from(entry.packed_size()?).map_err(Error::wrap)?
+                } else {
+                    if entry.ggml_type != IQ4_NL
+                        || rows == 0
+                        || width == 0
+                        || !width.is_multiple_of(BLOCK_WIDTH)
+                    {
+                        bail!("qwen4 GGUF: invalid IQ4_NL table geometry")
+                    }
+                    let stride = (width / BLOCK_WIDTH)
+                        .checked_mul(BLOCK_BYTES)
+                        .ok_or_else(|| Error::msg("qwen4 GGUF: packed row stride overflow"))?;
+                    u64::try_from(
+                        rows.checked_mul(stride)
+                            .ok_or_else(|| Error::msg("qwen4 GGUF: packed table size overflow"))?,
+                    )
+                    .map_err(Error::wrap)?
+                }
             } else {
                 u64::try_from(entry.packed_size()?).map_err(Error::wrap)?
             };
@@ -194,5 +317,11 @@ fn read_split(files: Vec<File>) -> Result<(Parts, Option<Table>)> {
     {
         bail!("qwen4 GGUF: expected qwen4exp architecture")
     }
-    Ok((parts, table))
+    Ok((
+        Parts {
+            files: parts,
+            gsq_rco: false,
+        },
+        table,
+    ))
 }

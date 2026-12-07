@@ -117,6 +117,7 @@ impl TensorInfo {
         tensor_data_offset: u64,
         device: &Device,
     ) -> Result<QTensor> {
+        self.ggml_dtype.require_device(device)?;
         let size_in_bytes = super::packed_size(&self.shape, self.ggml_dtype)?;
         let tensor_start = tensor_data_offset
             .checked_add(self.offset)
@@ -191,22 +192,25 @@ fn validate_low_bit_spans(
 ) -> Result<()> {
     let mut ordered: Vec<_> = infos.iter().collect();
     ordered.sort_unstable_by_key(|(_, info)| info.offset);
+    let mut prior_end = 0;
     for (idx, (name, info)) in ordered.iter().enumerate() {
-        if !info.ggml_dtype.is_bonsai_low_bit() {
+        if !info.ggml_dtype.requires_exact_storage() {
+            let bytes = super::packed_size(&info.shape, info.ggml_dtype)? as u64;
+            prior_end = prior_end.max(info.offset.checked_add(bytes).ok_or_else(|| {
+                crate::Error::Msg(format!("gguf: tensor '{name}' byte extent overflow"))
+            })?);
             continue;
         }
         if !info.offset.is_multiple_of(alignment) {
             crate::bail!("gguf: low-bit tensor '{name}' has a misaligned offset")
         }
-        if let Some(prev) = idx.checked_sub(1).map(|prev| ordered[prev].1) {
-            let prev_bytes = super::packed_size(&prev.shape, prev.ggml_dtype)? as u64;
-            if prev.offset == info.offset || info.offset - prev.offset < prev_bytes {
-                crate::bail!("gguf: low-bit tensor '{name}' overlaps the previous tensor offset")
-            }
-        }
         let next = ordered.get(idx + 1).map(|(_, info)| info.offset);
-        if next == Some(info.offset) {
+        let previous = idx.checked_sub(1).map(|idx| ordered[idx].1.offset);
+        if next == Some(info.offset) || previous == Some(info.offset) {
             crate::bail!("gguf: low-bit tensor '{name}' has a duplicate offset")
+        }
+        if info.offset < prior_end {
+            crate::bail!("gguf: low-bit tensor '{name}' overlaps a previous tensor");
         }
         let end = next.unwrap_or(data_size);
         let span = end
@@ -216,6 +220,15 @@ fn validate_low_bit_spans(
                 crate::Error::Msg(format!("gguf: low-bit tensor '{name}' exceeds file bounds"))
             })?;
         let size = super::packed_size(&info.shape, info.ggml_dtype)?;
+        if info.ggml_dtype.is_imported_iq() {
+            if span < size as u64 {
+                crate::bail!(
+                    "gguf: {:?} tensor '{name}' overlaps another tensor or is truncated",
+                    info.ggml_dtype
+                )
+            }
+            continue;
+        }
         let matches = |bytes| -> Result<bool> {
             Ok(span == align_offset(bytes, alignment)? || (next.is_none() && span == bytes))
         };
@@ -660,7 +673,7 @@ impl Content {
             .collect::<Result<HashMap<_, _>>>()?;
         if tensor_infos
             .values()
-            .any(|info| info.ggml_dtype.is_bonsai_low_bit())
+            .any(|info| info.ggml_dtype.requires_exact_storage())
         {
             let data_size = file_size
                 .checked_sub(tensor_data_offset)
