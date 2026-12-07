@@ -248,6 +248,15 @@ fn refuses_legacy_ambiguous_and_malformed_gguf_spans() {
         "overlaps the previous tensor",
     );
     reject(
+        &[
+            ("dense", &[64], 0, 0),
+            ("intervening", &[1], 0, 32),
+            ("packed", &[128], 143, 64),
+        ],
+        256,
+        "overlaps a previous tensor",
+    );
+    reject(
         &[("overflow", &[128, 1 << 21, 1 << 21, 1 << 21], 41, 0)],
         32,
         "element count overflow",

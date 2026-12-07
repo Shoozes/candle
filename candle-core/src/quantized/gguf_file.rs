@@ -192,13 +192,15 @@ fn validate_low_bit_spans(
 ) -> Result<()> {
     let mut ordered: Vec<_> = infos.iter().collect();
     ordered.sort_unstable_by_key(|(_, info)| info.offset);
+    let mut previous_end = 0;
     let mut prior_end = 0;
     for (idx, (name, info)) in ordered.iter().enumerate() {
         if !info.ggml_dtype.requires_exact_storage() {
             let bytes = super::packed_size(&info.shape, info.ggml_dtype)? as u64;
-            prior_end = prior_end.max(info.offset.checked_add(bytes).ok_or_else(|| {
+            previous_end = info.offset.checked_add(bytes).ok_or_else(|| {
                 crate::Error::Msg(format!("gguf: tensor '{name}' byte extent overflow"))
-            })?);
+            })?;
+            prior_end = prior_end.max(previous_end);
             continue;
         }
         if !info.offset.is_multiple_of(alignment) {
@@ -209,9 +211,13 @@ fn validate_low_bit_spans(
         if next == Some(info.offset) || previous == Some(info.offset) {
             crate::bail!("gguf: low-bit tensor '{name}' has a duplicate offset")
         }
+        if info.offset < previous_end {
+            crate::bail!("gguf: low-bit tensor '{name}' overlaps the previous tensor offset")
+        }
         if info.offset < prior_end {
             crate::bail!("gguf: low-bit tensor '{name}' overlaps a previous tensor");
         }
+        previous_end = 0;
         let end = next.unwrap_or(data_size);
         let span = end
             .checked_sub(info.offset)
