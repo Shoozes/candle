@@ -4,7 +4,7 @@ use super::{
     bf16_projection::Projection,
     gguf_gsq_rco, gguf_ple_rows, gguf_ple_weights,
     gguf_prefix::{self, memory, MemoryLimits, MemoryPlan, PartPin, Prefix},
-    gguf_split,
+    gguf_split, gguf_ternary,
     gguf_weight::Location,
     layer_math::{GatedResidual, Geometry, GroupedRmsNorm},
     model::{
@@ -16,6 +16,13 @@ use super::{
 use candle::quantized::{gguf_file::Value, GgmlDType};
 use candle::{bail, DType, Error, Result, Tensor};
 use std::path::Path;
+
+/// Layer, expert ID and packed payload SHA-256 for the admitted PTQ1_0 sidecar.
+pub const PTQ1_EXPERT_IDENTITY: (usize, u32, &str) = (
+    gguf_ternary::LAYER,
+    gguf_ternary::EXPERT,
+    gguf_ternary::SHA256,
+);
 
 // ggml-org/Qwen4-35B-A3B-GGUF at 06c1bf24df22f0045948928730f4ac8169a81f30.
 const RELEASED_PARTS: [(&str, u64, &str); 3] = [
@@ -78,6 +85,42 @@ impl Model {
     /// Authenticate the pinned GSQ-RCO and BF16 PLE pair and load its 40 CPU text blocks.
     /// The MTP spans are verified during admission and are excluded from text execution.
     pub fn open_gsq_rco(directory: &Path, limits: Limits) -> Result<Self> {
+        Self::open_gsq_rco_profile(directory, limits, None)
+    }
+
+    /// Load the exact GSQ-RCO parent with the authenticated layer-39 expert-90
+    /// PTQ1_0 down replacement. The sidecar is kept in packed CPU storage.
+    pub fn open_gsq_rco_with_ternary_expert(
+        directory: &Path,
+        sidecar: &Path,
+        limits: Limits,
+    ) -> Result<Self> {
+        let budget = limits
+            .max_bytes
+            .checked_sub(gguf_ternary::BYTES)
+            .ok_or_else(|| {
+                Error::msg("Qwen4 PTQ1_0 expert: memory budget cannot cover the resident sidecar")
+            })?;
+        let replacement = gguf_ternary::Replacement::read(sidecar)?;
+        let mut model = Self::open_gsq_rco_profile(
+            directory,
+            Limits {
+                max_bytes: budget,
+                ..limits
+            },
+            Some(replacement),
+        )?;
+        model.memory.fixed_weight_bytes += gguf_ternary::BYTES;
+        model.memory.required_bytes += gguf_ternary::BYTES;
+        model.limits = limits;
+        Ok(model)
+    }
+
+    fn open_gsq_rco_profile(
+        directory: &Path,
+        limits: Limits,
+        replacement: Option<gguf_ternary::Replacement>,
+    ) -> Result<Self> {
         Self::check_limits(limits)?;
         let pins = gguf_gsq_rco::pins(directory)?;
         let (mut parts, table, startup) = gguf_split::open_bf16_authenticated(
@@ -86,7 +129,21 @@ impl Model {
             gguf_gsq_rco::STARTUP_BYTES,
         )?;
         let bindings = parts.bind_gsq_rco()?;
-        Self::open_split(parts, Some(table), limits, Some(bindings), Some(startup))
+        let weight = replacement
+            .map(|replacement| replacement.bind_parent(&mut parts))
+            .transpose()?;
+        let startup = startup
+            + if weight.is_some() {
+                gguf_ternary::BYTES as u64 + gguf_ternary::PARENT_SLICE_BYTES
+            } else {
+                0
+            };
+        let mut model =
+            Self::open_split(parts, Some(table), limits, Some(bindings), Some(startup))?;
+        if let Some(weight) = weight {
+            model.prefix.install_ternary_down(weight)?;
+        }
+        Ok(model)
     }
 
     fn check_limits(limits: Limits) -> Result<()> {
@@ -258,9 +315,29 @@ pub struct ExpertReads {
     pub decode_bytes: u64,
 }
 
+/// Completed routed expert work during the prefill and decode stages.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct GenerationStats {
+    pub expert_reads: ExpertReads,
+    pub ternary_prefill_route_rows: usize,
+    pub ternary_decode_route_rows: usize,
+    pub ternary_prefill_dispatches: usize,
+    pub ternary_decode_dispatches: usize,
+}
+
 impl Session<'_> {
     pub fn position(&self) -> usize {
         self.decoder.position()
+    }
+
+    /// Packed PTQ1_0 routed-down projections completed by the last successful chunk.
+    pub fn ternary_expert_dispatches(&self) -> usize {
+        self.decoder.ternary_activity().dispatches
+    }
+
+    /// Rows that selected the configured PTQ1_0 expert in the last successful chunk.
+    pub fn ternary_expert_route_rows(&self) -> usize {
+        self.decoder.ternary_activity().route_rows
     }
 
     pub fn reset(&mut self) -> Result<()> {
@@ -317,6 +394,16 @@ impl Session<'_> {
         max_new_tokens: usize,
         observe: impl FnMut(&Tensor) -> Result<()>,
     ) -> Result<(Generation, ExpertReads)> {
+        self.generate_observed_with_stats(prompt, max_new_tokens, observe)
+            .map(|(generation, stats)| (generation, stats.expert_reads))
+    }
+
+    pub fn generate_observed_with_stats(
+        &mut self,
+        prompt: &[u32],
+        max_new_tokens: usize,
+        observe: impl FnMut(&Tensor) -> Result<()>,
+    ) -> Result<(Generation, GenerationStats)> {
         self.limits
             .validate_generation(prompt.len(), max_new_tokens)?;
         if self.position() != 0 {
@@ -326,29 +413,40 @@ impl Session<'_> {
             bail!("qwen4 GGUF generation: prompt token outside the vocabulary")
         }
         let mut prefill_remaining = prompt.len();
-        let mut reads = ExpertReads::default();
+        let mut stats = GenerationStats::default();
         let generation = generate_greedy(
             prompt,
             max_new_tokens,
             self.limits.max_chunk_tokens,
             |tokens| {
                 let logits = self.forward(tokens)?;
-                let total = if prefill_remaining > 0 {
+                let (total, route_rows, dispatches) = if prefill_remaining > 0 {
                     prefill_remaining -= tokens.len();
-                    &mut reads.prefill_bytes
+                    (
+                        &mut stats.expert_reads.prefill_bytes,
+                        &mut stats.ternary_prefill_route_rows,
+                        &mut stats.ternary_prefill_dispatches,
+                    )
                 } else {
-                    &mut reads.decode_bytes
+                    (
+                        &mut stats.expert_reads.decode_bytes,
+                        &mut stats.ternary_decode_route_rows,
+                        &mut stats.ternary_decode_dispatches,
+                    )
                 };
                 *total = total
                     .checked_add(self.decoder.expert_read_bytes() as u64)
                     .ok_or_else(|| {
                         Error::msg("qwen4 GGUF generation: expert byte count overflow")
                     })?;
+                let ternary = self.decoder.ternary_activity();
+                *route_rows += ternary.route_rows;
+                *dispatches += ternary.dispatches;
                 Ok((logits, 0))
             },
             observe,
         )?;
-        Ok((generation, reads))
+        Ok((generation, stats))
     }
 }
 
@@ -464,6 +562,10 @@ mod gsq_rco_tests;
 #[cfg(all(test, windows))]
 #[path = "gguf_gsq_rco_parity.rs"]
 mod gsq_rco_parity;
+
+#[cfg(all(test, windows))]
+#[path = "gguf_decode_route_probe.rs"]
+mod decode_route_probe;
 
 #[cfg(test)]
 mod tests {

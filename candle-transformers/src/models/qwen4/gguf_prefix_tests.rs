@@ -1122,7 +1122,7 @@ fn released_gguf_first_qsa_ffn_on_shared_attention() -> Result<()> {
     ffn.trace_mix(&input, |stage, value| {
         stages.insert(stage, value.clone());
     })?;
-    let (residual, _) = ffn.forward(&mut parts, &input, |stage, value| {
+    let (residual, _, _) = ffn.forward(&mut parts, &input, |stage, value| {
         stages.insert(stage, value.clone());
     })?;
     stages.insert("residual", residual);

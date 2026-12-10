@@ -266,6 +266,28 @@ impl Location {
         }
     }
 
+    pub(super) fn read_routed_down(
+        &self,
+        parts: &mut [(File, Directory)],
+        id: u32,
+    ) -> Result<QTensor> {
+        if self.dtype() != GgmlDType::PTQ1_0 {
+            return self.read_routed(parts, id);
+        }
+        let weight = self.read_expert(parts, id, GgmlDType::PTQ1_0)?;
+        for block in weight.data()?.chunks_exact(GgmlDType::PTQ1_0.type_size()) {
+            let scale_bytes = &block[block.len() - 2..];
+            let scale = f16::from_le_bytes([scale_bytes[0], scale_bytes[1]]);
+            if !scale.is_finite() {
+                bail!(
+                    "qwen4 GGUF: {} has invalid PTQ1_0 data for expert {id}",
+                    self.name
+                )
+            }
+        }
+        Ok(weight)
+    }
+
     pub(super) fn read_expert(
         &self,
         parts: &mut [(File, Directory)],

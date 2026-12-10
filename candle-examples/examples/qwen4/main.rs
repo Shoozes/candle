@@ -34,6 +34,9 @@ struct Args {
     /// Use the pinned GSQ-RCO text and BF16 PLE files under --gguf-dir.
     #[arg(long, requires = "gguf_dir", conflicts_with = "shards")]
     gguf_gsq_rco: bool,
+    /// The authenticated layer-39 expert-90 PTQ1_0 sidecar for GSQ-RCO.
+    #[arg(long, requires = "gguf_gsq_rco", conflicts_with = "shards")]
+    gguf_ptq1_expert: Option<PathBuf>,
     /// GGUF prompt plus generation positions. The default is 32.
     #[arg(
         long,
@@ -87,14 +90,14 @@ impl Session<'_> {
         input: &[u32],
         limit: usize,
         observe: impl FnMut(&candle::Tensor) -> candle::Result<()>,
-    ) -> candle::Result<(Generation, Option<gguf_text::ExpertReads>)> {
+    ) -> candle::Result<(Generation, Option<gguf_text::GenerationStats>)> {
         match self {
             Self::Safetensors(session) => session
                 .generate_observed(input, limit, observe)
                 .map(|generation| (generation, None)),
             Self::Gguf(session) => session
-                .generate_observed_with_expert_reads(input, limit, observe)
-                .map(|(generation, reads)| (generation, Some(reads))),
+                .generate_observed_with_stats(input, limit, observe)
+                .map(|(generation, stats)| (generation, Some(stats))),
         }
     }
 
@@ -209,7 +212,7 @@ struct GenerationRun {
     answer: Generation,
     digests: Vec<String>,
     timings: Vec<u128>,
-    expert_reads: Option<gguf_text::ExpertReads>,
+    gguf_stats: Option<gguf_text::GenerationStats>,
 }
 
 fn read_shared_down_package(directory: &Path) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
@@ -228,7 +231,7 @@ fn run_generation(
     let mut digests = Vec::new();
     let mut timings = Vec::new();
     let mut start = Instant::now();
-    let (answer, expert_reads) = session.generate_observed(input, limit, |logits| {
+    let (answer, gguf_stats) = session.generate_observed(input, limit, |logits| {
         timings.push(start.elapsed().as_millis());
         let mut digest = Sha256::new();
         for value in logits.to_dtype(candle::DType::F32)?.to_vec1::<f32>()? {
@@ -246,7 +249,7 @@ fn run_generation(
         answer,
         digests,
         timings,
-        expert_reads,
+        gguf_stats,
     })
 }
 
@@ -316,7 +319,9 @@ fn main() -> anyhow::Result<()> {
         Session::Safetensors(Box::new(model.start(shards)?))
     } else {
         let directory = args.gguf_dir.as_deref().context("missing GGUF directory")?;
-        gguf_model = if args.gguf_gsq_rco {
+        gguf_model = if let Some(sidecar) = &args.gguf_ptq1_expert {
+            gguf_text::Model::open_gsq_rco_with_ternary_expert(directory, sidecar, gguf_limits)?
+        } else if args.gguf_gsq_rco {
             gguf_text::Model::open_gsq_rco(directory, gguf_limits)?
         } else {
             gguf_text::Model::open_released(directory, gguf_limits)?
@@ -340,7 +345,7 @@ fn main() -> anyhow::Result<()> {
         anyhow::ensure!(
             first.answer == repeat.answer
                 && first.digests == repeat.digests
-                && first.expert_reads == repeat.expert_reads,
+                && first.gguf_stats == repeat.gguf_stats,
             "reset replay changed"
         );
         Some((reset_ms, repeat))
@@ -374,7 +379,8 @@ fn main() -> anyhow::Result<()> {
     if !packed_layer_bytes.is_empty() {
         report["persisted_q8_layer_bytes"] = json!(packed_layer_bytes);
     }
-    if let (Some(plan), Some(reads)) = (gguf_plan, first.expert_reads) {
+    if let (Some(plan), Some(stats)) = (gguf_plan, first.gguf_stats) {
+        let reads = stats.expert_reads;
         report["gguf_profile"] = json!({
             "memory_plan": {
                 "required_bytes": plan.required_bytes,
@@ -398,6 +404,19 @@ fn main() -> anyhow::Result<()> {
     if let Some(bytes) = gguf_startup_bytes {
         report["gguf_gsq_rco"] = json!(true);
         report["gguf_profile"]["startup_read_bytes"] = json!(bytes);
+    }
+    if args.gguf_ptq1_expert.is_some() {
+        let stats = first
+            .gguf_stats
+            .context("missing PTQ1_0 expert dispatch statistics")?;
+        let (layer, expert, sha256) = gguf_text::PTQ1_EXPERT_IDENTITY;
+        report["gguf_ptq1_expert"] = json!({
+            "identity": {"layer": layer, "expert": expert, "sha256": sha256},
+            "prefill_route_rows": stats.ternary_prefill_route_rows,
+            "decode_route_rows": stats.ternary_decode_route_rows,
+            "prefill_dispatches": stats.ternary_prefill_dispatches,
+            "decode_dispatches": stats.ternary_decode_dispatches,
+        });
     }
     println!("{report}");
     Ok(())
@@ -427,6 +446,29 @@ mod tests {
                 .unwrap()
                 .gguf_gsq_rco
         );
+    }
+
+    #[test]
+    fn ternary_expert_requires_the_explicit_gsq_rco_profile() {
+        let args = [
+            "qwen4",
+            "--inputs",
+            "inputs",
+            "--vocab",
+            "vocab",
+            "--prompt",
+            "Say OK.",
+            "--gguf-ptq1-expert",
+            "expert.ptq1",
+        ];
+        assert!(Args::try_parse_from(args.into_iter().chain(["--gguf-dir", "weights"])).is_err());
+        assert!(Args::try_parse_from(args.into_iter().chain(["--shards", "weights"])).is_err());
+        assert!(Args::try_parse_from(args.into_iter().chain([
+            "--gguf-dir",
+            "weights",
+            "--gguf-gsq-rco",
+        ]))
+        .is_ok());
     }
 
     #[test]

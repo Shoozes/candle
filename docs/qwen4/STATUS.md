@@ -2,6 +2,12 @@
 
 ## Current boundary
 
+On Windows CPU, the pinned GSQ-RCO split runs all 40 text blocks with
+seven imported IQ formats. Candle authenticated 882 required tensor slots
+and checked 30 MTP spans. The qualified run measured 2.22 GiB peak working
+set and matched pinned ggml logits and routing. See
+[current CPU admission and measured results](CPU_ADMISSION.md#bounded-windows-cpu-qualification).
+
 Selected on 2026-12-04. Source work starts at Candle
 `4ceed120d82f6b1334099e3cfc1e5bb80abe9dda` and the checkpoint revision in
 [sources.lock.json](sources.lock.json). Qwen4 has its own model namespace under
@@ -28,8 +34,12 @@ The isolated [layer-11 QSA proof](#released-qsa-selection-limit) also
 matched ggml selection membership and decode output through 2,052 tokens.
 The published Q4_K_M CPU text path supports bounded prompt generation
 through the qwen4 example. [Text qualification](#bounded-gguf-cpu-prompt-to-answer).
-The CPU context profile reaches 256 positions on the tested host.
-[Context qualification](#windows-cpu-gguf-context-profile). CUDA remains on hold.
+The [Q4_K_M CPU context profile](#windows-cpu-gguf-context-profile) reaches
+256 positions on the tested host. The separate
+[GSQ-RCO parity profile](CPU_ADMISSION.md#bounded-windows-cpu-qualification)
+uses a 32-position limit. The 48-position GSQ-RCO and PTQ1_0 sidecar runs
+cover the [targeted decode quality cases](CPU_ADMISSION.md#fresh-natural-decode-hit-quality).
+CUDA remains on hold.
 
 ## Implemented
 
@@ -958,11 +968,12 @@ directory, sealed teacher digest and the runner receipt and digest via
 one `candle.qwen4.candidate-run.v1` object with `packet_sha256`, `split`,
 `identity`, and `cases` keyed by the case IDs in that split.
 
-- Freeze the identity before the split runs. Record `format` (`q4_k_m`
-  or `persisted_q8`), `source_tree`, `binary_sha256`, `executable_name`,
+- Freeze the identity before the split runs. Record `format` (`q4_k_m`,
+  `persisted_q8`, `gsq_rco` or `gsq_rco_ptq1`), `source_tree`, `binary_sha256`, `executable_name`,
   `asset_pins_sha256`, `context_limit`, and `prefill_chunk_tokens`. For
   persisted Q8, include `layer_bytes` for layer 39 alone or layers 38 and
-  39 together. Both use 1,114,112 packed bytes per layer.
+  39 together. Both use 1,114,112 packed bytes per layer. The PTQ1_0 profile
+  binds the sidecar digest and layer/expert identity under `ternary_expert`.
 - Verify the executable and existing runtime asset pins in the capture
   runner. Hash the exact asset-pin evidence used by that runner. Record
   each case's verified `identity_sha256` using
@@ -981,8 +992,10 @@ one `candle.qwen4.candidate-run.v1` object with `packet_sha256`, `split`,
   Its v3 verdict records the selection and calibration verdict digests.
 - To reproduce an archived verdict, use `--legacy-verdict` and
   `--legacy-verdict-sha256` with its original inputs. Add the original
-  candidate runner receipt and digest for v2 replays. The reproduction
-  returns the historical result without making a new holdout decision.
+  candidate runner receipt and digest for v2 and v3 replays. For v3 also
+  supply the original selection, its digest and the calibration verdict.
+  The replay returns the historical result without a new holdout decision.
+  [PTQ1_0 grading details](CPU_ADMISSION.md#ptq1-grading-and-replay).
 
 ```powershell
 python -B tools/qwen4/eval_packet.py --packet "D:/Compact_Evidence/candle/runs/qwen4-compression-eval-20261205/packet.json" --packet-sha256 86f19a3036ca8764b001e0c7bff6e55278c177affa800463bee8d39d4b258a60
@@ -1099,16 +1112,14 @@ The ISTA-DASLab `IQ3_XXS` main shard and BF16 n-gram PLE shard at
 40,960,917,696 file bytes, respectively. The publisher allocation map agrees
 with all 911 main-shard entries. The second shard supplies one additional PLE
 table. The required text tensors occupy 56,001,032,704 storage bytes and the
-30 optional MTP tensors occupy 486,792,192 bytes. Resident memory remains
-unmeasured. [Publisher files](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/tree/0742705378427bf2655f4cfbbfa4cc1a03d37a97).
+30 optional MTP tensors occupy 486,792,192 bytes. These inventory totals
+preceded the later [resident-memory measurement](CPU_ADMISSION.md#bounded-windows-cpu-qualification).
+[Publisher files](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/tree/0742705378427bf2655f4cfbbfa4cc1a03d37a97).
 
-Of 882 required tensors, 577 match the current Qwen4 slot's storage type.
-Another 165 need a Qwen4 slot change, including BF16 token embedding and PLE
-rows and the Q6_K output head. The other 140 require IQ1_M, IQ2_S, IQ2_XS,
-IQ2_XXS, IQ3_S, IQ3_XXS or IQ4_XS codecs. A future CPU loader must authenticate
-both full files and retain the verified handles, bind the split ordinals and
-roles, and budget lazy reads for the two lookup tables. The existing released
-loader admits the pinned Q4_K_M split.
+The original comparison found 577 slots matching the Q4_K_M storage type,
+165 other storage changes, and 140 tensors using seven IQ formats. The
+completed CPU binder authenticates both files, retains their handles and
+uses bounded lazy reads for both lookup tables.
 [Per-tensor inventory](D:/Compact_Evidence/candle/runs/qwen4-gsq-rco-inventory-20261206/inventory.json).
 
 The [CPU admission plan](CPU_ADMISSION.md) records the role bindings,
@@ -1367,6 +1378,31 @@ The 52.62 GiB GSQ-RCO pair peaked at 2.26 GiB Job commit. Q4_K_M used
 30.64 GiB on disk and peaked at 3.12 GiB. The GSQ-RCO calibration seal
 preceded its holdout runs. [Results and scope](CPU_ADMISSION.md#sealed-short-answer-quality).
 
+### Ternary routed-down row on Windows CPU
+
+Layer 39, expert 90, row 0 passed the independent Prism PTQ1_0 encoder and
+decoder comparison on the pinned publisher BF16 row and decode activation.
+The routed-down `QTensor` produced the exact packed dot and held 112 weight
+bytes compared with 1,024 BF16 bytes. See the
+[row proof and replay](CPU_ADMISSION.md#single-routed-down-ternary-row) and
+[queue](TODO.md#mixed-format-and-ternary-compression) for quality qualification.
+
+### Authenticated ternary expert on Windows CPU
+
+The pinned GSQ-RCO parent with the layer-39, expert-90 PTQ1_0 sidecar
+matched all 240 retained route rows and weights. The first five tokens
+preserved parent logits with zero sidecar dispatches. The sixth naturally
+selected expert 90 and used the packed sidecar once. Exact reset and context
+refusal passed within a 5 GiB Job, with 2.24 GiB peak commit. The
+[binding and residency receipt](CPU_ADMISSION.md#authenticated-layer-39-ternary-expert)
+qualifies consumption. The six-case [quality regression](CPU_ADMISSION.md#frozen-six-case-sidecar-regression)
+matched BF16 and GSQ-RCO at 1/2 calibration and 3/4 on the known holdout.
+The sidecar matched all 12 GSQ-RCO decision-logit rows byte-for-byte and
+dispatched five times during prefill across four cases. A separate
+[fresh decode-hit grade](CPU_ADMISSION.md#fresh-natural-decode-hit-quality)
+passed two literal-copy cases with one natural sidecar decode dispatch each.
+BF16 passed the decode-miss control that both GSQ-RCO profiles missed.
+
 ## Reproduction
 
 Run the pinned Q4_K_M split with the pinned tokenizer and chat template:
@@ -1414,3 +1450,9 @@ AI-edited: 2026-12-06 | agent=Codex/root | task=docs | change=record exact Windo
 AI-edited: 2026-12-07 | agent=Codex/root | task=work | change=record the pinned GSQ-RCO full slot and MTP header replay
 AI-edited: 2026-12-07 | agent=Codex/root | task=work | change=record exact bounded GSQ-RCO Windows CPU inference and routing
 AI-edited: 2026-12-07 | agent=Codex/root | task=work | change=record the completed GSQ-RCO sealed CPU quality gate
+AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=close the one-row routed-down ternary proof
+AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=record current mixed CPU support and natural dispatch through the ternary sidecar
+AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=close the six-case sidecar replay and record the decode coverage boundary
+AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=close the targeted natural decode-hit quality grade
+AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=separate context evidence for Q4_K_M, GSQ-RCO and the targeted sidecar cohort
+AI-edited: 2026-12-10 | agent=Codex/root | task=cleanup | change=record current grading profiles and v3 replay inputs

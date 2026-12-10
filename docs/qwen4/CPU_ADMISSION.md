@@ -67,8 +67,12 @@ cargo test --locked --offline -j 2 -p candle-transformers --test qwen4_mixed_spl
 | Budget | Tiny test | Full candidate accounting |
 | --- | --- | --- |
 | Disk | 64 KiB of fixture files | 56,498,831,840 bytes for the pair before scratch and filesystem reserve. |
-| Startup I/O | 128 KiB for authentication and directory reads | 56,509,838,784 logical bytes for hashing once and reading both directories. Meter fixed-weight initialization, subsequent demand reads and OS cache effects separately. |
-| Memory | 8 MiB for admission and execution buffers | Keep the existing 5 GiB Windows Job cap. Fixed storage is 1,914,040,832 bytes before temporary copies. Count selected packed experts, decoded rows, committed and tentative caches, and workspace. Measure Job peak commit and process working set. |
+| Startup I/O | 128 KiB for authentication and directory reads | Up to 56,509,838,784 logical bytes for hashing once and reading both aligned directories. Meter fixed-weight initialization, subsequent demand reads and OS cache effects separately. |
+| Memory | 8 MiB for admission and execution buffers | Keep the existing 5 GiB Windows Job cap. Fixed on-disk payload is 1,914,040,832 bytes. Fixed resident weights use 1,914,106,368 bytes. Count selected packed experts, decoded rows, committed and tentative caches, and workspace. Measure Job peak commit and process working set. |
+
+The 65,536-byte PLE convolution is stored as BF16 and retained as 131,072
+bytes of F32 coefficients. The aligned directory ceiling is 11,006,944
+bytes. The parser consumed 11,006,895 directory bytes, 49 below that ceiling.
 
 ## Low-level quantized storage compatibility
 
@@ -160,7 +164,203 @@ five-token chunks, and 5 GiB Job cap.
 [Case comparison](D:/Compact_Evidence/candle/runs/qwen4-gsq-rco-quality-20261207/comparison.json) ·
 [Frozen inputs, executable identities and Job receipts](D:/Compact_Evidence/candle/runs/qwen4-gsq-rco-quality-20261207/verification.json).
 
+## Single routed-down ternary row
+
+The Windows CPU witness binds layer 39, expert 90, output row 0 of the
+publisher BF16 `experts.down_proj` tensor at revision
+`849378c8db0d4537b7c6731738147378729d8920`. The 512 input values come from
+the matching publisher `decode.90.activated` tap. The sealed route selects
+expert 90. Conversion uses four Prism `PTQ1_0` blocks (GGUF ID 143), with a
+maximum-absolute scale per 128 weights and no Hadamard transform. The native
+CPU dot takes F32 inputs and uses nearest-even Q8_0 groups of 32.
+
+The independent Python scalar oracle reads the pinned source packet and
+recovers the ternary digits using integer base 3. The Candle test checks all
+112 packed bytes, the complete one-row GGUF, all 512 decoded F32 values and
+the dot result `0x3e20d3b4`. The routed-down projection dispatches a packed
+CPU `QTensor` and preserves its bytes after the call. A dense forward on the
+same row differs. The test also refuses PTQ1_0 through the gate/up reader, an
+out-of-range expert index and a nonfinite packed scale.
+
+| One-row representation | BF16 | PTQ1_0 |
+| --- | ---: | ---: |
+| Logical packed weight storage (bytes) | 1,024 | 112 |
+| Complete single-row GGUF (bytes) | 1,152 | 256 |
+
+The existing GSQ-RCO inventory lists this role as IQ3_S, which uses 220
+payload bytes per 512-value row. The component result leaves the pinned
+package admissions and quality verdicts at their existing identities.
+
+Reproduce with the retained layer-39 packet, a fresh ignored destination and
+the bounded Windows runner recorded in the receipt.
+
+```powershell
+$source = 'D:/Compact_Evidence/candle/runs/qwen4-real-moe-20261204'
+$packet = Join-Path (Get-Location).Path 'artifacts/qwen4/ternary-row-replay'
+python -B tools/qwen4/ternary_row_oracle.py --source $source --output $packet
+$env:CANDLE_QWEN4_TERNARY_ROW = $packet
+cargo test --locked --offline -j 2 -p candle-transformers --lib qwen4_ternary_routed_down_row -- --ignored --nocapture
+```
+
+The 5 GiB Job replay regenerated all eight packet files byte-for-byte and
+reran the exact compiled row test. The combined oracle and test peaked at
+32.9 MiB of Job commit.
+[Windows CPU receipt](D:/Compact_Evidence/candle/runs/qwen4-ternary-routed-row-20261210/verification.json)
+
+The checked exporter also accepts row-major hard trits and exact unsigned
+binary16 scale bits. It validates positive dimensions, complete 128-weight
+groups, trits in `{-1, 0, 1}`, and finite nonnegative stored scales before
+writing a fixture. A second 512-wide GGUF row uses asymmetric lane patterns,
+scale boundaries and signed activation half ties. The native CPU reader
+checks all 112 packed bytes and 512 decoded values. The packed dot checks
+the generic GGUF nearest-even activation contract and the sidecar's
+ties-away-from-zero contract separately. Both use the identity transform.
+
+```powershell
+python -B tools/qwen4/ternary_row_oracle.py --selected --output "$packet/selected"
+cargo test --locked --offline -j 2 -p candle-transformers --lib qwen4_ternary_routed_down_row_selected -- --ignored --nocapture
+```
+
+[Checked export receipt](D:/Compact_Evidence/candle/runs/qwen4-reviewed-cleanup-ptq1-20261210/verification.json)
+
+## Authenticated layer-39 ternary expert
+
+`Model::open_gsq_rco_with_ternary_expert` admits the pinned GSQ-RCO pair
+through its existing binder. It also authenticates the single expert-90
+down-projection sidecar, checks the original IQ3_S slice at that exact slot
+and charges the resident packed bytes to the same memory plan. The router,
+gate, up projection and all other packed weights come from the pinned pair.
+
+The exporter reads the publisher BF16 matrix from the retained layer-39
+packet and serializes hard trits with one FP16 scale per group of 128. The
+CPU projection uses the identity transform and packed Q8_0 with ties away
+from zero. The native tie test covers positive and negative half-ties and
+zero separately. An independent decoder checked all 1,048,576 trits and
+8,192 scales in the persisted artifact.
+
+The sidecar holds 229,376 packed bytes, 221,184 fewer than the original
+IQ3_S slice. The unchanged parent files and sidecar together use 229,376
+more model-file bytes than the parent pair. Startup reads include sidecar
+authentication and verification of the original slice. Inference reports
+parent expert reads separately from use of the resident sidecar.
+
+Rebuild the sidecar from the pinned publisher packet and original main
+GGUF with `tools/qwen4/ternary_expert_export.py`. Its `manifest.json` records
+the exact source slice, the two parent digests, the absolute file offset,
+conversion policy, and packed payload hash.
+
+The Windows CPU `5+1` replay matched all 240 retained route rows and their
+weights. The first five tokens had zero ternary dispatches and reproduced
+all 1,241,600 parent logits exactly. The sixth token selected expert 90 on
+its own, issued one packed down projection and changed the logits. Context
+refusal preserved the committed cache and counter. Reset repeated the full
+result exactly. Corruption, truncation and an undersized sidecar budget
+were refused before parent loading.
+
+The loader accounted for 56,510,518,671 logical startup bytes. The first
+six-token pass requested 1,712,889,856 parent expert payload bytes. The
+packed expert stayed in CPU storage and the Job peaked at 2.24 GiB under
+the 5 GiB limit.
+[Windows CPU receipt](D:/Compact_Evidence/candle/runs/qwen4-ternary-expert-20261210/verification.json)
+
+### Frozen six-case sidecar regression
+
+The bounded `qwen4` example selects the sidecar with
+`--gguf-gsq-rco --gguf-ptq1-expert <file>`. The grading receipt binds its
+layer, expert ID and SHA-256 to the exact parent and executable. The six
+previously scored cases use the same pinned prompt IDs, 32-position context,
+five-token chunks, and 5 GiB Windows Job cap. BF16 and GSQ-RCO reference
+scores were reproduced from their sealed captures.
+
+| Case | BF16, GSQ-RCO, and sidecar result | Natural prefill hits | Natural decode hits |
+| --- | --- | ---: | ---: |
+| Addition | Pass | 1 | 0 |
+| Material | Fail | 0 | 0 |
+| Subtraction | Pass | 2 | 0 |
+| Multiplication | Pass | 1 | 0 |
+| Division | Pass | 1 | 0 |
+| Temperature | Fail | 0 | 0 |
+
+All three scored 1/2 on calibration and 3/4 on the previously scored holdout.
+The sidecar preserved all 12 decision tokens and matched every full
+GSQ-RCO decision-logit row byte-for-byte. Expert 90 was used five times
+across four cases during prefill. The six starts peaked at 2,431,614,976
+bytes (2.26 GiB) of Job commit. The parent and sidecar model files total
+56,499,061,216 bytes.
+
+[Per-case comparison](D:/Compact_Evidence/candle/runs/qwen4-ternary-expert-quality-20261210/comparison.json) ·
+[Windows verification receipt](D:/Compact_Evidence/candle/runs/qwen4-ternary-expert-quality-20261210/verification.json)
+
+### Fresh natural decode-hit quality
+
+The parent-only probe screened a predeclared 24-prompt literal-copy pool.
+It froze the first two natural decode hits and first decode miss after
+three prompts. The publisher tokenizer reproduced the selected prompt IDs.
+The BF16 and GSQ-RCO references were sealed before the exact PTQ1_0 sidecar
+ran. All nine cold Windows runs used a 48-position context, five-token
+prefill chunks and a 5 GiB Job cap.
+
+| Frozen case | BF16 | GSQ-RCO | PTQ1_0 | Sidecar prefill / decode hits |
+| --- | --- | --- | --- | ---: |
+| Lamp | Pass | Pass | Pass | 0 / 1 |
+| Dog | Pass | Pass | Pass | 2 / 1 |
+| Lunch control | Pass | Fail | Fail | 1 / 0 |
+
+Both decode-hit cases reproduced the GSQ-RCO decision history, including
+EOS, and passed the two-case holdout gate. The parent selected expert 90 at
+zero-based input position 36 on both cases. The sidecar changed only decision
+6's logit row for each case and preserved the selected period token. The
+lunch response and its logits matched the GSQ-RCO miss exactly.
+
+Peak Job commit was 3.05 GiB for BF16 and 2.26 GiB for both GSQ-RCO profiles.
+This result covers the targeted punctuation decode in two literal-copy
+prompts. [Per-case comparison](D:/Compact_Evidence/candle/runs/qwen4-ternary-decode-quality-20261210/comparison.json) ·
+[Windows verification receipt](D:/Compact_Evidence/candle/runs/qwen4-ternary-decode-quality-20261210/verification.json)
+
+### PTQ1 grading and replay
+
+The native capture reports `prefill_route_rows` and `decode_route_rows`
+alongside the successful packed down-projection calls for each stage.
+Route rows come from the router's selected IDs. Calls are counted after
+the packed operation succeeds. A forward commits both counts with the
+cache and position. Reset clears them. New grading requires both stages
+and records the counts separately as `ptq1_route_rows` and
+`ptq1_natural_dispatches`.
+
+The pinned expert-90 Windows CPU fixture reports zero rows and calls for
+the five-token prefill and one of each for the final token. A head refusal
+after packed execution and a context refusal both preserve the committed
+cache, position and counts. Reset clears the counts and exactly reproduces
+the trace on replay.
+
+The retained dog case reproduced its prompt IDs, full decision logits and
+EOS with two selected rows and two packed calls during prefill, plus one
+selected row and one packed call during decode. The warm replay matched
+both stages exactly. The Jobs peaked at 2.24 GiB for the fixture and
+2.26 GiB for the example under the 5 GiB limit.
+[Native counter receipt](D:/Compact_Evidence/candle/runs/qwen4-ptq1-native-counters-20261210/verification.json)
+
+New grading marks a split with zero successful packed sidecar calls as
+`ptq1_usage: "unexercised"`. A holdout with that result fails the quality
+gate even if all task answers match BF16. Text scores and per-case dispatch
+counts are still available for diagnosis.
+
+To replay a sealed v3 holdout, pass the archived verdict and digest via
+`--legacy-verdict` and `--legacy-verdict-sha256` along with the original
+candidate runner receipt, calibration verdict and selection receipt.
+The replay authenticates those inputs and reproduces the archived result
+without issuing a new quality verdict. Historical captures created before
+route-row instrumentation retain their original dispatch-only evidence. See the
+[evaluator command](STATUS.md#frozen-cpu-compression-evaluation).
+
 ---
 AI-edited: 2026-12-07 | agent=Codex/root | task=work | change=record full pinned GSQ-RCO CPU slot admission
 AI-edited: 2026-12-07 | agent=Codex/root | task=work | change=record real GSQ-RCO Windows CPU parity, reset and residency
 AI-edited: 2026-12-07 | agent=Codex/root | task=work | change=record sealed GSQ-RCO quality and historical Q4_K_M comparison
+AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=record the pinned ternary routed-down row and packed CPU dot
+AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=record the authenticated PTQ1_0 expert binding and storage tradeoff
+AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=record frozen PTQ1_0 regression scores and natural route coverage
+AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=record fresh parent-selected decode-hit grades and resource limits
+AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=explain GSQ-RCO accounting and document checked hard-trit replay
+AI-edited: 2026-12-10 | agent=Codex/root | task=cleanup | change=document no-dispatch grading and archived holdout replay
+AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=define independent PTQ1 route-row and packed-call evidence

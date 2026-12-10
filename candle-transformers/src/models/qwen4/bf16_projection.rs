@@ -19,6 +19,7 @@ pub(super) enum Projection {
     BlockedBf16(Tensor),
     Gguf(QMatMul),
     GgufBf16(Tensor),
+    TernaryDown(std::sync::Arc<QTensor>),
 }
 
 impl Projection {
@@ -63,6 +64,9 @@ impl Projection {
             }
             Self::Gguf(weight) => weight.forward_ggml_q8_0(input),
             Self::GgufBf16(weight) => project_gguf(input, weight),
+            // This profile uses the PTQ1_0 packed CPU kernel with ordinary
+            // Q8_0 rounding (ties away from zero) and the identity transform.
+            Self::TernaryDown(weight) => input.apply_op1_no_bwd(weight.as_ref()),
         }
     }
 }

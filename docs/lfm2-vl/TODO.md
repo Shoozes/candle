@@ -135,13 +135,12 @@ is qualified for 512 positions and 256 image rows on this Windows CPU and RTX
 Multi-image, image append, CUDA-resident projection, broader host support and
 additional checkpoints or formats follow separate scope decisions.
 
-### Separate batch — Qwen4 CPU text integration
+### Separate batch — Qwen4 compression evaluation
 
-The synthetic Qwen4 graph and native tokenizer passed their separate
-[Windows CPU proofs](../qwen4/STATUS.md#q4-3-tiny-cpu-text-graph-and-native-tokenizer).
-The released checkpoint inventory is complete. The
-[next gate](../qwen4/TODO.md#q4-4-released-checkpoint-and-cpugpu-profiles)
-qualifies isolated layer-0 Gated DeltaNet on CPU with verified real weights.
+The [Qwen4 queue](../qwen4/TODO.md#mixed-format-and-ternary-compression)
+owns native route and dispatch accounting before the next sealed CPU
+cohort. See [Qwen4 status](../qwen4/STATUS.md#current-boundary) for qualified
+BF16 and GGUF profiles.
 
 The selected implementation is [LFM2-MoE](../lfm2-moe/TODO.md): native and GGUF
 support, CPU/CUDA fixture proof and an opt-in Edge adapter. Its independent queue
@@ -667,3 +666,4 @@ AI-edited: 2026-12-02 | agent=Codex/root | task=24b-qad-cuda-review | change=ord
 AI-edited: 2026-12-02 | agent=Codex/root | task=24b-qad-cuda-shortconv-repair | change=record scoped CUDA projection proof and the next full arithmetic gate
 AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-cuda-arithmetic-successor | change=bind repaired CUDA candidate and approval gate
 AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-shortconv-publish | change=publish the scoped CUDA repair and exact packet preparation
+AI-edited: 2026-12-10 | agent=Codex/root | task=closeout | change=link the Qwen4 compression queue

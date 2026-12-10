@@ -53,7 +53,7 @@ fn trace_gsq_rco_first_gdn_and_moe() -> Result<()> {
         64 * 1024 * 1024,
         binding.largest_expert_bytes * 40,
     )?;
-    let (residual, _) = moe.forward(parts, &attention, |name, value| {
+    let (residual, _, _) = moe.forward(parts, &attention, |name, value| {
         if value.dtype() == DType::F32 {
             stages.insert(name, value.clone());
         }

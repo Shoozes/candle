@@ -4,13 +4,19 @@ use super::{
     bf16_projection::Projection,
     gguf_router,
     gguf_split::Parts,
+    gguf_ternary,
     gguf_weight::{require_weight_budget, Location},
     layer_math::{gguf_silu, sigmoid, GatedResidual, Geometry, GroupedRmsNorm},
     moe::Router,
 };
-use candle::quantized::{gguf_file::Value, GgmlDType};
+use candle::quantized::{gguf_file::Value, GgmlDType, QTensor};
 use candle::{bail, DType, Error, Result, Tensor};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+#[cfg(test)]
+#[path = "gguf_ternary_row_tests.rs"]
+mod ternary_row_tests;
 
 pub(super) struct Layer {
     mix: GatedResidual,
@@ -18,6 +24,7 @@ pub(super) struct Layer {
     gate: Location,
     up: Location,
     down: Location,
+    ternary_down: Option<Arc<QTensor>>,
     shared: Expert,
     shared_router: Vec<f32>,
     max_expert_bytes: usize,
@@ -250,6 +257,7 @@ impl Layer {
             gate,
             up,
             down,
+            ternary_down: None,
             shared: Expert {
                 gate: Projection::gguf(shared_gate.read_q8(parts)?),
                 up: Projection::gguf(shared_up.read_q8(parts)?),
@@ -262,13 +270,17 @@ impl Layer {
         })
     }
 
-    /// Return the final wide residual and packed bytes read for distinct routed experts.
+    pub(super) fn install_ternary_down(&mut self, weight: Arc<QTensor>) {
+        self.ternary_down = Some(weight);
+    }
+
+    /// Return the wide residual, packed bytes read, and ternary activity.
     pub(super) fn forward(
         &self,
         parts: &mut Parts,
         attention: &Tensor,
         mut observe: impl FnMut(&'static str, &Tensor),
-    ) -> Result<(Tensor, usize)> {
+    ) -> Result<(Tensor, usize, gguf_ternary::Activity)> {
         let mix = self.mix.mix(attention)?;
         let input = &mix.mixed;
         observe("ffn_input", input);
@@ -276,6 +288,13 @@ impl Layer {
         observe("expert_ids", &route.expert_ids);
         observe("weights", &route.weights);
         let ids = route.expert_ids.to_vec2::<u32>()?;
+        let mut ternary = gguf_ternary::Activity::default();
+        if self.ternary_down.is_some() {
+            ternary.route_rows = ids
+                .iter()
+                .filter(|row| row.contains(&gguf_ternary::EXPERT))
+                .count();
+        }
         let weights = route.weights.to_vec2::<f32>()?;
         let (packed, bytes) = self.load_experts(parts, &ids)?;
         let mut rows = Vec::new();
@@ -289,7 +308,10 @@ impl Layer {
                         let expert = packed.get(id).ok_or_else(|| {
                             Error::msg("qwen4 GGUF MoE: routed expert was not loaded")
                         })?;
-                        expert.forward(&row)? * f64::from(weight)
+                        let output = expert.forward(&row)?;
+                        ternary.dispatches +=
+                            usize::from(matches!(&expert.down, Projection::TernaryDown(_)));
+                        output * f64::from(weight)
                     });
             let first = contributions
                 .next()
@@ -310,7 +332,7 @@ impl Layer {
             .forward(input)?
             .broadcast_mul(&sigmoid(&scores)?)?;
         observe("shared", &shared);
-        Ok((mix.combine(&(routed + shared)?)?, bytes))
+        Ok((mix.combine(&(routed + shared)?)?, bytes, ternary))
     }
 
     fn load_experts(
@@ -319,10 +341,17 @@ impl Layer {
         ids: &[Vec<u32>],
     ) -> Result<(BTreeMap<u32, Expert>, usize)> {
         let selected: BTreeSet<_> = ids.iter().flatten().copied().collect();
-        let bytes = selected
+        let mut bytes = selected
             .len()
             .checked_mul(self.bytes_per_expert)
             .ok_or_else(|| Error::msg("qwen4 GGUF MoE: selected expert byte count overflow"))?;
+        if self.ternary_down.is_some() && selected.contains(&gguf_ternary::EXPERT) {
+            bytes = bytes
+                .checked_sub(self.down.expert_bytes()?)
+                .ok_or_else(|| {
+                    Error::msg("qwen4 GGUF MoE: invalid ternary replacement byte credit")
+                })?;
+        }
         if bytes > self.max_expert_bytes {
             bail!(
                 "qwen4 GGUF MoE: selected experts need {bytes} bytes, limit is {}",
@@ -331,12 +360,18 @@ impl Layer {
         }
         let mut packed = BTreeMap::new();
         for id in selected {
+            let down = match &self.ternary_down {
+                Some(weight) if id == gguf_ternary::EXPERT => {
+                    Projection::TernaryDown(weight.clone())
+                }
+                _ => Projection::gguf(self.down.read_routed_down(parts, id)?),
+            };
             packed.insert(
                 id,
                 Expert {
                     gate: Projection::gguf(self.gate.read_routed(parts, id)?),
                     up: Projection::gguf(self.up.read_routed(parts, id)?),
-                    down: Projection::gguf(self.down.read_routed(parts, id)?),
+                    down,
                     activate: gguf_silu,
                 },
             );

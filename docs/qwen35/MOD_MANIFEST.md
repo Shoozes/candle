@@ -74,6 +74,9 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 
 ## Qwen4 additions
 
+- `candle-transformers/src/models/qwen4/gguf_decode_route_probe.rs`
+- `candle-transformers/src/models/qwen4/gguf_ternary.rs`
+- `candle-transformers/src/models/qwen4/gguf_ternary_row_tests.rs`
 - `candle-transformers/src/models/qwen4/gguf_gsq_rco.rs`
 - `candle-transformers/src/models/qwen4/gguf_gsq_rco_parity.rs`
 - `candle-transformers/src/models/qwen4/gguf_gsq_rco_tests.rs`
@@ -176,6 +179,9 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 - `tools/qwen4/model_oracle.py`
 - `tools/qwen4/eval_packet.py`
 - `tools/qwen4/test_eval_packet.py`
+- `tools/qwen4/ternary_expert_export.py`
+- `tools/qwen4/ternary_row_oracle.py`
+- `tools/qwen4/test_ternary_row_oracle.py`
 - `tools/qwen4/gguf_inventory.py`
 - `tools/qwen4/iq1_m_fixture.rs`
 - `tools/qwen4/iq2_s_fixture.rs`
@@ -212,3 +218,4 @@ The Qwen example uses the Pillow RGB resizer from `candle-vlm::image`.
 ---
 AI-edited: 2026-12-05T22:50:20-05:00 | agent=Codex/root | task=docs | change=bind the exact GGUF CPU session proof and replay
 AI-edited: 2026-12-07 | agent=Codex/root | task=closeout | change=register the Qwen4 IQ storage and GSQ-RCO CPU session
+AI-edited: 2026-12-10 | agent=Codex/root | task=closeout | change=register the pinned Qwen4 PTQ1 CPU and grading sources

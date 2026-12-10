@@ -607,11 +607,20 @@
       ]
     },
     "workflow__qwen4_compression_eval": {
-      "description": "Qwen4 frozen calibration and held-out text evaluation, native BF16 capture verification, and matched-history logit comparisons. Open feature__qwen4 for the owning queue and retained packet.",
+      "description": "Qwen4 sealed text grading and replay, sidecar route and dispatch evidence, native capture, and the next bounded CPU batch.",
       "status": "active",
       "paths": [
+        "docs/qwen4/TODO.md",
+        "docs/qwen4/CPU_ADMISSION.md",
         "tools/qwen4/eval_packet.py",
-        "tools/qwen4/test_eval_packet.py"
+        "tools/qwen4/test_eval_packet.py",
+        "candle-transformers/src/models/qwen4/gguf_decode_route_probe.rs",
+        "candle-transformers/src/models/qwen4/gguf_gsq_rco_parity.rs",
+        "candle-transformers/src/models/qwen4/gguf_moe.rs",
+        "candle-transformers/src/models/qwen4/gguf_ternary.rs",
+        "candle-transformers/src/models/qwen4/gguf_prefix.rs",
+        "candle-transformers/src/models/qwen4/gguf_text.rs",
+        "candle-examples/examples/qwen4/main.rs"
       ]
     },
     "workflow__qwen4_upstream": {
@@ -1325,7 +1334,7 @@
       ]
     },
     "workflow__qwen4_gguf_mixed_cpu": {
-      "description": "Qwen4 GSQ-RCO CPU admission, inventory replay, core IQ codecs, and authenticated tiny routed split parity. Use workflow__qwen4_gsq_rco_slots for exact full-profile binding and feature__qwen4 for qualification status.",
+      "description": "Qwen4 GSQ-RCO CPU admission, IQ codecs, authenticated split parity, and the pinned PTQ1_0 routed-down row and expert. Use workflow__qwen4_gsq_rco_slots for full-profile binding.",
       "status": "active",
       "paths": [
         "docs/qwen4/CPU_ADMISSION.md",
@@ -1337,7 +1346,12 @@
         "candle-core/src/quantized/iq2.rs",
         "candle-core/src/quantized/iq3_s.rs",
         "candle-transformers/src/models/qwen4/gguf_mixed.rs",
+        "candle-transformers/src/models/qwen4/gguf_ternary_row_tests.rs",
+        "candle-transformers/src/models/qwen4/gguf_ternary.rs",
         "candle-transformers/tests/qwen4_mixed_split.rs",
+        "tools/qwen4/ternary_row_oracle.py",
+        "tools/qwen4/test_ternary_row_oracle.py",
+        "tools/qwen4/ternary_expert_export.py",
         "tools/qwen4/gguf_inventory.py",
         "tools/qwen4/test_gguf_inventory.py",
         "tools/lfm2_vl/reference/inspect_gguf_header.py",

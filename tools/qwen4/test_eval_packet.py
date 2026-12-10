@@ -79,6 +79,17 @@ class EvalPacketTests(unittest.TestCase):
             "command_executable": "qwen4.exe",
         })
 
+    def ptq1_capture(self, folder, name, identity, *, prefill=0, decode=0, route_rows=None):
+        self.capture(folder, name, teacher=False)
+        log = folder / f"{name}.log"
+        row = json.loads(log.read_text().splitlines()[0])
+        prefill_rows, decode_rows = (prefill, decode) if route_rows is None else route_rows
+        row.update(gguf_q4_k_m=False, gguf_gsq_rco=True, gguf_ptq1_expert={
+            "identity": identity, "prefill_dispatches": prefill, "decode_dispatches": decode,
+            "prefill_route_rows": prefill_rows, "decode_route_rows": decode_rows,
+        })
+        log.write_text(json.dumps(row) + "\n", encoding="utf-8")
+
     def runner_receipt(self, packet_digest, split, folder, **profile):
         identity = {
             "format": "q4_k_m", "source_tree": "a" * 40, "binary_sha256": "b" * 64,
@@ -116,6 +127,8 @@ class EvalPacketTests(unittest.TestCase):
             row.update(gguf_q4_k_m=False, persisted_q8_shared_down=True, persisted_q8_layer_bytes=layers,
                        packed_shared_down_matmuls=2 * len(layers))
             path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+        if profile.get("format") == "gsq_rco_ptq1":
+            self.ptq1_capture(folder, "cal-selected", profile["ternary_expert"])
         teacher = grade.evaluate(self.packet_path, digest, "calibration")
         teacher_digest = write_json(self.root / "calibration-teacher.json", teacher)
         runner = self.runner_receipt(digest, "calibration", folder, **profile)
@@ -172,6 +185,46 @@ class EvalPacketTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ambiguous GSQ-RCO"):
             self.grade_candidate(digest, "calibration", candidate, teacher_digest, runner)
 
+    def test_ptq1_profile_binds_sidecar_and_validates_natural_dispatches(self):
+        name = "cal-ternary"
+        digest = self.packet("calibration", [name])
+        self.capture(self.root / "calibration", name)
+        candidate = self.root / "ternary-candidate"
+        self.capture(candidate, name, teacher=False)
+        log = candidate / f"{name}.log"
+        row = json.loads(log.read_text().splitlines()[0])
+        sidecar = {"layer": 39, "expert": 90, "sha256": "e" * 64}
+        row.update(gguf_q4_k_m=False, gguf_gsq_rco=True, gguf_ptq1_expert={
+            "identity": sidecar, "prefill_dispatches": 1, "decode_dispatches": 0,
+            "prefill_route_rows": 1, "decode_route_rows": 1,
+        })
+        teacher = grade.evaluate(self.packet_path, digest, "calibration")
+        teacher_digest = write_json(self.root / "calibration-teacher.json", teacher)
+
+        def score(**identity):
+            log.write_text(json.dumps(row) + "\n", encoding="utf-8")
+            runner = self.runner_receipt(digest, "calibration", candidate, **identity)
+            return self.grade_candidate(digest, "calibration", candidate, teacher_digest, runner)
+
+        identity = {"format": "gsq_rco_ptq1", "ternary_expert": sidecar}
+        verdict = score(**identity)
+        self.assertEqual(verdict["candidate_profile"], identity)
+        self.assertEqual(verdict["cases"][name]["ptq1_natural_dispatches"], {"prefill": 1, "decode": 0})
+        self.assertEqual(verdict["cases"][name]["ptq1_route_rows"], {"prefill": 1, "decode": 1})
+        with self.assertRaisesRegex(ValueError, "format differs"):
+            score(format="gsq_rco")
+        with self.assertRaisesRegex(ValueError, "expert identity differs"):
+            score(format="gsq_rco_ptq1", ternary_expert={**sidecar, "sha256": "f" * 64})
+        row["gguf_ptq1_expert"]["decode_dispatches"] = 2
+        with self.assertRaisesRegex(ValueError, "invalid PTQ1_0 decode dispatch count"):
+            score(**identity)
+        row["gguf_ptq1_expert"].update(decode_dispatches=1, decode_route_rows=0)
+        with self.assertRaisesRegex(ValueError, "PTQ1_0 decode calls exceed routed rows"):
+            score(**identity)
+        row["gguf_ptq1_expert"].pop("decode_route_rows")
+        with self.assertRaisesRegex(ValueError, "invalid PTQ1_0 decode route-row count"):
+            score(**identity)
+
     def test_holdout_protects_teacher_correct_cases_and_common_histories(self):
         names = ["held-one", "held-two"]
         digest = self.packet("holdout", names, paired=True)
@@ -194,6 +247,53 @@ class EvalPacketTests(unittest.TestCase):
         corrected = self.grade_candidate(digest, "holdout", candidate, teacher_digest, **selection)
         self.assertTrue(corrected["holdout_pass"])
         self.assertEqual(corrected["candidate_profile"], {"format": "q4_k_m"})
+
+    def test_ptq1_holdout_requires_dispatch_and_replays_the_selected_verdict(self):
+        names = ["held-one", "held-two"]
+        digest = self.packet("holdout", names, paired=True)
+        identity = {"layer": 39, "expert": 90, "sha256": "e" * 64}
+        profile = {"format": "gsq_rco_ptq1", "ternary_expert": identity}
+        selected = self.seal_calibration(digest, **profile)
+        calibration = json.loads(selected["calibration_path"].read_bytes())
+        self.assertEqual(calibration["ptq1_usage"], "unexercised")
+        self.assertIsNone(calibration["holdout_pass"])
+        candidate = self.root / "candidate"
+        for name in names:
+            self.capture(self.root / "holdout", name)
+            self.ptq1_capture(candidate, name, identity, route_rows=(1, 0))
+        teacher = grade.evaluate(self.packet_path, digest, "holdout")
+        teacher_digest = write_json(self.root / "holdout-teacher.json", teacher)
+
+        def score(**options):
+            runner = self.runner_receipt(digest, "holdout", candidate, **profile)
+            return self.grade_candidate(digest, "holdout", candidate, teacher_digest, runner, **options)
+
+        no_use = score(**selected)
+        self.assertEqual(no_use["candidate_correct"], 2)
+        self.assertEqual(no_use["regressions"], [])
+        self.assertEqual(no_use["ptq1_usage"], "unexercised")
+        self.assertIs(no_use["holdout_pass"], False)
+        path = self.root / "archive-v3.json"
+        legacy = dict(legacy_path=path, legacy_digest=write_json(path, no_use))
+        report = score(**selected, **legacy)
+        self.assertNotIn("holdout_pass", report)
+        self.assertEqual(report["historical_verdict"], no_use)
+        with self.assertRaisesRegex(ValueError, "requires a sealed selection"):
+            score(**legacy)
+        with self.assertRaisesRegex(ValueError, "Selection receipt digest differs"):
+            score(**{**selected, "selection_digest": "0" * 64}, **legacy)
+
+        prior = {key: value for key, value in no_use.items() if key != "ptq1_usage"}
+        prior["holdout_pass"] = True
+        legacy["legacy_digest"] = write_json(path, prior)
+        report = score(**selected, **legacy)
+        self.assertNotIn("holdout_pass", report)
+        self.assertEqual(report["historical_verdict"], prior)
+
+        self.ptq1_capture(candidate, names[1], identity, decode=1)
+        self.assertTrue(score(**selected)["holdout_pass"])
+        with self.assertRaisesRegex(ValueError, "Historical verdict does not match"):
+            score(**selected, **legacy)
 
     def test_capture_refuses_changed_logit_bytes(self):
         digest = self.packet("calibration", ["cal-color"])
