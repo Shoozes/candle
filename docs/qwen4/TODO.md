@@ -6,17 +6,23 @@ See [STATUS.md](STATUS.md) for completed work and retained evidence.
 
 ### Mixed-format and ternary compression
 
-**Qualify a sealed content-token cohort when natural expert-90 coverage
-is available.** The [matched continuations](CPU_ADMISSION.md#matched-lexical-continuations)
-kept expert 90 on period decisions after each added word. Reopen the
-parent screen when there is a distinct routing hypothesis for a
-content-token decision. Predeclare at most 24 cases and freeze the first
-two natural content hits and first decode miss before starting BF16 or the
-unchanged sidecar. Both holdout labels must pass BF16. For each hit, align
-input position `p` with decision row `p - prompt_len + 1`. Require a
-successful packed call at each content decision and report scores and
-logits on matching histories.
-[Dispatch and grading contract](CPU_ADMISSION.md#ptq1-grading-and-replay).
+1. **Authenticate the layer-39 BF16 source matrix for expert 103.** Reuse
+   the [retained census](CPU_ADMISSION.md#successor-census-result) and
+   the local shard `model-00031-of-00033.safetensors` at the pinned BF16
+   revision. Verify the shard and tensor index, then bind expert 103's
+   range in `model.language_model.layers.39.mlp.experts.down_proj` and the
+   corresponding GSQ-RCO parent slice. Done when one receipt binds the
+   source revision, shard digest, tensor extent, expert range and matrix
+   digest, and the parent slice digest. Use the retained traces for
+   coverage. This step requires no additional model run.
+2. **Qualify a fresh cohort for the authenticated expert.** Admit its own
+   sidecar identity while preserving expert 90's historical profile.
+   Freeze at least two natural content-token hits and a decode miss
+   from fresh cases before BF16 and sidecar grading. Require the BF16
+   holdout labels to pass. Align input position `p` with decision row
+   `p - prompt_len + 1` and require a successful packed call at each
+   designated decision. Report scores and logits on matching histories.
+   [Dispatch and grading contract](CPU_ADMISSION.md#ptq1-grading-and-replay).
 
 ### Instruction study
 
@@ -35,7 +41,7 @@ reset, refusal and continuation, with measured transfers and peak VRAM.
 
 Use an Apple SDK host to run
 `cargo clippy --locked --offline -p candle-core --features metal --lib -- -D unused-must-use`
-against the separately reviewed Candle Metal encoder error-propagation patch.
+against the candidate containing the two encoder error propagations.
 
 ---
 AI-edited: 2026-12-07 | agent=Codex/root | task=work | change=queue CPU qualification after full slot binding
@@ -49,4 +55,12 @@ AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=close targeted pun
 AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=queue independent route and dispatch accounting before broader quality grading
 AI-edited: 2026-12-10 | agent=Codex/root | task=cleanup | change=scope native counter proof and preserve the Apple compile gate
 AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=close native counter proof and retain the fresh content-token cohort
+AI-edited: 2026-12-10 | agent=Codex/root | task=dropin | change=record content-token qualification criteria after local tooling acceptance
+AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=record exhausted parent screen and retain the content-token gate
+AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=base the next content-token screen on measured non-content decode routes
+AI-edited: 2026-12-11 | agent=Codex/root | task=cleanup | change=prioritize a finite matched-continuation diagnostic before fresh grading
+AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=close the matched diagnostic and retain the qualified cohort entry gate
+AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=queue one bounded parent census before successor sidecar qualification
+AI-edited: 2026-12-11 | agent=Codex/root | task=cleanup | change=pin the successor pool and make census selection and replay criteria explicit
+AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=close the frozen census and queue expert-103 source authentication
 AI-edited: 2026-12-10 | agent=Codex/root | task=closeout | change=close the CPU routing diagnostic and retain the content-token gate

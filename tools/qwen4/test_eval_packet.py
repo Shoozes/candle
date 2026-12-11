@@ -196,7 +196,7 @@ class EvalPacketTests(unittest.TestCase):
         sidecar = {"layer": 39, "expert": 90, "sha256": "e" * 64}
         row.update(gguf_q4_k_m=False, gguf_gsq_rco=True, gguf_ptq1_expert={
             "identity": sidecar, "prefill_dispatches": 1, "decode_dispatches": 0,
-            "prefill_route_rows": 1, "decode_route_rows": 1,
+            "prefill_route_rows": 1, "decode_route_rows": 0,
         })
         teacher = grade.evaluate(self.packet_path, digest, "calibration")
         teacher_digest = write_json(self.root / "calibration-teacher.json", teacher)
@@ -210,7 +210,7 @@ class EvalPacketTests(unittest.TestCase):
         verdict = score(**identity)
         self.assertEqual(verdict["candidate_profile"], identity)
         self.assertEqual(verdict["cases"][name]["ptq1_natural_dispatches"], {"prefill": 1, "decode": 0})
-        self.assertEqual(verdict["cases"][name]["ptq1_route_rows"], {"prefill": 1, "decode": 1})
+        self.assertEqual(verdict["cases"][name]["ptq1_route_rows"], {"prefill": 1, "decode": 0})
         with self.assertRaisesRegex(ValueError, "format differs"):
             score(format="gsq_rco")
         with self.assertRaisesRegex(ValueError, "expert identity differs"):
@@ -260,7 +260,7 @@ class EvalPacketTests(unittest.TestCase):
         candidate = self.root / "candidate"
         for name in names:
             self.capture(self.root / "holdout", name)
-            self.ptq1_capture(candidate, name, identity, route_rows=(1, 0))
+            self.ptq1_capture(candidate, name, identity)
         teacher = grade.evaluate(self.packet_path, digest, "holdout")
         teacher_digest = write_json(self.root / "holdout-teacher.json", teacher)
 
@@ -294,6 +294,49 @@ class EvalPacketTests(unittest.TestCase):
         self.assertTrue(score(**selected)["holdout_pass"])
         with self.assertRaisesRegex(ValueError, "Historical verdict does not match"):
             score(**selected, **legacy)
+
+    def test_ptq1_holdout_rejects_routed_rows_without_calls_in_either_stage(self):
+        names = ["held-one", "held-two"]
+        digest = self.packet("holdout", names, paired=True)
+        identity = {"layer": 39, "expert": 90, "sha256": "e" * 64}
+        profile = {"format": "gsq_rco_ptq1", "ternary_expert": identity}
+        selection = self.seal_calibration(digest, **profile)
+        candidate = self.root / "candidate"
+        for name in names:
+            self.capture(self.root / "holdout", name)
+        teacher = grade.evaluate(self.packet_path, digest, "holdout")
+        teacher_digest = write_json(self.root / "holdout-teacher.json", teacher)
+
+        for phase, mask, routes, first_calls, second_calls in (
+            ("prefill", "other stage", (1, 1), (0, 1), (0, 0)),
+            ("decode", "other stage", (1, 1), (1, 0), (0, 0)),
+            ("prefill", "other case", (1, 0), (0, 0), (1, 0)),
+            ("decode", "other case", (0, 1), (0, 0), (0, 1)),
+        ):
+            with self.subTest(phase=phase, mask=mask):
+                self.ptq1_capture(candidate, names[0], identity,
+                                  prefill=first_calls[0], decode=first_calls[1], route_rows=routes)
+                self.ptq1_capture(candidate, names[1], identity,
+                                  prefill=second_calls[0], decode=second_calls[1])
+                runner = self.runner_receipt(digest, "holdout", candidate, **profile)
+                with self.assertRaisesRegex(ValueError, f"{phase} selected rows have no successful packed calls"):
+                    self.grade_candidate(digest, "holdout", candidate, teacher_digest, runner, **selection)
+
+    def test_ptq1_allows_multiple_routed_rows_for_one_successful_call(self):
+        name = "batched"
+        identity = {"layer": 39, "expert": 90, "sha256": "e" * 64}
+        profile = {"format": "gsq_rco_ptq1", "ternary_expert": identity}
+        candidate = self.root / "batched"
+        self.ptq1_capture(candidate, name, identity, prefill=1, route_rows=(2, 0))
+        log = candidate / f"{name}.log"
+        row = json.loads(log.read_bytes())
+        row.update(prompt_token_ids=[0, 0], forwarded_positions=3)
+        log.write_text(json.dumps(row) + "\n", encoding="utf-8")
+        runner = self.runner_receipt("unit-test", "calibration", candidate, **profile)
+        capture, _ = grade.read_capture(candidate, {"id": name, "max_new_tokens": 2, "expected": "blue", "rule": "word"},
+                                        [0, 0], 32, self.small_job, teacher=False, runner=runner)
+        self.assertEqual(capture["ptq1_route_rows"], {"prefill": 2, "decode": 0})
+        self.assertEqual(capture["ptq1_natural_dispatches"], {"prefill": 1, "decode": 0})
 
     def test_capture_refuses_changed_logit_bytes(self):
         digest = self.packet("calibration", ["cal-color"])

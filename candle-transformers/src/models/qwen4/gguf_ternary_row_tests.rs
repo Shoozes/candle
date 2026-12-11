@@ -141,6 +141,29 @@ fn qwen4_ternary_routed_down_row_selected() -> Result<()> {
     assert_ne!(dots[..4], dots[4..]);
     assert_eq!(dots, read("dot.f32le")?);
     assert_eq!(weight.data()?.as_ref(), expected);
+
+    // Isolate the reciprocal boundary so larger dot terms cannot absorb it.
+    let mut parts = open_row(&packet.join("reciprocal.gguf"))?;
+    let location = Location::find(&parts, NAME.into(), GgmlDType::PTQ1_0, &[1, 1, WIDTH])?;
+    let nearest = Projection::gguf(location.read_routed_down(&mut parts, 0)?);
+    let away = Projection::TernaryDown(Arc::new(location.read_routed_down(&mut parts, 0)?));
+    let input = read("reciprocal-input.f32le")?;
+    let input = Tensor::from_raw_buffer(&input, DType::F32, &[1, WIDTH], &Device::Cpu)?;
+    let nearest_value = nearest.forward(&input)?.to_vec2::<f32>()?[0][0];
+    let away_value = away.forward(&input)?.to_vec2::<f32>()?[0][0];
+    assert_eq!(
+        [nearest_value.to_bits(), away_value.to_bits()],
+        [0, 0x3b1ac000]
+    );
+    assert_eq!(
+        [nearest_value.to_le_bytes(), away_value.to_le_bytes()].concat(),
+        read("reciprocal-dot.f32le")?
+    );
+    println!(
+        "qwen4_ptq1_reciprocal nearest=0x{:08x} ordinary=0x{:08x}",
+        nearest_value.to_bits(),
+        away_value.to_bits()
+    );
     println!(
         "qwen4_ptq1_selected values={WIDTH} packed_bytes={} ptq1_sha256={:x} dot_le={dots:02x?}",
         expected.len(),

@@ -39,7 +39,17 @@ The [Q4_K_M CPU context profile](#windows-cpu-gguf-context-profile) reaches
 [GSQ-RCO parity profile](CPU_ADMISSION.md#bounded-windows-cpu-qualification)
 uses a 32-position limit. The 48-position GSQ-RCO and PTQ1_0 sidecar runs
 cover the [targeted decode quality cases](CPU_ADMISSION.md#fresh-natural-decode-hit-quality).
-CUDA remains on hold.
+The [PTQ1_0 grading contract](CPU_ADMISSION.md#ptq1-grading-and-replay)
+requires successful packed calls for selected rows in each stage of a
+fresh capture and excludes protocol and reserved IDs from content screening.
+The [expert-90 diagnostic](CPU_ADMISSION.md#matched-lexical-continuations)
+closed with six period selections across 43 decode rows. The
+[successor census](CPU_ADMISSION.md#successor-census-result) found zero
+candidates with both continuation families in its 35-expert BF16 pool.
+The next gate is to authenticate [expert 103's source matrix](TODO.md#mixed-format-and-ternary-compression).
+Windows CUDA encoder callers passed compile-only Clippy. CUDA runtime
+qualification remains on hold, and the Metal encoder check needs an
+Apple SDK host. [Local proof](D:/Compact_Evidence/candle/runs/qwen4-proof-repair-075eae8c-20261211/verification.json)
 
 ## Implemented
 
@@ -1456,3 +1466,6 @@ AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=close the six-case
 AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=close the targeted natural decode-hit quality grade
 AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=separate context evidence for Q4_K_M, GSQ-RCO and the targeted sidecar cohort
 AI-edited: 2026-12-10 | agent=Codex/root | task=cleanup | change=record current grading profiles and v3 replay inputs
+AI-edited: 2026-12-10 | agent=Codex/root | task=dropin | change=link the fresh stage consistency rule and content-token gate
+AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=record the bounded expert-90 conclusion and route the successor census
+AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=record the successor census no-go and source authentication gate

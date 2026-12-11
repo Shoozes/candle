@@ -1,9 +1,17 @@
+import struct
 import unittest
 
-from ternary_row_oracle import pack_ptq1, unpack_ptq1
+from ternary_row_oracle import pack_ptq1, quantize_q8, reciprocal_witness, unpack_ptq1
 
 
 class SelectedPTQ1Tests(unittest.TestCase):
+    def test_q8_reciprocal_boundary_uses_native_operation_order(self):
+        witness = reciprocal_witness()
+        group = struct.unpack_from("<32f", witness["reciprocal-input.f32le"])
+        self.assertEqual(struct.unpack("<e32b", quantize_q8(group))[1], 0)
+        self.assertEqual(struct.unpack("<e32b", quantize_q8(group, away_ties=True))[1], 1)
+        self.assertEqual(witness["reciprocal-dot.f32le"].hex(), "0000000000c01a3b")
+
     def test_preserves_scale_bits_and_selected_trits_across_rows(self):
         scales = [0x0000, 0x0001, 0x3C01, 0x7BFF]
         trits = [(i * i // 3 + i + (i >> 3)) % 3 - 1 for i in range(512)]

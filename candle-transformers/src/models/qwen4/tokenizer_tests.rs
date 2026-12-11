@@ -49,6 +49,14 @@ fn qwen4_native_tokenizer_matches_all_publisher_prompts() {
         tokenizer.decode(&GENERATION_STOPS).unwrap(),
         "<|im_end|><|endoftext|>"
     );
+    let protocol = tokenizer.specials["<|im_start|>"];
+    let reserved = tokenizer.specials["<|reserved_token_248319|>"];
+    assert!(!GENERATION_STOPS.contains(&protocol));
+    assert!(Tokenizer::is_special_id(protocol));
+    assert!(Tokenizer::is_special_id(reserved));
+    assert!(!Tokenizer::is_special_id(tokenizer.ranks[&b"."[..]]));
+    assert!(!Tokenizer::is_special_id(tokenizer.ranks[&b" today"[..]]));
+    assert!(!Tokenizer::is_special_id(VOCAB));
     assert!(tokenizer.decode(&[VOCAB]).is_err());
     for (name, case) in golden.cases {
         let got = tokenizer

@@ -1,4 +1,4 @@
-//! Parent-only search for prompts that naturally select the pinned expert on decode.
+//! Bounded Qwen4 tests for parent routing and sealed sidecar dispatch.
 
 use super::{generate_greedy, gguf_ternary, Limits, Model};
 use crate::models::qwen4::tokenizer::Tokenizer;
@@ -21,6 +21,8 @@ struct Probe {
     content_only: bool,
     #[serde(default)]
     router_diagnostic: bool,
+    #[serde(default)]
+    route_census: bool,
     prompts: Vec<Prompt>,
 }
 
@@ -89,6 +91,70 @@ fn reports_prenormalized_margin_and_lower_id_ties() {
     assert_eq!(router_margin(&scores, &winners, 0).margin_to_eighth, 0.0625);
 }
 
+fn ordinary_content(
+    generated: &[u32],
+    decode: impl Fn(u32) -> Result<String>,
+) -> Result<Vec<bool>> {
+    generated
+        .iter()
+        .map(|&token| {
+            if Tokenizer::is_special_id(token) {
+                return Ok(false);
+            }
+            decode(token).map(|text| text.bytes().any(|byte| byte.is_ascii_alphanumeric()))
+        })
+        .collect()
+}
+
+fn content_decode_indices(
+    content: &[bool],
+    prompt_len: usize,
+    routed_positions: &[usize],
+) -> Vec<usize> {
+    if content.iter().filter(|&&is_content| is_content).count() < 2 {
+        return Vec::new();
+    }
+    routed_positions
+        .iter()
+        .copied()
+        .filter(|&position| content.get(position - prompt_len + 1).copied() == Some(true))
+        .collect()
+}
+
+#[test]
+fn excludes_protocol_and_reserved_ids_from_content_decisions() -> Result<()> {
+    const WORD: u32 = 3242;
+    const PERIOD: u32 = 13;
+    const NONTERMINAL_PROTOCOL: u32 = 248045;
+    const RESERVED: u32 = 248319;
+    let decode = |id| {
+        Ok(match id {
+            WORD => " today",
+            PERIOD => ".",
+            NONTERMINAL_PROTOCOL => "<|im_start|>",
+            RESERVED => "<|reserved_token_248319|>",
+            _ => unreachable!(),
+        }
+        .to_owned())
+    };
+    assert!(content_decode_indices(
+        &ordinary_content(&[WORD, NONTERMINAL_PROTOCOL], decode)?,
+        4,
+        &[4]
+    )
+    .is_empty());
+    assert!(
+        content_decode_indices(&ordinary_content(&[WORD, RESERVED], decode)?, 4, &[4]).is_empty()
+    );
+    let ordinary = ordinary_content(
+        &[WORD, PERIOD, NONTERMINAL_PROTOCOL, RESERVED, WORD],
+        decode,
+    )?;
+    assert_eq!(ordinary, [true, false, false, false, true]);
+    assert_eq!(content_decode_indices(&ordinary, 4, &[4, 5, 6, 7]), [7]);
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires the authenticated GSQ-RCO pair and a bounded Windows CPU Job"]
 fn find_parent_decode_routes() -> Result<()> {
@@ -108,6 +174,7 @@ fn run_probe(sidecar: Option<&Path>) -> Result<()> {
         .ok_or_else(|| Error::msg("CANDLE_QWEN4_DECODE_PROBE is required"))?;
     let probe: Probe = serde_json::from_slice(&fs::read(path)?).map_err(Error::wrap)?;
     assert!(!probe.router_diagnostic || sidecar.is_none());
+    assert!(!probe.route_census || probe.router_diagnostic);
     let tokenizer = Tokenizer::load(&probe.vocab, &probe.tokenizer_config)?;
     assert!((1..=24).contains(&probe.prompts.len()));
     let limits = Limits {
@@ -137,7 +204,7 @@ fn run_probe(sidecar: Option<&Path>) -> Result<()> {
         let mut prefill_calls = 0;
         let mut decode_call_indices = Vec::new();
         let mut logit_sha256 = Vec::new();
-        let mut decode_margins = Vec::new();
+        let mut decode_diagnostics = Vec::new();
         let answer = generate_greedy(
             &prompt_ids,
             case.max_new_tokens,
@@ -179,7 +246,8 @@ fn run_probe(sidecar: Option<&Path>) -> Result<()> {
                         .ok_or_else(|| Error::msg("missing target layer probabilities"))??;
                     assert_eq!(scores.len(), 1);
                     let margin = router_margin(&scores[0], &routes[0], gguf_ternary::EXPERT);
-                    decode_margins.push((start, margin));
+                    let selections = probe.route_census.then(|| routes[0].clone());
+                    decode_diagnostics.push((start, margin, selections));
                 }
                 for (index, row) in routes.iter().enumerate() {
                     if row.contains(&gguf_ternary::EXPERT) {
@@ -202,27 +270,8 @@ fn run_probe(sidecar: Option<&Path>) -> Result<()> {
                 Ok(())
             },
         )?;
-        let content: Vec<_> = answer
-            .tokens
-            .iter()
-            .map(|&token| {
-                tokenizer
-                    .decode(&[token])
-                    .map(|text| text.bytes().any(|byte| byte.is_ascii_alphanumeric()))
-            })
-            .collect::<Result<_>>()?;
-        let has_two_content_tokens = content.iter().filter(|&&is_content| is_content).count() >= 2;
-        let content_hits: Vec<_> = decode_indices
-            .iter()
-            .copied()
-            .filter(|position| {
-                has_two_content_tokens
-                    && content
-                        .get(position - prompt_ids.len() + 1)
-                        .copied()
-                        .unwrap_or(false)
-            })
-            .collect();
+        let ordinary = ordinary_content(&answer.tokens, |token| tokenizer.decode(&[token]))?;
+        let content_hits = content_decode_indices(&ordinary, prompt_ids.len(), &decode_indices);
         if decode_indices.is_empty() {
             misses += 1;
         } else if !probe.content_only || !content_hits.is_empty() {
@@ -243,16 +292,23 @@ fn run_probe(sidecar: Option<&Path>) -> Result<()> {
                 .copied()
                 .chain(answer.stop_token)
                 .collect();
-            let rows = decode_margins
+            let rows = decode_diagnostics
                 .into_iter()
-                .map(|(position, margin)| {
+                .map(|(position, margin, selections)| {
                     let row = position - prompt_ids.len() + 1;
-                    json!({
+                    let mut decision = json!({
                         "input_position": position,
                         "decision_row": row,
                         "next_token": decisions[row],
                         "router": margin,
-                    })
+                    });
+                    if let Some(selections) = selections {
+                        decision["selected_experts"] = json!(selections);
+                        decision["is_ordinary_content"] =
+                            json!(ordinary.get(row).copied().unwrap_or(false));
+                        decision["logits_sha256"] = json!(logit_sha256[row]);
+                    }
+                    decision
                 })
                 .collect::<Vec<_>>();
             record["decode_router_rows"] = json!(rows);

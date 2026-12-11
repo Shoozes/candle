@@ -607,13 +607,16 @@
       ]
     },
     "workflow__qwen4_compression_eval": {
-      "description": "Qwen4 sealed text grading and replay, matched continuation routing, sidecar dispatch evidence, and the next bounded CPU batch.",
+      "description": "Qwen4 sealed text grading and replay, parent decode routing and rank, native sidecar capture, and the next bounded CPU batch.",
       "status": "active",
       "paths": [
         "docs/qwen4/TODO.md",
         "docs/qwen4/CPU_ADMISSION.md",
         "tools/qwen4/eval_packet.py",
         "tools/qwen4/test_eval_packet.py",
+        "tools/qwen4/route_census.py",
+        "tools/qwen4/test_route_census.py",
+        "candle-transformers/src/models/qwen4/tokenizer.rs",
         "candle-transformers/src/models/qwen4/gguf_decode_route_probe.rs",
         "candle-transformers/src/models/qwen4/gguf_gsq_rco_parity.rs",
         "candle-transformers/src/models/qwen4/gguf_moe.rs",

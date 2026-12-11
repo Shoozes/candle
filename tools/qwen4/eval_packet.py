@@ -200,6 +200,10 @@ def read_capture(directory, case, prompt_ids, context, job_bytes, *, teacher, ru
                 require(type(selected) is int and 0 <= selected <= limit,
                         f"{stem}: invalid PTQ1_0 {phase} route-row count")
                 require(count <= selected, f"{stem}: PTQ1_0 {phase} calls exceed routed rows")
+                # Reproduce sealed archives under the checks that admitted them.
+                if not allow_legacy_ptq1:
+                    require(not selected or count > 0,
+                            f"{stem}: PTQ1_0 {phase} selected rows have no successful packed calls")
                 route_rows[phase] = selected
         evidence["ptq1_natural_dispatches"] = dispatches_by_stage
         if has_route_rows:

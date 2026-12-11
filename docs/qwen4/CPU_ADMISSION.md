@@ -215,6 +215,12 @@ scale boundaries and signed activation half ties. The native CPU reader
 checks all 112 packed bytes and 512 decoded values. The packed dot checks
 the generic GGUF nearest-even activation contract and the sidecar's
 ties-away-from-zero contract separately. Both use the identity transform.
+The v2 fixture adds an isolated F32 reciprocal witness. Ordinary Q8_0
+rounds `maximum / 127` before taking its reciprocal, while the ggml path
+divides `127 / maximum` directly. At this boundary the ordinary path
+returns packed dot bits `0x3b1ac000` and ggml returns zero. The original
+selected-row payloads are byte-identical.
+[Windows CPU and compile-only CUDA receipt](D:/Compact_Evidence/candle/runs/qwen4-review-016ff64-native-20261210/verification.json)
 
 ```powershell
 python -B tools/qwen4/ternary_row_oracle.py --selected --output "$packet/selected"
@@ -393,6 +399,53 @@ The 48-position, five-token-chunk parent Job peaked at 2.264 GiB and
 released every process. Both the child and Job runner exited zero.
 The [diagnostic receipt](D:/Compact_Evidence/candle/runs/qwen4-ptq1-matched-continuation-20261211/verification.json)
 binds the exact trace and tested tree `8059eca76417dcf85f1ec196f69f483dc0976bb8`.
+The expert-90 content screen is closed at this measured scope. The
+[successor census](#successor-census-result) uses these six cases as
+development data.
+
+### Retained inputs for the successor census
+
+The [clean six-case replay](D:/Compact_Evidence/candle/runs/qwen4-ptq1-matched-publish-20261211/clean-cpu-replay.json)
+binds the frozen parent probe and its 43 decode rows. The retained trace
+contains the next token and expert-90 rank, margin and membership. The
+census below adds all eight selected IDs at each row.
+
+The [BF16 layer-39 packet](D:/Compact_Evidence/candle/runs/qwen4-real-moe-20261204/packet/probe.json)
+at revision `849378c8db0d4537b7c6731738147378729d8920` maps 36 expert IDs
+to the authenticated `experts.down_proj` bank. The bank contains 36 BF16
+matrices of 2,048 by 512 values. The eligible pool is the 35 packet IDs
+other than 90. Preserve the packet's expert-to-matrix order.
+
+| Retained file | SHA-256 |
+| --- | --- |
+| `probe.json` | `17dbdaf38bc4926cdf6113e9e886e077066378aa26d8c2d02250493df0a2d83e` |
+| `weights.safetensors` | `6e4f3d1f09f93f904566335242c9cf323c0654e7581100674de5d90667fa6abb` |
+
+### Successor census result
+
+The single parent-only replay reproduced all six retained traces,
+including their decision logit hashes. It captured eight unique expert
+IDs on each of 43 decode rows. All four copy prompts matched their
+frozen prefixes and emitted an ordinary word at the aligned decision.
+
+| Continuation | Eligible IDs at the added-word decision |
+| --- | --- |
+| Bird, today | None |
+| Bird, together | 162 |
+| Fish, fast | None |
+| Fish, today | None |
+
+The frozen 35-expert pool produced a **bounded no-go**. It had no
+candidate with coverage in both continuation families. The 5 GiB
+Windows CPU Job peaked at 2.264 GiB, exited zero and released every
+process. [Census receipt](D:/Compact_Evidence/candle/runs/qwen4-successor-census-075eae8c-20261211/verification.json)
+
+The captured routes give a concrete lead outside that pool. Expert 103
+had three added-word hits spanning both families and no selection on
+any `repair-fish` decode row. Among the out-of-pool experts with coverage
+in both families and a whole-case miss, it ties for the most qualifying
+cases and wins on lower ID. Its BF16 matrix needs authentication before
+admission. [Next gate](TODO.md#mixed-format-and-ternary-compression)
 
 ### PTQ1 grading and replay
 
@@ -403,6 +456,18 @@ the packed operation succeeds. A forward commits both counts with the
 cache and position. Reset clears them. New grading requires both stages
 and records the counts separately as `ptq1_route_rows` and
 `ptq1_natural_dispatches`.
+Fresh grading checks every case and stage independently. Zero routed
+rows requires zero calls. Positive rows require at least one successful
+call, with calls at most equal to rows to allow batching. Sealed archive
+replay retains the original verdict and its original checks.
+
+The content probe excludes protocol and reserved IDs through the pinned
+tokenizer before testing for ASCII letters or digits. A case needs at
+least two ordinary content tokens. A routed selection qualifies only
+when its aligned decision also emits an ordinary content token. A later
+quality run must bind a successful packed call to each designated
+content decision in its trace.
+[Proof-repair receipt](D:/Compact_Evidence/candle/runs/qwen4-proof-repair-075eae8c-20261211/verification.json)
 
 The pinned expert-90 Windows CPU fixture reports zero rows and calls for
 the five-token prefill and one of each for the final token. A head refusal
@@ -441,4 +506,12 @@ AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=record fresh paren
 AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=explain GSQ-RCO accounting and document checked hard-trit replay
 AI-edited: 2026-12-10 | agent=Codex/root | task=cleanup | change=document no-dispatch grading and archived holdout replay
 AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=define independent PTQ1 route-row and packed-call evidence
+AI-edited: 2026-12-10 | agent=Codex/root | task=dropin | change=record verified reciprocal arithmetic and fresh capture checks
+AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=record finite expert-90 parent routing coverage for the two-field cohort
+AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=record decode routing and token classes for sentence repair
+AI-edited: 2026-12-11 | agent=Codex/root | task=recheck | change=bind the next diagnostic to two plain-period routing controls
+AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=record exact controls and the matched lexical continuation results
+AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=close the expert-90 screen and bind the fresh grading and tokenizer contracts
+AI-edited: 2026-12-11 | agent=Codex/root | task=cleanup | change=bind retained source expert eligibility and the missing route capture
+AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=retain the exact six-case successor census and its bounded no-go
 AI-edited: 2026-12-10 | agent=Codex/root | task=closeout | change=retain the matched expert-90 continuation evidence

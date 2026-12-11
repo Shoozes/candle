@@ -124,8 +124,9 @@ def unpack_ptq1(block):
 
 def quantize_q8(activation, *, away_ties=False):
     maximum = max(map(abs, activation))
-    inverse = f32(127 / maximum) if maximum else 0.0
-    scale = struct.pack("<e", f32(maximum / 127))
+    scale_f32 = f32(maximum / 127)
+    inverse = f32(1 / scale_f32 if away_ties else 127 / maximum) if maximum else 0.0
+    scale = struct.pack("<e", scale_f32)
     scaled = [f32(value * inverse) for value in activation]
     quantized = (
         [int(math.copysign(math.floor(abs(value) + 0.5), value)) for value in scaled]
@@ -216,6 +217,22 @@ def prepare(source, output):
     return receipt
 
 
+def reciprocal_witness():
+    lane, maximum = struct.unpack("<2f", struct.pack("<2I", 0x3A9ACF38, 0x3E99999A))
+    activations = [0.0] * WIDTH
+    activations[0], activations[31] = lane, maximum
+    packed = pack_ptq1([1] + [0] * (WIDTH - 1), [0x3C00, 0, 0, 0], (1, WIDTH))
+    _, nearest = evaluate(packed, activations)
+    _, away = evaluate(packed, activations, away_ties=True)
+    dots = struct.pack("<2f", nearest, away)
+    require(dots == struct.pack("<2I", 0, 0x3B1AC000), "Q8_0 reciprocal witness changed")
+    return {
+        "reciprocal.gguf": row_gguf(packed),
+        "reciprocal-input.f32le": struct.pack(f"<{WIDTH}f", *activations),
+        "reciprocal-dot.f32le": dots,
+    }
+
+
 def prepare_selected(output):
     # Distinct lane patterns distinguish contiguous packing from interleaving.
     trits = [(i * i // 3 + i + (i >> 3)) % 3 - 1 for i in range(WIDTH)]
@@ -241,12 +258,13 @@ def prepare_selected(output):
         "input.f32le": struct.pack(f"<{WIDTH}f", *activations),
         "dot.f32le": struct.pack("<2f", nearest, away),
         "row.gguf": row_gguf(packed),
+        **reciprocal_witness(),
     }
     output.mkdir(parents=True)
     for name, data in files.items():
         (output / name).write_bytes(data)
     receipt = {
-        "source": "candle.qwen4.synthetic-hard-trits.v1",
+        "source": "candle.qwen4.synthetic-hard-trits.v2",
         "shape": [1, WIDTH],
         "scale_bits": scale_bits,
         "transform": "identity",

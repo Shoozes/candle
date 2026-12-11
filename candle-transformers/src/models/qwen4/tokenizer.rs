@@ -125,6 +125,11 @@ impl Tokenizer {
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
+    #[cfg(test)]
+    pub(super) fn is_special_id(token: u32) -> bool {
+        (BASE..VOCAB).contains(&token)
+    }
+
     fn encode_segment(&self, mut text: &str, control: bool, output: &mut Vec<u32>) -> Result<()> {
         if !control {
             return self.ordinary(text, output);
