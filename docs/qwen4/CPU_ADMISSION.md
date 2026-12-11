@@ -472,6 +472,10 @@ inference. Keep the first hits, `swallows` and `trout`, fixed for a follow-up
 with a separately frozen miss-control pool.
 [Screen receipt](D:/Compact_Evidence/candle/runs/qwen4-expert103-quality-a0b66321-20261211/verification.json).
 
+### Expert 103 sealed CPU quality
+
+[Frozen Windows CPU grade](STATUS.md#expert-103-sealed-cpu-quality).
+
 ### PTQ1 grading and replay
 
 The native capture reports `prefill_route_rows` and `decode_route_rows`
@@ -554,3 +558,4 @@ AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=record the expert-
 AI-edited: 2026-12-11 | agent=Codex/root | task=cleanup | change=record the parent selector, exercised miss and fresh decode call rule
 AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=record the exact expert-103 parent screen and missing control
 AI-edited: 2026-12-10 | agent=Codex/root | task=closeout | change=retain the matched expert-90 continuation evidence
+AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=record the sealed expert-103 control and fixed CPU holdout grade

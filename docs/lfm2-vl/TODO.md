@@ -135,12 +135,11 @@ is qualified for 512 positions and 256 image rows on this Windows CPU and RTX
 Multi-image, image append, CUDA-resident projection, broader host support and
 additional checkpoints or formats follow separate scope decisions.
 
-### Separate batch — Qwen4 compression evaluation
+### Separate batch — Qwen4 runtime follow-ups
 
-The [Qwen4 queue](../qwen4/TODO.md#mixed-format-and-ternary-compression)
-owns the next fresh Windows CPU decode-miss control for expert 103.
-The [parent screen](../qwen4/CPU_ADMISSION.md#expert-103-parent-screen)
-records the frozen copy pool and its coverage limit.
+The [Qwen4 queue](../qwen4/TODO.md) owns the pending CUDA and Metal gates.
+The expert-103 control and fixed Windows CPU holdouts are complete at
+their [sealed scope](../qwen4/CPU_ADMISSION.md#expert-103-sealed-cpu-quality).
 
 The selected implementation is [LFM2-MoE](../lfm2-moe/TODO.md): native and GGUF
 support, CPU/CUDA fixture proof and an opt-in Edge adapter. Its independent queue
@@ -669,3 +668,4 @@ AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-shortconv-publish | chang
 AI-edited: 2026-12-10 | agent=Codex/root | task=closeout | change=link the Qwen4 compression queue
 AI-edited: 2026-12-11 | agent=Codex/root | task=closeout | change=link the verified Qwen4 census and source gate
 AI-edited: 2026-12-11 | agent=Codex/root | task=closeout | change=link the expert-103 screen and control gate
+AI-edited: 2026-12-11 | agent=Codex/root | task=closeout | change=replace the completed Qwen4 CPU study with active runtime follow-ups

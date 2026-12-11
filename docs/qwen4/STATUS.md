@@ -47,11 +47,11 @@ closed with six period selections across 43 decode rows. The
 [successor census](CPU_ADMISSION.md#successor-census-result) found zero
 candidates with both continuation families in its 35-expert BF16 pool.
 The [expert-103 sidecar](CPU_ADMISSION.md#expert-103-sidecar-admission)
-has authenticated source bytes, a deterministic export, and Windows CPU
-admission and packed dispatch proof. The [fresh parent screen](CPU_ADMISSION.md#expert-103-parent-screen)
-found content-token hits in all 12 copy cases and no exercised miss. The
-[next gate](TODO.md#mixed-format-and-ternary-compression) is a disjoint
-decode-miss control before sealing references and grading the sidecar.
+has authenticated source bytes, deterministic export, and scoped Windows
+CPU quality proof. With BF16 and GSQ-RCO sealed first, it preserved both
+fixed holdout labels and made all seven designated packed calls on shared
+token histories. The calibration control exercised eight cached decode
+steps with zero packed decode calls. [Sealed CPU results](#expert-103-sealed-cpu-quality).
 Windows CUDA encoder callers passed compile-only Clippy. CUDA runtime
 qualification remains on hold, and the Metal encoder check needs an
 Apple SDK host. [Local proof](D:/Compact_Evidence/candle/runs/qwen4-proof-repair-075eae8c-20261211/verification.json)
@@ -1393,14 +1393,36 @@ The 52.62 GiB GSQ-RCO pair peaked at 2.26 GiB Job commit. Q4_K_M used
 30.64 GiB on disk and peaked at 3.12 GiB. The GSQ-RCO calibration seal
 preceded its holdout runs. [Results and scope](CPU_ADMISSION.md#sealed-short-answer-quality).
 
+### Expert 103 sealed CPU quality
+
+The first entry in the separate frozen repair and short-answer pool,
+`mend-koi`, reached eight cached decode steps with zero expert-103
+selections in the parent. The two holdouts, `swallows` and `trout`, kept
+their original prompts, labels, tokenizer IDs, and designated decisions.
+BF16 and GSQ-RCO references were sealed before loading the 229,376-byte
+PTQ1_0 sidecar. The runtime receipt binds the exact working tree,
+executable, and asset pins to base `11ab09fa`.
+
+| Case | Expert-103 packed decode calls | Designated calls on shared history | Parent versus sidecar max logit difference |
+| --- | ---: | ---: | ---: |
+| `mend-koi` | 0 | 0 | 0.0000 |
+| `swallows` | 6 | 4 of 4 | 0.3223 |
+| `trout` | 5 | 3 of 3 | 0.2897 |
+
+BF16, GSQ-RCO, and PTQ1_0 each passed both holdout labels. All three
+missed the exact calibration label, so that case qualifies as a routing
+control. It had three packed prefill calls and zero packed decode calls
+with PTQ1_0. The logit comparisons use shared token histories. The Windows CPU
+runs used a 48-position limit and five-token prefill chunks, peaked at
+3.053 GiB under the 5 GiB Job cap, and verified cleanup.
+[Qualification receipt](D:/Compact_Evidence/candle/runs/qwen4-expert103-control-11ab09fa-20261211/verification.json).
+
 ### Ternary routed-down row on Windows CPU
 
 Layer 39, expert 90, row 0 passed the independent Prism PTQ1_0 encoder and
 decoder comparison on the pinned publisher BF16 row and decode activation.
 The routed-down `QTensor` produced the exact packed dot and held 112 weight
-bytes compared with 1,024 BF16 bytes. See the
-[row proof and replay](CPU_ADMISSION.md#single-routed-down-ternary-row) and
-[queue](TODO.md#mixed-format-and-ternary-compression) for quality qualification.
+bytes compared with 1,024 BF16 bytes. [Row proof and replay](CPU_ADMISSION.md#single-routed-down-ternary-row).
 
 ### Authenticated ternary expert on Windows CPU
 
@@ -1475,3 +1497,4 @@ AI-edited: 2026-12-10 | agent=Codex/root | task=dropin | change=link the fresh s
 AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=record the bounded expert-90 conclusion and route the successor census
 AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=record the successor census no-go and source authentication gate
 AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=record expert-103 packed CPU admission and the remaining quality gate
+AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=record the qualified expert-103 Windows CPU cohort

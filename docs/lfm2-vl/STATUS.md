@@ -11,19 +11,11 @@ No native verification or model execution is claimed by this record.
 
 ## Current phase and baseline
 
-The [Qwen4 tiny CPU text graph](../qwen4/STATUS.md#q4-3-tiny-cpu-text-graph-and-native-tokenizer)
-passed Windows FP32 and BF16 full-logit and rollback checks. Native encoding
-matched all ten pinned prompt-ID cases. The released tensors are inventoried.
-Released Gated DeltaNet, routed/shared MoE and indexed attention passed their
-single-layer Windows CPU probes. The [direct BF16 MoE down projection](../qwen4/STATUS.md#direct-bf16-layer-39-moe-down-projection)
-preserved exact parity while improving routed latency. The [bounded Q8 CPU slice](../qwen4/STATUS.md#bounded-q8-cpu-loader-slice)
-passed its packed fixture and released projection replay. The [connected layer-39 branch](../qwen4/STATUS.md#connected-layer-39-q8-shared-expert-cpu-branch)
-passed native packed dispatch and routing parity. The packed session is
-published at `d61ae53e`. Local [numerical refusal](../qwen4/STATUS.md#bounded-cpu-numerical-refusal)
-passed on Windows. The [released BF16 CPU profile](../qwen4/STATUS.md#released-text-cpu-admission)
-now matches the publisher's top tokens on both frozen schedules.
-[The Qwen4 queue](../qwen4/TODO.md#q4-4-released-checkpoint-and-cpugpu-profiles)
-owns the connected trace after serial fixture parity and shard admission.
+The [Qwen4 owner status](../qwen4/STATUS.md#current-boundary) records the
+bounded BF16 and GGUF Windows CPU profiles. The expert-103 PTQ1_0 sidecar
+preserved both fixed holdout labels and made all seven designated packed
+decode calls on shared token histories. The routing control had zero packed
+decode calls. [Sealed CPU quality proof](../qwen4/CPU_ADMISSION.md#expert-103-sealed-cpu-quality).
 
 The [LFM2.5-230M preservation baseline](LFM2_230M.md) passed on Windows CPU
 for the pinned safetensors and official BF16 GGUF. Each matched its own
@@ -877,3 +869,4 @@ AI-edited: 2026-12-02 | agent=Codex/root | task=24b-qad-cuda-prefill-boundary | 
 AI-edited: 2026-12-02 | agent=Codex/root | task=24b-qad-cuda-shortconv-repair | change=record scoped CUDA projection proof and the next full arithmetic gate
 AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-cuda-arithmetic-successor | change=bind repaired CUDA candidate and approval gate
 AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-shortconv-publish | change=publish the scoped CUDA repair and exact packet preparation
+AI-edited: 2026-12-11 | agent=Codex/root | task=closeout | change=mirror the bounded Qwen4 expert-103 CPU grade

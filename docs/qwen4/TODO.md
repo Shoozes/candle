@@ -4,29 +4,6 @@ See [STATUS.md](STATUS.md) for completed work and retained evidence.
 
 ## Q4-4: Released checkpoint and CPU/GPU profiles
 
-### Mixed-format and ternary compression
-
-**Find a fresh decode-miss control for expert 103.** Use the
-[admitted expert-103 profile](CPU_ADMISSION.md#expert-103-sidecar-admission).
-
-1. Keep `swallows` and `trout` as the fixed holdout candidates from the
-   [copy screen](CPU_ADMISSION.md#expert-103-parent-screen). Freeze a
-   separate control pool with short sentence repair and short-answer
-   prompts, labels and pinned tokenizer IDs. Screen the GSQ-RCO parent at
-   48 positions, five-token prefill chunks and a 5 GiB Windows CPU Job cap.
-   Seal the first case with an exercised decode and zero expert-103
-   selections as calibration. Exhaustion gives a separate no-go verdict.
-2. Seal BF16 and GSQ-RCO reference captures before grading the sidecar.
-   Require both holdout labels to pass on BF16. Bind calibration and holdout
-   to the same source, executable, asset pins, profile and sidecar digest.
-3. Align input position `p` with decision row `p - prompt_len + 1`.
-   Match trace IDs and decision logit hashes to the scored captures.
-   Require a packed call at each designated hit on identical token history,
-   no packed decode calls on the miss, and no BF16-correct label regressions.
-   Report logits against each reference only on shared histories. Retain
-   peak Job memory, both exits and verified cleanup.
-   [Dispatch and grading contract](CPU_ADMISSION.md#ptq1-grading-and-replay).
-
 ### Instruction study
 
 The 18-run comparison awaits a qualified Harness Bench multi-file adapter
@@ -70,3 +47,4 @@ AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=close expert-103 a
 AI-edited: 2026-12-11 | agent=Codex/root | task=cleanup | change=state the bounded expert-103 screen, sealed controls and per-decision acceptance
 AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=close the copy screen and keep the two fixed hits while seeking a disjoint control
 AI-edited: 2026-12-10 | agent=Codex/root | task=closeout | change=close the CPU routing diagnostic and retain the content-token gate
+AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=retire the completed expert-103 CPU quality item
