@@ -485,12 +485,12 @@ the packed operation succeeds. A forward commits both counts with the
 cache and position. Reset clears them. New grading requires both stages
 and records the counts separately as `ptq1_route_rows` and
 `ptq1_natural_dispatches`.
-Fresh grading checks every case and stage independently. Zero routed
-rows requires zero calls. Routed prefill rows require at least one
-successful call, which may cover several rows. Cached decode forwards
-one token at a time and requires one successful packed call per routed
-row. Sealed archive replay retains the original verdict and its original
-checks.
+Job exits and memory counts must be JSON integers. Cleanup flags must be
+JSON Booleans. Each case and stage is checked independently. Routed
+prefill requires a packed call, which may cover several rows. Cached
+decode requires one packed call per routed row. An unrouted stage
+requires zero calls.
+Sealed archive replay preserves the original verdict.
 
 The content probe excludes protocol and reserved IDs through the pinned
 tokenizer before testing for ASCII letters or digits. A case needs at

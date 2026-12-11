@@ -172,18 +172,20 @@ def read_capture(directory, case, prompt_ids, context, job_bytes, *, teacher, ru
 
     job_raw = read_bounded(stem.with_suffix(".job.json"), METADATA_BYTES)
     job = json_value(job_raw)
-    require(job["child_exit_code"] == job["runner_exit_code"] == 0 and job["cleanup_verified"]
-            and not job["timed_out"] and not job["cleanup_forced"]
+    require(all(type(job[key]) is int and job[key] == 0 for key in ("child_exit_code", "runner_exit_code"))
+            and job["cleanup_verified"] is True and job["timed_out"] is False and job["cleanup_forced"] is False
             and job["job_processes"]["active_after_wait"] == [],
             f"{stem}: missing successful Job and cleanup evidence")
-    require(job["limits"]["job_memory_bytes"] == job_bytes
-            and 0 < job["peak_job_memory_bytes"] <= job_bytes,
+    memory_limit = job["limits"]["job_memory_bytes"]
+    peak_memory = job["peak_job_memory_bytes"]
+    require(type(memory_limit) is int and memory_limit == job_bytes
+            and type(peak_memory) is int and 0 < peak_memory <= job_bytes,
             f"{stem}: Job memory evidence differs from the frozen cap")
     evidence = {
         "text": capture["text"], "decision_ids": decisions, "stop_reason": capture["stop_reason"],
         "correct": normalized(capture["text"], case["rule"]) == normalized(case["expected"], case["rule"]),
         "log_sha256": sha256(log_raw), "logits_sha256": sha256(raw), "job_sha256": sha256(job_raw),
-        "peak_job_memory_bytes": job["peak_job_memory_bytes"],
+        "peak_job_memory_bytes": peak_memory,
     }
     if ptq1:
         stats = capture["gguf_ptq1_expert"]

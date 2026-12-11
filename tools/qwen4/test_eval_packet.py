@@ -369,6 +369,31 @@ class EvalPacketTests(unittest.TestCase):
                                               teacher=False, runner=runner)
                 self.assertEqual(fresh["ptq1_natural_dispatches"]["decode"], 2)
 
+    def test_capture_refuses_non_native_job_terminal_types(self):
+        folder = self.root / "teacher"
+        name = "terminal"
+        case = {"id": name, "max_new_tokens": 2, "expected": "blue", "rule": "word"}
+        self.capture(folder, name)
+        path = folder / f"{name}.job.json"
+        terminal = json.loads(path.read_text(encoding="utf-8"))
+        cases = (
+            ({"child_exit_code": False}, "cleanup evidence"),
+            ({"runner_exit_code": 0.0}, "cleanup evidence"),
+            ({"cleanup_verified": "false"}, "cleanup evidence"),
+            ({"timed_out": None}, "cleanup evidence"),
+            ({"cleanup_forced": 0}, "cleanup evidence"),
+            ({"limits": {"job_memory_bytes": float(self.small_job)}}, "memory evidence"),
+            ({"peak_job_memory_bytes": True}, "memory evidence"),
+        )
+        for changes, error in cases:
+            with self.subTest(changes=changes):
+                write_json(path, terminal | changes)
+                with self.assertRaisesRegex(ValueError, error):
+                    grade.read_capture(folder, case, [0], 32, self.small_job, teacher=True)
+        write_json(path, terminal)
+        capture, _ = grade.read_capture(folder, case, [0], 32, self.small_job, teacher=True)
+        self.assertTrue(capture["correct"])
+
     def test_capture_refuses_changed_logit_bytes(self):
         digest = self.packet("calibration", ["cal-color"])
         folder = self.root / "calibration"

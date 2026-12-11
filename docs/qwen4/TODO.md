@@ -6,10 +6,12 @@ See [STATUS.md](STATUS.md) for completed work and retained evidence.
 
 ### Instruction study
 
-The 18-run comparison awaits a qualified Harness Bench multi-file adapter
-and audited solver/judge access. Keep `501c574c` as the frozen baseline,
-use the pinned attention oracle and registered blinded scoring rule, and
-count only faults that survive the starting suite as new coverage.
+Harness Bench owns qualification of the writable multi-file adapter.
+Resume the 18-run comparison after its retained isolation check shows
+task-local writes and preserved protected source, and solver/judge access
+is audited. Keep `501c574c` as the frozen baseline and use the pinned
+attention oracle and blinded scoring rule. Count only faults that
+survive the starting suite as new coverage.
 
 ### CUDA qualification remains on hold
 
