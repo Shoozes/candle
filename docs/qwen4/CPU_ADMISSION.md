@@ -317,6 +317,83 @@ This result covers the targeted punctuation decode in two literal-copy
 prompts. [Per-case comparison](D:/Compact_Evidence/candle/runs/qwen4-ternary-decode-quality-20261210/comparison.json) ·
 [Windows verification receipt](D:/Compact_Evidence/candle/runs/qwen4-ternary-decode-quality-20261210/verification.json)
 
+### Content-token parent screen
+
+The pinned Windows CPU parent screened all 24 frozen town/team
+reordering prompts at 48 positions with five-token chunks. All 24
+emitted at least two alphanumeric-bearing tokens. Expert 90 appeared
+in prefill on 18 prompts and had zero selections across 131 decode
+inputs. Nineteen cases finished at EOS and five reached their token
+budget. The parent produced three rubric-correct answers.
+
+The screen yielded 24 decode misses and zero qualifying content hits,
+so the holdout remained unformed. No new BF16 or PTQ1 quality verdict
+was produced. The unchanged sidecar and earlier punctuation verdicts
+retain their existing evidence. The parent Job peaked at 2.26 GiB and
+released all processes.
+[Content-token screen receipt](D:/Compact_Evidence/candle/runs/qwen4-ptq1-content-decode-20261210/verification.json)
+
+### Sentence-repair parent screen
+
+A separate frozen pool asked the parent to replace a sentence's final
+placeholder with a supplied word. All 24 prompts emitted at least two
+alphanumeric-bearing tokens. The parent selected expert 90 on 13 of 186
+decode inputs. Every selected decision was punctuation or Markdown
+formatting. Eleven prompts were natural decode misses, and no prompt
+qualified as a content-token hit. The parent matched three rubric labels.
+
+The 48-position, five-token-chunk Windows CPU Job peaked at 2.26 GiB and
+released all processes. Across the two fresh pools, the unchanged expert
+had zero qualifying content-token hits over 317 decode inputs. This batch
+ended at parent screening, before BF16 or sidecar grading.
+[Sentence-repair screen receipt](D:/Compact_Evidence/candle/runs/qwen4-ptq1-sentence-repair-20261210/verification.json)
+
+### Retained expert-90 decode controls
+
+Independent readback of the pinned token bytes classified the 13
+sentence-repair selections as three periods, four closing quotes and
+six Markdown formatting tokens. Two rubric-correct cases give plain
+period controls for a targeted continuation diagnostic.
+
+| Frozen case | Generated prefix before decision | Input position | Decision row | Predicted token |
+| --- | --- | ---: | ---: | --- |
+| `repair-birds` | `Three small birds flew south` | 38 | 5 | `.` (13) |
+| `repair-fish` | `The silver fish swam downstream` | 40 | 6 | `.` (13) |
+
+Positions and rows are zero-based. The measured selections concern the
+next token after those prefixes. Retain exact prompt IDs and generated
+history when testing whether a lexical continuation can still route to
+expert 90. The [screen diagnostics](D:/Compact_Evidence/candle/runs/qwen4-ptq1-sentence-repair-20261210/screen-diagnostics.json)
+record all 13 decisions.
+
+### Matched lexical continuations
+
+The pinned GSQ-RCO parent reproduced the two period controls exactly
+on Windows CPU, including prompt IDs, generated IDs, per-decision
+logit hashes, routes and EOS. All four frozen copy prompts reproduced
+the exact generated prefix IDs for their control and added a word
+where the control predicted a period.
+
+| Case | Decode row | Next token | Expert 90 rank of 256 | Margin to eighth |
+| --- | ---: | --- | ---: | ---: |
+| Bird control | 5 | `.` (13) | 8 | 0 |
+| Bird, today | 5 | ` today` (3242) | 192 | −0.00702746 |
+| Bird, together | 5 | ` together` (3658) | 192 | −0.00721930 |
+| Fish control | 6 | `.` (13) | 2 | +0.00347170 |
+| Fish, fast | 6 | ` fast` (4778) | 205 | −0.00510433 |
+| Fish, today | 6 | ` today` (3242) | 190 | −0.00569462 |
+
+The margin is the expert's FP32 probability minus the probability
+of the eighth selection, before the selected weights are renormalized.
+Ties favor the lower expert ID. On the next decode row of each contrast,
+expert 90 ranked first and the parent predicted a period. Across all
+43 decode rows, all six selections predicted a period.
+
+The 48-position, five-token-chunk parent Job peaked at 2.264 GiB and
+released every process. Both the child and Job runner exited zero.
+The [diagnostic receipt](D:/Compact_Evidence/candle/runs/qwen4-ptq1-matched-continuation-20261211/verification.json)
+binds the exact trace and tested tree `8059eca76417dcf85f1ec196f69f483dc0976bb8`.
+
 ### PTQ1 grading and replay
 
 The native capture reports `prefill_route_rows` and `decode_route_rows`
@@ -364,3 +441,4 @@ AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=record fresh paren
 AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=explain GSQ-RCO accounting and document checked hard-trit replay
 AI-edited: 2026-12-10 | agent=Codex/root | task=cleanup | change=document no-dispatch grading and archived holdout replay
 AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=define independent PTQ1 route-row and packed-call evidence
+AI-edited: 2026-12-10 | agent=Codex/root | task=closeout | change=retain the matched expert-90 continuation evidence

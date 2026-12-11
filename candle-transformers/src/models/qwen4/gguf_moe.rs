@@ -19,6 +19,8 @@ use std::sync::Arc;
 mod ternary_row_tests;
 
 pub(super) struct Layer {
+    #[cfg(test)]
+    trace_probabilities: bool,
     mix: GatedResidual,
     router: Router,
     gate: Location,
@@ -247,6 +249,8 @@ impl Layer {
             bail!("qwen4 GGUF MoE: expert budget cannot cover one token ({minimum} bytes)")
         }
         Ok(Self {
+            #[cfg(test)]
+            trace_probabilities: layer == gguf_ternary::LAYER,
             mix: GatedResidual::from_gguf(
                 GroupedRmsNorm::from_gguf_scale(geo, norm.read_f32(parts)?, epsilon)?,
                 mix_down.read_projection(parts)?,
@@ -286,6 +290,10 @@ impl Layer {
         observe("ffn_input", input);
         let route = self.router.forward_gguf(input)?;
         observe("expert_ids", &route.expert_ids);
+        #[cfg(test)]
+        if self.trace_probabilities {
+            observe("router_probabilities", &route.probabilities);
+        }
         observe("weights", &route.weights);
         let ids = route.expert_ids.to_vec2::<u32>()?;
         let mut ternary = gguf_ternary::Activity::default();

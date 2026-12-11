@@ -6,13 +6,17 @@ See [STATUS.md](STATUS.md) for completed work and retained evidence.
 
 ### Mixed-format and ternary compression
 
-**Broaden the decode-hit quality cohort.** Extend the
-[two frozen punctuation hits](CPU_ADMISSION.md#fresh-natural-decode-hit-quality)
-to a distinct task family with naturally routed content-token decode
-hits. Freeze cases and BF16/GSQ-RCO references before grading the same
-sidecar. Record per-case scores, selected route rows and successful packed
-calls by stage under the 5 GiB Windows CPU cap.
-[Dispatch proof and grading contract](CPU_ADMISSION.md#ptq1-grading-and-replay).
+**Qualify a sealed content-token cohort when natural expert-90 coverage
+is available.** The [matched continuations](CPU_ADMISSION.md#matched-lexical-continuations)
+kept expert 90 on period decisions after each added word. Reopen the
+parent screen when there is a distinct routing hypothesis for a
+content-token decision. Predeclare at most 24 cases and freeze the first
+two natural content hits and first decode miss before starting BF16 or the
+unchanged sidecar. Both holdout labels must pass BF16. For each hit, align
+input position `p` with decision row `p - prompt_len + 1`. Require a
+successful packed call at each content decision and report scores and
+logits on matching histories.
+[Dispatch and grading contract](CPU_ADMISSION.md#ptq1-grading-and-replay).
 
 ### Instruction study
 
@@ -45,3 +49,4 @@ AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=close targeted pun
 AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=queue independent route and dispatch accounting before broader quality grading
 AI-edited: 2026-12-10 | agent=Codex/root | task=cleanup | change=scope native counter proof and preserve the Apple compile gate
 AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=close native counter proof and retain the fresh content-token cohort
+AI-edited: 2026-12-10 | agent=Codex/root | task=closeout | change=close the CPU routing diagnostic and retain the content-token gate
