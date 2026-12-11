@@ -621,7 +621,6 @@
         "candle-transformers/src/models/qwen4/gguf_decode_route_probe.rs",
         "candle-transformers/src/models/qwen4/gguf_moe.rs",
         "candle-transformers/src/models/qwen4/gguf_router.rs",
-        "candle-transformers/src/models/qwen4/moe.rs",
         "candle-transformers/src/models/qwen4/gguf_ternary.rs",
         "candle-transformers/src/models/qwen4/gguf_prefix.rs",
         "candle-transformers/src/models/qwen4/gguf_text.rs",
