@@ -1,6 +1,6 @@
 //! Bounded Qwen4 tests for parent routing and sealed sidecar dispatch.
 
-use super::{generate_greedy, gguf_ternary, Limits, Model};
+use super::{generate_greedy, gguf_ternary, Limits, Model, Ptq1ExpertProfile};
 use crate::models::qwen4::tokenizer::Tokenizer;
 use candle::{DType, Error, Result};
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,8 @@ struct Probe {
     router_diagnostic: bool,
     #[serde(default)]
     route_census: bool,
+    parent_expert_id: Option<u32>,
+    sidecar_expert_id: Option<u32>,
     prompts: Vec<Prompt>,
 }
 
@@ -121,6 +123,54 @@ fn content_decode_indices(
         .collect()
 }
 
+fn parent_target(expert: Option<u32>, has_sidecar: bool) -> Result<u32> {
+    if let Some(expert) = expert {
+        if has_sidecar {
+            candle::bail!("parent_expert_id requires a parent-only probe");
+        }
+        Ptq1ExpertProfile::try_from(expert)?;
+    }
+    Ok(expert.unwrap_or(gguf_ternary::EXPERT))
+}
+
+fn screen_coverage(
+    decode_steps: usize,
+    routed: &[usize],
+    content: &[usize],
+    content_only: bool,
+) -> (bool, bool) {
+    let hit = if content_only {
+        !content.is_empty()
+    } else {
+        !routed.is_empty()
+    };
+    let miss = decode_steps > 0 && routed.is_empty();
+    (hit, miss)
+}
+
+#[test]
+fn parent_screen_selects_103_without_changing_the_default() -> Result<()> {
+    let routes = [0, 1, 2, 3, 4, 5, 6, 103];
+    let mut scores = [0.0; 256];
+    for &expert in &routes {
+        scores[expert as usize] = 1.0;
+    }
+    assert!(router_margin(&scores, &routes, parent_target(Some(103), false)?).selected);
+    assert!(!router_margin(&scores, &routes, parent_target(None, false)?).selected);
+    assert!(parent_target(Some(103), true).is_err());
+    assert!(parent_target(Some(104), false).is_err());
+    Ok(())
+}
+
+#[test]
+fn screen_miss_requires_an_exercised_decode() {
+    assert_eq!(screen_coverage(0, &[], &[], true), (false, false));
+    assert_eq!(screen_coverage(1, &[], &[], true), (false, true));
+    assert_eq!(screen_coverage(1, &[4], &[], true), (false, false));
+    assert_eq!(screen_coverage(1, &[4], &[], false), (true, false));
+    assert_eq!(screen_coverage(1, &[4], &[4], true), (true, false));
+}
+
 #[test]
 fn excludes_protocol_and_reserved_ids_from_content_decisions() -> Result<()> {
     const WORD: u32 = 3242;
@@ -175,6 +225,8 @@ fn run_probe(sidecar: Option<&Path>) -> Result<()> {
     let probe: Probe = serde_json::from_slice(&fs::read(path)?).map_err(Error::wrap)?;
     assert!(!probe.router_diagnostic || sidecar.is_none());
     assert!(!probe.route_census || probe.router_diagnostic);
+    assert!(probe.sidecar_expert_id.is_none() || sidecar.is_some());
+    let parent_target = parent_target(probe.parent_expert_id, sidecar.is_some())?;
     let tokenizer = Tokenizer::load(&probe.vocab, &probe.tokenizer_config)?;
     assert!((1..=24).contains(&probe.prompts.len()));
     let limits = Limits {
@@ -183,9 +235,16 @@ fn run_probe(sidecar: Option<&Path>) -> Result<()> {
         max_bytes: 5 * 1024 * 1024 * 1024,
     };
     let mut model = match sidecar {
-        Some(path) => Model::open_gsq_rco_with_ternary_expert(&probe.assets, path, limits)?,
+        Some(path) => Model::open_gsq_rco_with_ternary_expert_profile(
+            &probe.assets,
+            path,
+            limits,
+            Ptq1ExpertProfile::try_from(probe.sidecar_expert_id.unwrap_or(gguf_ternary::EXPERT))?,
+        )?,
         None => Model::open_gsq_rco(&probe.assets, limits)?,
     };
+    let sidecar_identity = model.ternary_expert_identity();
+    let target = sidecar_identity.map_or(parent_target, |(_, expert, _)| expert);
     let mut session = model.start()?;
     let mut hits = 0;
     let mut misses = 0;
@@ -202,6 +261,7 @@ fn run_probe(sidecar: Option<&Path>) -> Result<()> {
         let mut prefill_indices = Vec::new();
         let mut decode_indices = Vec::new();
         let mut prefill_calls = 0;
+        let mut decode_steps = 0;
         let mut decode_call_indices = Vec::new();
         let mut logit_sha256 = Vec::new();
         let mut decode_diagnostics = Vec::new();
@@ -237,6 +297,7 @@ fn run_probe(sidecar: Option<&Path>) -> Result<()> {
                 } else {
                     assert_eq!(tokens.len(), 1);
                     assert!(calls <= 1);
+                    decode_steps += 1;
                     if calls == 1 {
                         decode_call_indices.push(start);
                     }
@@ -245,12 +306,12 @@ fn run_probe(sidecar: Option<&Path>) -> Result<()> {
                     let scores = probabilities
                         .ok_or_else(|| Error::msg("missing target layer probabilities"))??;
                     assert_eq!(scores.len(), 1);
-                    let margin = router_margin(&scores[0], &routes[0], gguf_ternary::EXPERT);
+                    let margin = router_margin(&scores[0], &routes[0], target);
                     let selections = probe.route_census.then(|| routes[0].clone());
                     decode_diagnostics.push((start, margin, selections));
                 }
                 for (index, row) in routes.iter().enumerate() {
-                    if row.contains(&gguf_ternary::EXPERT) {
+                    if row.contains(&target) {
                         let position = start + index;
                         if position < prompt_ids.len() {
                             prefill_indices.push(position);
@@ -272,11 +333,14 @@ fn run_probe(sidecar: Option<&Path>) -> Result<()> {
         )?;
         let ordinary = ordinary_content(&answer.tokens, |token| tokenizer.decode(&[token]))?;
         let content_hits = content_decode_indices(&ordinary, prompt_ids.len(), &decode_indices);
-        if decode_indices.is_empty() {
-            misses += 1;
-        } else if !probe.content_only || !content_hits.is_empty() {
-            hits += 1;
-        }
+        let (hit, miss) = screen_coverage(
+            decode_steps,
+            &decode_indices,
+            &content_hits,
+            probe.content_only,
+        );
+        hits += usize::from(hit);
+        misses += usize::from(miss);
         let mut record = json!({
             "id": case.id, "prompt_ids": prompt_ids, "generated_ids": answer.tokens,
             "eos": answer.stop_token, "prefill_indices": prefill_indices,
@@ -285,6 +349,15 @@ fn run_probe(sidecar: Option<&Path>) -> Result<()> {
             "prefill_calls": prefill_calls, "decode_call_indices": decode_call_indices,
             "logits_sha256": logit_sha256,
         });
+        if probe.parent_expert_id.is_some() {
+            record["parent_expert_id"] = json!(target);
+            record["decode_steps"] = json!(decode_steps);
+        }
+        if let (Some(_), Some((layer, expert, sha256))) =
+            (probe.sidecar_expert_id, sidecar_identity)
+        {
+            record["ternary_expert"] = json!({"layer": layer, "expert": expert, "sha256": sha256});
+        }
         if probe.router_diagnostic {
             let decisions: Vec<_> = answer
                 .tokens

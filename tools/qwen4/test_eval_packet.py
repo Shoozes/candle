@@ -60,8 +60,8 @@ class EvalPacketTests(unittest.TestCase):
         rows = [struct.pack("<4f", *(float(i == token) for i in range(4))) for token in decisions]
         (stem.with_suffix(".f32")).write_bytes(b"".join(rows))
         capture = {
-            "prompt_token_ids": [0], "context_limit": 32, "max_new_tokens": 2,
-            "generated_token_ids": list(decisions), "forwarded_positions": 2,
+            "prompt_token_ids": [0], "context_limit": 32, "max_new_tokens": len(decisions),
+            "generated_token_ids": list(decisions), "forwarded_positions": len(decisions),
             "stop_token": None, "stop_reason": "max_new_tokens", "text": text,
             "gguf_q4_k_m": not teacher, "persisted_q8_shared_down": False,
             "packed_shared_down_matmuls": 0, "logits_sha256": [grade.sha256(row) for row in rows],
@@ -79,8 +79,9 @@ class EvalPacketTests(unittest.TestCase):
             "command_executable": "qwen4.exe",
         })
 
-    def ptq1_capture(self, folder, name, identity, *, prefill=0, decode=0, route_rows=None):
-        self.capture(folder, name, teacher=False)
+    def ptq1_capture(self, folder, name, identity, *, prefill=0, decode=0, route_rows=None,
+                     decisions=(1, 2)):
+        self.capture(folder, name, decisions=decisions, teacher=False)
         log = folder / f"{name}.log"
         row = json.loads(log.read_text().splitlines()[0])
         prefill_rows, decode_rows = (prefill, decode) if route_rows is None else route_rows
@@ -193,7 +194,7 @@ class EvalPacketTests(unittest.TestCase):
         self.capture(candidate, name, teacher=False)
         log = candidate / f"{name}.log"
         row = json.loads(log.read_text().splitlines()[0])
-        sidecar = {"layer": 39, "expert": 90, "sha256": "e" * 64}
+        sidecar = {"layer": 39, "expert": 90, "sha256": grade.PTQ1_EXPERT_90_SHA}
         row.update(gguf_q4_k_m=False, gguf_gsq_rco=True, gguf_ptq1_expert={
             "identity": sidecar, "prefill_dispatches": 1, "decode_dispatches": 0,
             "prefill_route_rows": 1, "decode_route_rows": 0,
@@ -213,8 +214,17 @@ class EvalPacketTests(unittest.TestCase):
         self.assertEqual(verdict["cases"][name]["ptq1_route_rows"], {"prefill": 1, "decode": 0})
         with self.assertRaisesRegex(ValueError, "format differs"):
             score(format="gsq_rco")
-        with self.assertRaisesRegex(ValueError, "expert identity differs"):
+        with self.assertRaisesRegex(ValueError, "Unsupported PTQ1_0 expert identity"):
             score(format="gsq_rco_ptq1", ternary_expert={**sidecar, "sha256": "f" * 64})
+        successor = {"layer": 39, "expert": 103, "sha256": grade.PTQ1_EXPERT_103["ptq1_sha256"]}
+        with self.assertRaisesRegex(ValueError, "expert identity differs"):
+            score(format="gsq_rco_ptq1", ternary_expert=successor)
+        with self.assertRaisesRegex(ValueError, "Unsupported PTQ1_0 expert identity"):
+            score(format="gsq_rco_ptq1", ternary_expert={**successor, "sha256": sidecar["sha256"]})
+        row["gguf_ptq1_expert"]["identity"] = successor
+        self.assertEqual(score(format="gsq_rco_ptq1", ternary_expert=successor)["candidate_profile"],
+                         {"format": "gsq_rco_ptq1", "ternary_expert": successor})
+        row["gguf_ptq1_expert"]["identity"] = sidecar
         row["gguf_ptq1_expert"]["decode_dispatches"] = 2
         with self.assertRaisesRegex(ValueError, "invalid PTQ1_0 decode dispatch count"):
             score(**identity)
@@ -251,7 +261,7 @@ class EvalPacketTests(unittest.TestCase):
     def test_ptq1_holdout_requires_dispatch_and_replays_the_selected_verdict(self):
         names = ["held-one", "held-two"]
         digest = self.packet("holdout", names, paired=True)
-        identity = {"layer": 39, "expert": 90, "sha256": "e" * 64}
+        identity = {"layer": 39, "expert": 90, "sha256": grade.PTQ1_EXPERT_90_SHA}
         profile = {"format": "gsq_rco_ptq1", "ternary_expert": identity}
         selected = self.seal_calibration(digest, **profile)
         calibration = json.loads(selected["calibration_path"].read_bytes())
@@ -298,7 +308,7 @@ class EvalPacketTests(unittest.TestCase):
     def test_ptq1_holdout_rejects_routed_rows_without_calls_in_either_stage(self):
         names = ["held-one", "held-two"]
         digest = self.packet("holdout", names, paired=True)
-        identity = {"layer": 39, "expert": 90, "sha256": "e" * 64}
+        identity = {"layer": 39, "expert": 90, "sha256": grade.PTQ1_EXPERT_90_SHA}
         profile = {"format": "gsq_rco_ptq1", "ternary_expert": identity}
         selection = self.seal_calibration(digest, **profile)
         candidate = self.root / "candidate"
@@ -324,7 +334,7 @@ class EvalPacketTests(unittest.TestCase):
 
     def test_ptq1_allows_multiple_routed_rows_for_one_successful_call(self):
         name = "batched"
-        identity = {"layer": 39, "expert": 90, "sha256": "e" * 64}
+        identity = {"layer": 39, "expert": 90, "sha256": grade.PTQ1_EXPERT_90_SHA}
         profile = {"format": "gsq_rco_ptq1", "ternary_expert": identity}
         candidate = self.root / "batched"
         self.ptq1_capture(candidate, name, identity, prefill=1, route_rows=(2, 0))
@@ -337,6 +347,27 @@ class EvalPacketTests(unittest.TestCase):
                                         [0, 0], 32, self.small_job, teacher=False, runner=runner)
         self.assertEqual(capture["ptq1_route_rows"], {"prefill": 2, "decode": 0})
         self.assertEqual(capture["ptq1_natural_dispatches"], {"prefill": 1, "decode": 0})
+
+    def test_ptq1_fresh_decode_requires_one_call_per_selected_row(self):
+        name = "two-decode-rows"
+        identity = {"layer": 39, "expert": 103, "sha256": grade.PTQ1_EXPERT_103["ptq1_sha256"]}
+        profile = {"format": "gsq_rco_ptq1", "ternary_expert": identity}
+        folder = self.root / "candidate"
+        case = {"id": name, "max_new_tokens": 3, "expected": "blue", "rule": "word"}
+        for calls in (1, 2):
+            self.ptq1_capture(folder, name, identity, decode=calls, route_rows=(0, 2),
+                              decisions=(1, 2, 1))
+            runner = self.runner_receipt("unit-test", "calibration", folder, **profile)
+            if calls == 1:
+                with self.assertRaisesRegex(ValueError, "PTQ1_0 decode requires one packed call per routed row"):
+                    grade.read_capture(folder, case, [0], 32, self.small_job, teacher=False, runner=runner)
+                legacy, _ = grade.read_capture(folder, case, [0], 32, self.small_job, teacher=False,
+                                               runner=runner, allow_legacy_ptq1=True)
+                self.assertEqual(legacy["ptq1_natural_dispatches"]["decode"], 1)
+            else:
+                fresh, _ = grade.read_capture(folder, case, [0], 32, self.small_job,
+                                              teacher=False, runner=runner)
+                self.assertEqual(fresh["ptq1_natural_dispatches"]["decode"], 2)
 
     def test_capture_refuses_changed_logit_bytes(self):
         digest = self.packet("calibration", ["cal-color"])

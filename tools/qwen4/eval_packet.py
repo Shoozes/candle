@@ -24,6 +24,9 @@ CAPTURE_DIGESTS = ("log_sha256", "logits_sha256", "job_sha256")
 SELECTION_SCHEMA = "candle.qwen4.candidate-selection.v1"
 CANDIDATE_SCHEMA = "candle.qwen4.candidate-eval.v2"
 HOLDOUT_SCHEMA = "candle.qwen4.candidate-eval.v3"
+PTQ1_EXPERT_90_SHA = "2bb7268acabfec7a1ae486a3cfdab6540506eaf2f2348dd503381cb47eed099f"
+PTQ1_EXPERT_103_LOCK = Path(__file__).resolve().parents[2] / "docs/qwen4/ptq1-expert-103.lock.json"
+PTQ1_EXPERT_103 = json.loads(PTQ1_EXPERT_103_LOCK.read_bytes())
 
 
 def json_value(raw):
@@ -185,7 +188,8 @@ def read_capture(directory, case, prompt_ids, context, job_bytes, *, teacher, ru
     if ptq1:
         stats = capture["gguf_ptq1_expert"]
         require(isinstance(stats, dict) and stats.get("identity") == admitted.get("ternary_expert")
-                and valid_ptq1_expert(stats.get("identity")), f"{stem}: PTQ1_0 expert identity differs")
+                and valid_ptq1_expert(stats.get("identity"), historical=allow_legacy_ptq1),
+                f"{stem}: PTQ1_0 expert identity differs")
         has_route_rows = not allow_legacy_ptq1 or any(
             f"{phase}_route_rows" in stats for phase in ("prefill", "decode")
         )
@@ -204,6 +208,9 @@ def read_capture(directory, case, prompt_ids, context, job_bytes, *, teacher, ru
                 if not allow_legacy_ptq1:
                     require(not selected or count > 0,
                             f"{stem}: PTQ1_0 {phase} selected rows have no successful packed calls")
+                    if phase == "decode":
+                        require(count == selected,
+                                f"{stem}: PTQ1_0 decode requires one packed call per routed row")
                 route_rows[phase] = selected
         evidence["ptq1_natural_dispatches"] = dispatches_by_stage
         if has_route_rows:
@@ -267,14 +274,20 @@ def check_holdout_selection(packet_digest, identity, selection_path, selection_d
     return expected
 
 
-def valid_ptq1_expert(value):
-    return (isinstance(value, dict) and set(value) == {"layer", "expert", "sha256"}
+def valid_ptq1_expert(value, *, historical=False):
+    if not (isinstance(value, dict) and set(value) == {"layer", "expert", "sha256"}
             and type(value["layer"]) is int and value["layer"] == 39
-            and type(value["expert"]) is int and value["expert"] == 90
-            and isinstance(value["sha256"], str) and re.fullmatch(r"[0-9a-f]{64}", value["sha256"]) is not None)
+            and type(value["expert"]) is int and isinstance(value["sha256"], str)):
+        return False
+    if value["expert"] == 90:
+        return (re.fullmatch(r"[0-9a-f]{64}", value["sha256"]) is not None
+                if historical else value["sha256"] == PTQ1_EXPERT_90_SHA)
+    return (value["expert"] == PTQ1_EXPERT_103["expert"]
+            and value["layer"] == PTQ1_EXPERT_103["layer"]
+            and value["sha256"] == PTQ1_EXPERT_103["ptq1_sha256"])
 
 
-def candidate_receipt(path, digest, packet_digest, split, cases, context, bounds):
+def candidate_receipt(path, digest, packet_digest, split, cases, context, bounds, *, historical=False):
     receipt = sealed_json(path, digest, "Candidate runner receipt")
     require(receipt["schema"] == "candle.qwen4.candidate-run.v1"
             and receipt["packet_sha256"] == packet_digest and receipt["split"] == split,
@@ -284,7 +297,7 @@ def candidate_receipt(path, digest, packet_digest, split, cases, context, bounds
     require(mode in ("q4_k_m", "persisted_q8", "gsq_rco", "gsq_rco_ptq1"), "Unsupported candidate format")
     require(q8_layers(identity.get("layer_bytes")) if mode == "persisted_q8"
             else "layer_bytes" not in identity, "Unsupported candidate layer profile")
-    require(valid_ptq1_expert(identity.get("ternary_expert")) if mode == "gsq_rco_ptq1"
+    require(valid_ptq1_expert(identity.get("ternary_expert"), historical=historical) if mode == "gsq_rco_ptq1"
             else "ternary_expert" not in identity, "Unsupported PTQ1_0 expert identity")
     require(type(identity["context_limit"]) is int and identity["context_limit"] == context
             and type(identity["prefill_chunk_tokens"]) is int
@@ -367,7 +380,8 @@ def evaluate(packet_path, packet_digest, split, candidate=None, teacher_digest=N
                 "Historical replay requires a matching verdict schema and runner receipt mode")
     require(selected_holdout or all(arg is None for arg in (selection_path, selection_digest, calibration_path)),
             "A calibration selection applies only to selection-bound holdout")
-    runner = (candidate_receipt(runner_path, runner_digest, packet_digest, split, cases, context, bounds)
+    runner = (candidate_receipt(runner_path, runner_digest, packet_digest, split, cases, context, bounds,
+                                historical=historical is not None)
               if runner_path is not None else None)
     selection = (check_holdout_selection(packet_digest, runner["identity"], selection_path, selection_digest,
                                          calibration_path) if selected_holdout else None)

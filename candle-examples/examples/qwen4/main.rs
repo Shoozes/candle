@@ -34,9 +34,12 @@ struct Args {
     /// Use the pinned GSQ-RCO text and BF16 PLE files under --gguf-dir.
     #[arg(long, requires = "gguf_dir", conflicts_with = "shards")]
     gguf_gsq_rco: bool,
-    /// The authenticated layer-39 expert-90 PTQ1_0 sidecar for GSQ-RCO.
+    /// An authenticated layer-39 PTQ1_0 sidecar for GSQ-RCO.
     #[arg(long, requires = "gguf_gsq_rco", conflicts_with = "shards")]
     gguf_ptq1_expert: Option<PathBuf>,
+    /// Select the pinned expert 90 or 103 sidecar profile. Defaults to expert 90.
+    #[arg(long, requires = "gguf_ptq1_expert", value_parser = parse_ptq1_expert)]
+    gguf_ptq1_expert_id: Option<gguf_text::Ptq1ExpertProfile>,
     /// GGUF prompt plus generation positions. The default is 32.
     #[arg(
         long,
@@ -82,6 +85,13 @@ struct Args {
 enum Session<'a> {
     Safetensors(Box<serial::Session<'a>>),
     Gguf(Box<gguf_text::Session<'a>>),
+}
+
+fn parse_ptq1_expert(value: &str) -> Result<gguf_text::Ptq1ExpertProfile, String> {
+    let expert: u32 = value
+        .parse()
+        .map_err(|_| "Expected expert 90 or 103".to_owned())?;
+    gguf_text::Ptq1ExpertProfile::try_from(expert).map_err(|err| err.to_string())
 }
 
 impl Session<'_> {
@@ -315,12 +325,19 @@ fn main() -> anyhow::Result<()> {
     let mut gguf_model;
     let mut gguf_plan = None;
     let mut gguf_startup_bytes = None;
+    let mut gguf_ternary_identity = None;
     let mut session = if let (Some(model), Some(shards)) = (serial_model.as_ref(), &args.shards) {
         Session::Safetensors(Box::new(model.start(shards)?))
     } else {
         let directory = args.gguf_dir.as_deref().context("missing GGUF directory")?;
         gguf_model = if let Some(sidecar) = &args.gguf_ptq1_expert {
-            gguf_text::Model::open_gsq_rco_with_ternary_expert(directory, sidecar, gguf_limits)?
+            gguf_text::Model::open_gsq_rco_with_ternary_expert_profile(
+                directory,
+                sidecar,
+                gguf_limits,
+                args.gguf_ptq1_expert_id
+                    .unwrap_or(gguf_text::Ptq1ExpertProfile::Expert90),
+            )?
         } else if args.gguf_gsq_rco {
             gguf_text::Model::open_gsq_rco(directory, gguf_limits)?
         } else {
@@ -328,6 +345,7 @@ fn main() -> anyhow::Result<()> {
         };
         gguf_plan = Some(gguf_model.memory_plan());
         gguf_startup_bytes = gguf_model.startup_read_bytes();
+        gguf_ternary_identity = gguf_model.ternary_expert_identity();
         Session::Gguf(Box::new(gguf_model.start()?))
     };
     let authentication_ms = start.elapsed().as_millis();
@@ -405,11 +423,10 @@ fn main() -> anyhow::Result<()> {
         report["gguf_gsq_rco"] = json!(true);
         report["gguf_profile"]["startup_read_bytes"] = json!(bytes);
     }
-    if args.gguf_ptq1_expert.is_some() {
+    if let Some((layer, expert, sha256)) = gguf_ternary_identity {
         let stats = first
             .gguf_stats
             .context("missing PTQ1_0 expert dispatch statistics")?;
-        let (layer, expert, sha256) = gguf_text::PTQ1_EXPERT_IDENTITY;
         report["gguf_ptq1_expert"] = json!({
             "identity": {"layer": layer, "expert": expert, "sha256": sha256},
             "prefill_route_rows": stats.ternary_prefill_route_rows,
@@ -469,6 +486,42 @@ mod tests {
             "--gguf-gsq-rco",
         ]))
         .is_ok());
+    }
+
+    #[test]
+    fn ternary_expert_selector_requires_a_sidecar_and_an_admitted_id() {
+        let args = [
+            "qwen4",
+            "--inputs",
+            "inputs",
+            "--vocab",
+            "vocab",
+            "--prompt",
+            "Say OK.",
+            "--gguf-dir",
+            "weights",
+            "--gguf-gsq-rco",
+        ];
+        assert!(
+            Args::try_parse_from(args.into_iter().chain(["--gguf-ptq1-expert-id", "103"])).is_err()
+        );
+        let with_sidecar = args
+            .into_iter()
+            .chain(["--gguf-ptq1-expert", "expert.ptq1"]);
+        assert!(Args::try_parse_from(with_sidecar.clone())
+            .unwrap()
+            .gguf_ptq1_expert_id
+            .is_none());
+        assert!(
+            Args::try_parse_from(with_sidecar.clone().chain(["--gguf-ptq1-expert-id", "104"]))
+                .is_err()
+        );
+        let selected =
+            Args::try_parse_from(with_sidecar.chain(["--gguf-ptq1-expert-id", "103"])).unwrap();
+        assert_eq!(
+            selected.gguf_ptq1_expert_id,
+            Some(gguf_text::Ptq1ExpertProfile::Expert103)
+        );
     }
 
     #[test]

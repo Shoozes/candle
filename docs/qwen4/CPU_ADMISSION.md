@@ -444,8 +444,33 @@ The captured routes give a concrete lead outside that pool. Expert 103
 had three added-word hits spanning both families and no selection on
 any `repair-fish` decode row. Among the out-of-pool experts with coverage
 in both families and a whole-case miss, it ties for the most qualifying
-cases and wins on lower ID. Its BF16 matrix needs authentication before
-admission. [Next gate](TODO.md#mixed-format-and-ternary-compression)
+cases and wins on lower ID.
+
+### Expert 103 sidecar admission
+
+The [source receipt](D:/Compact_Evidence/candle/runs/qwen4-expert103-source-auth-a0b66321-20261211/verification.json)
+authenticates the 2,048 by 512 BF16 matrix and matching IQ3_S parent
+slice. Two exports produced identical 229,376-byte PTQ1_0 payloads.
+The [profile lock](ptq1-expert-103.lock.json) records the payload and
+parent fingerprints. For GSQ-RCO, pass `--gguf-ptq1-expert-id 103`
+alongside `--gguf-ptq1-expert <file>`. Omitting the selector retains
+the expert-90 profile.
+
+The packed CPU row witness compares the admitted payload to the scalar
+oracle. Model-free checks cover a matching route, a route miss, failed
+forward accounting, reset, and refusal of modified or mismatched bytes.
+[Admission receipt](D:/Compact_Evidence/candle/runs/qwen4-expert103-admission-a0b66321-20261211/verification.json)
+
+### Expert 103 parent screen
+
+The frozen 12-case copy pool produced content-token hits on every case.
+Expert 103 appeared on 69 of 100 cached decode rows, with 47 qualifying
+content decisions and zero exercised case-level misses. The Windows CPU
+Job peaked at 2.264 GiB under the 5 GiB limit, both exits were zero, and
+cleanup passed. The screen exhausted its pool before reference or sidecar
+inference. Keep the first hits, `swallows` and `trout`, fixed for a follow-up
+with a separately frozen miss-control pool.
+[Screen receipt](D:/Compact_Evidence/candle/runs/qwen4-expert103-quality-a0b66321-20261211/verification.json).
 
 ### PTQ1 grading and replay
 
@@ -457,9 +482,11 @@ cache and position. Reset clears them. New grading requires both stages
 and records the counts separately as `ptq1_route_rows` and
 `ptq1_natural_dispatches`.
 Fresh grading checks every case and stage independently. Zero routed
-rows requires zero calls. Positive rows require at least one successful
-call, with calls at most equal to rows to allow batching. Sealed archive
-replay retains the original verdict and its original checks.
+rows requires zero calls. Routed prefill rows require at least one
+successful call, which may cover several rows. Cached decode forwards
+one token at a time and requires one successful packed call per routed
+row. Sealed archive replay retains the original verdict and its original
+checks.
 
 The content probe excludes protocol and reserved IDs through the pinned
 tokenizer before testing for ASCII letters or digits. A case needs at
@@ -468,6 +495,15 @@ when its aligned decision also emits an ordinary content token. A later
 quality run must bind a successful packed call to each designated
 content decision in its trace.
 [Proof-repair receipt](D:/Compact_Evidence/candle/runs/qwen4-proof-repair-075eae8c-20261211/verification.json)
+
+For the fresh expert-103 screen, set `parent_expert_id` to `103` and
+`content_only` to `true` in the parent-only probe. The trace identifies
+the requested expert and reports the number of cached decode steps. A miss
+requires at least one such step and no selection of the expert at any step.
+For the sealed sidecar trace, set `sidecar_expert_id` to `103` in place of
+the parent selector. Bind the designated parent decisions to the sidecar's
+`decode_call_indices` on identical generated history.
+[Screen and grader checks](D:/Compact_Evidence/candle/runs/qwen4-expert103-screen-review-a0b66321-20261211/verification.json).
 
 The pinned expert-90 Windows CPU fixture reports zero rows and calls for
 the five-token prefill and one of each for the final token. A head refusal
@@ -514,4 +550,7 @@ AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=record exact contr
 AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=close the expert-90 screen and bind the fresh grading and tokenizer contracts
 AI-edited: 2026-12-11 | agent=Codex/root | task=cleanup | change=bind retained source expert eligibility and the missing route capture
 AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=retain the exact six-case successor census and its bounded no-go
+AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=record the expert-103 locked profile and packed CPU witness
+AI-edited: 2026-12-11 | agent=Codex/root | task=cleanup | change=record the parent selector, exercised miss and fresh decode call rule
+AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=record the exact expert-103 parent screen and missing control
 AI-edited: 2026-12-10 | agent=Codex/root | task=closeout | change=retain the matched expert-90 continuation evidence

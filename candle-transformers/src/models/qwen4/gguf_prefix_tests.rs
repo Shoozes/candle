@@ -229,6 +229,32 @@ pub(in crate::models::qwen4) fn cache_bits(session: &State<'_>) -> Result<CacheS
 }
 
 #[test]
+fn failed_forward_preserves_ternary_accounting_until_reset() -> Result<()> {
+    use crate::models::qwen4::gguf_ternary::Activity;
+
+    let mut state = ForwardAccounting::default();
+    state.commit(
+        2,
+        Ok((
+            (),
+            400,
+            Activity {
+                route_rows: 1,
+                dispatches: 1,
+            },
+        )),
+    )?;
+    let late_refusal = Err::<((), usize, Activity), _>(Error::msg("head refused the output"));
+    assert!(state.commit(3, late_refusal).is_err());
+    assert_eq!((state.position, state.expert_read_bytes), (2, 400));
+    assert_eq!((state.ternary.route_rows, state.ternary.dispatches), (1, 1));
+    state = ForwardAccounting::default();
+    assert_eq!((state.position, state.expert_read_bytes), (0, 0));
+    assert_eq!((state.ternary.route_rows, state.ternary.dispatches), (0, 0));
+    Ok(())
+}
+
+#[test]
 fn aggregate_budget_rejects_before_decoding_weights() -> Result<()> {
     use crate::models::qwen4::gguf_ple_rows::tests::Fixture;
     use candle::quantized::{gguf_file::Value, GgmlDType, QTensor};

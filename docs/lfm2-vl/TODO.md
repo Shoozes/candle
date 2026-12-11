@@ -138,11 +138,9 @@ additional checkpoints or formats follow separate scope decisions.
 ### Separate batch — Qwen4 compression evaluation
 
 The [Qwen4 queue](../qwen4/TODO.md#mixed-format-and-ternary-compression)
-owns the BF16 source authentication for expert 103 before a fresh
-sealed cohort. The bounded CPU census and its eligibility outcome are
-recorded in [Qwen4 CPU admission](../qwen4/CPU_ADMISSION.md#successor-census-result).
-See [Qwen4 status](../qwen4/STATUS.md#current-boundary) for the qualified
-profiles.
+owns the next fresh Windows CPU decode-miss control for expert 103.
+The [parent screen](../qwen4/CPU_ADMISSION.md#expert-103-parent-screen)
+records the frozen copy pool and its coverage limit.
 
 The selected implementation is [LFM2-MoE](../lfm2-moe/TODO.md): native and GGUF
 support, CPU/CUDA fixture proof and an opt-in Edge adapter. Its independent queue
@@ -670,3 +668,4 @@ AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-cuda-arithmetic-successor
 AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-shortconv-publish | change=publish the scoped CUDA repair and exact packet preparation
 AI-edited: 2026-12-10 | agent=Codex/root | task=closeout | change=link the Qwen4 compression queue
 AI-edited: 2026-12-11 | agent=Codex/root | task=closeout | change=link the verified Qwen4 census and source gate
+AI-edited: 2026-12-11 | agent=Codex/root | task=closeout | change=link the expert-103 screen and control gate

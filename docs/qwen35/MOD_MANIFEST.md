@@ -182,6 +182,8 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 - `tools/qwen4/route_census.py`
 - `tools/qwen4/test_route_census.py`
 - `tools/qwen4/ternary_expert_export.py`
+- `tools/qwen4/test_ternary_expert_export.py`
+- `docs/qwen4/ptq1-expert-103.lock.json`
 - `tools/qwen4/ternary_row_oracle.py`
 - `tools/qwen4/test_ternary_row_oracle.py`
 - `tools/qwen4/gguf_inventory.py`

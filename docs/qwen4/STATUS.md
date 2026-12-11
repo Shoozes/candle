@@ -46,7 +46,12 @@ The [expert-90 diagnostic](CPU_ADMISSION.md#matched-lexical-continuations)
 closed with six period selections across 43 decode rows. The
 [successor census](CPU_ADMISSION.md#successor-census-result) found zero
 candidates with both continuation families in its 35-expert BF16 pool.
-The next gate is to authenticate [expert 103's source matrix](TODO.md#mixed-format-and-ternary-compression).
+The [expert-103 sidecar](CPU_ADMISSION.md#expert-103-sidecar-admission)
+has authenticated source bytes, a deterministic export, and Windows CPU
+admission and packed dispatch proof. The [fresh parent screen](CPU_ADMISSION.md#expert-103-parent-screen)
+found content-token hits in all 12 copy cases and no exercised miss. The
+[next gate](TODO.md#mixed-format-and-ternary-compression) is a disjoint
+decode-miss control before sealing references and grading the sidecar.
 Windows CUDA encoder callers passed compile-only Clippy. CUDA runtime
 qualification remains on hold, and the Metal encoder check needs an
 Apple SDK host. [Local proof](D:/Compact_Evidence/candle/runs/qwen4-proof-repair-075eae8c-20261211/verification.json)
@@ -1469,3 +1474,4 @@ AI-edited: 2026-12-10 | agent=Codex/root | task=cleanup | change=record current 
 AI-edited: 2026-12-10 | agent=Codex/root | task=dropin | change=link the fresh stage consistency rule and content-token gate
 AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=record the bounded expert-90 conclusion and route the successor census
 AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=record the successor census no-go and source authentication gate
+AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=record expert-103 packed CPU admission and the remaining quality gate

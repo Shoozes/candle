@@ -357,22 +357,22 @@ impl Prefix {
                 .iter()
                 .map(|block| Ok((block.attention.start()?, &block.experts)))
                 .collect::<Result<_>>()?,
-            expert_read_bytes: 0,
-            ternary: gguf_ternary::Activity::default(),
-            position: 0,
+            forward: ForwardAccounting::default(),
             token_limits: self.token_limits,
         })
     }
 
     pub(super) fn install_ternary_down(
         &mut self,
+        layer: usize,
+        expert: u32,
         weight: std::sync::Arc<candle::quantized::QTensor>,
     ) -> Result<()> {
-        let block = self
-            .following
-            .get_mut(super::gguf_ternary::LAYER - 1)
+        let block = layer
+            .checked_sub(1)
+            .and_then(|index| self.following.get_mut(index))
             .ok_or_else(|| Error::msg("Qwen4 PTQ1_0 expert: replacement layer is absent"))?;
-        block.experts.install_ternary_down(weight);
+        block.experts.install_ternary_down(expert, weight);
         Ok(())
     }
 }
@@ -382,10 +382,31 @@ pub struct State<'a> {
     experts: &'a gguf_moe::Layer,
     ple: ple::PackedState<'a, 'a>,
     following: Vec<(MixerState<'a>, &'a gguf_moe::Layer)>,
+    forward: ForwardAccounting,
+    token_limits: TokenLimits,
+}
+
+#[derive(Default)]
+struct ForwardAccounting {
     expert_read_bytes: usize,
     ternary: gguf_ternary::Activity,
     position: usize,
-    token_limits: TokenLimits,
+}
+
+impl ForwardAccounting {
+    fn commit<T>(
+        &mut self,
+        position: usize,
+        result: Result<(T, usize, gguf_ternary::Activity)>,
+    ) -> Result<T> {
+        let (output, expert_read_bytes, ternary) = result?;
+        *self = Self {
+            expert_read_bytes,
+            ternary,
+            position,
+        };
+        Ok(output)
+    }
 }
 
 impl State<'_> {
@@ -421,62 +442,57 @@ impl State<'_> {
         mut observe: impl FnMut(usize, &'static str, &Tensor),
         finish: impl FnOnce(Tensor) -> Result<T>,
     ) -> Result<T> {
-        let end = self.token_limits.end(self.position, tokens.len())?;
+        let end = self.token_limits.end(self.forward.position, tokens.len())?;
         let mut following = self.following.clone();
-        let (output, read_bytes, ternary) =
-            self.attention.forward_through(tokens, |parts, attention| {
-                let (residual, bytes, mut ternary) =
-                    self.experts
-                        .forward(parts, &attention, |stage, value| observe(0, stage, value))?;
-                observe(0, "layer0", &residual);
-                self.ple.add_through(tokens, &residual, |mut output| {
-                    let mut read_bytes = bytes;
-                    for (index, (state, experts)) in following.iter_mut().enumerate() {
-                        let layer = index + 1;
-                        let attention = match state {
-                            MixerState::Recurrent(state) => state.forward(&output)?,
-                            MixerState::Qsa(state) => {
-                                state.forward_with(&output, |stage, value| {
-                                    observe(layer, stage, value);
-                                    Ok(())
-                                })?
-                            }
-                        };
-                        observe(layer, "attention", &attention);
-                        let (residual, bytes, activity) =
-                            experts.forward(parts, &attention, |stage, value| {
-                                observe(layer, stage, value);
-                            })?;
-                        observe(layer, "residual", &residual);
-                        output = residual;
-                        read_bytes = read_bytes.checked_add(bytes).ok_or_else(|| {
-                            Error::msg("qwen4 GGUF prefix: expert byte count overflow")
+        let result = self.attention.forward_through(tokens, |parts, attention| {
+            let (residual, bytes, mut ternary) =
+                self.experts
+                    .forward(parts, &attention, |stage, value| observe(0, stage, value))?;
+            observe(0, "layer0", &residual);
+            self.ple.add_through(tokens, &residual, |mut output| {
+                let mut read_bytes = bytes;
+                for (index, (state, experts)) in following.iter_mut().enumerate() {
+                    let layer = index + 1;
+                    let attention = match state {
+                        MixerState::Recurrent(state) => state.forward(&output)?,
+                        MixerState::Qsa(state) => state.forward_with(&output, |stage, value| {
+                            observe(layer, stage, value);
+                            Ok(())
+                        })?,
+                    };
+                    observe(layer, "attention", &attention);
+                    let (residual, bytes, activity) =
+                        experts.forward(parts, &attention, |stage, value| {
+                            observe(layer, stage, value);
                         })?;
-                        ternary.route_rows += activity.route_rows;
-                        ternary.dispatches += activity.dispatches;
-                    }
-                    Ok((finish(output)?, read_bytes, ternary))
-                })
-            })?;
+                    observe(layer, "residual", &residual);
+                    output = residual;
+                    read_bytes = read_bytes.checked_add(bytes).ok_or_else(|| {
+                        Error::msg("qwen4 GGUF prefix: expert byte count overflow")
+                    })?;
+                    ternary.route_rows += activity.route_rows;
+                    ternary.dispatches += activity.dispatches;
+                }
+                Ok((finish(output)?, read_bytes, ternary))
+            })
+        });
+        let output = self.forward.commit(end, result)?;
         self.following = following;
-        self.expert_read_bytes = read_bytes;
-        self.ternary = ternary;
-        self.position = end;
         Ok(output)
     }
 
     /// Number of tokens committed across successful chunks in this sequence.
     pub fn position(&self) -> usize {
-        self.position
+        self.forward.position
     }
 
     /// Packed routed expert bytes read across the prefix by the last successful chunk.
     pub fn expert_read_bytes(&self) -> usize {
-        self.expert_read_bytes
+        self.forward.expert_read_bytes
     }
 
     pub(super) fn ternary_activity(&self) -> gguf_ternary::Activity {
-        self.ternary
+        self.forward.ternary
     }
 
     pub fn reset(&mut self) -> Result<()> {
@@ -486,9 +502,7 @@ impl State<'_> {
         }
         self.attention.reset_through(|| self.ple.reset())?;
         self.following = following;
-        self.expert_read_bytes = 0;
-        self.ternary = gguf_ternary::Activity::default();
-        self.position = 0;
+        self.forward = ForwardAccounting::default();
         Ok(())
     }
 }

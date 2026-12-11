@@ -26,7 +26,7 @@ pub(super) struct Layer {
     gate: Location,
     up: Location,
     down: Location,
-    ternary_down: Option<Arc<QTensor>>,
+    ternary_down: Option<(u32, Arc<QTensor>)>,
     shared: Expert,
     shared_router: Vec<f32>,
     max_expert_bytes: usize,
@@ -274,8 +274,8 @@ impl Layer {
         })
     }
 
-    pub(super) fn install_ternary_down(&mut self, weight: Arc<QTensor>) {
-        self.ternary_down = Some(weight);
+    pub(super) fn install_ternary_down(&mut self, expert: u32, weight: Arc<QTensor>) {
+        self.ternary_down = Some((expert, weight));
     }
 
     /// Return the wide residual, packed bytes read, and ternary activity.
@@ -297,11 +297,8 @@ impl Layer {
         observe("weights", &route.weights);
         let ids = route.expert_ids.to_vec2::<u32>()?;
         let mut ternary = gguf_ternary::Activity::default();
-        if self.ternary_down.is_some() {
-            ternary.route_rows = ids
-                .iter()
-                .filter(|row| row.contains(&gguf_ternary::EXPERT))
-                .count();
+        if let Some((expert, _)) = &self.ternary_down {
+            ternary.route_rows = ids.iter().filter(|row| row.contains(expert)).count();
         }
         let weights = route.weights.to_vec2::<f32>()?;
         let (packed, bytes) = self.load_experts(parts, &ids)?;
@@ -353,7 +350,11 @@ impl Layer {
             .len()
             .checked_mul(self.bytes_per_expert)
             .ok_or_else(|| Error::msg("qwen4 GGUF MoE: selected expert byte count overflow"))?;
-        if self.ternary_down.is_some() && selected.contains(&gguf_ternary::EXPERT) {
+        if self
+            .ternary_down
+            .as_ref()
+            .is_some_and(|(expert, _)| selected.contains(expert))
+        {
             bytes = bytes
                 .checked_sub(self.down.expert_bytes()?)
                 .ok_or_else(|| {
@@ -369,9 +370,7 @@ impl Layer {
         let mut packed = BTreeMap::new();
         for id in selected {
             let down = match &self.ternary_down {
-                Some(weight) if id == gguf_ternary::EXPERT => {
-                    Projection::TernaryDown(weight.clone())
-                }
+                Some((expert, weight)) if id == *expert => Projection::TernaryDown(weight.clone()),
                 _ => Projection::gguf(self.down.read_routed_down(parts, id)?),
             };
             packed.insert(

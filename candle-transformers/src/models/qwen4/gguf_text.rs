@@ -1,5 +1,6 @@
 //! Authenticated Qwen4-Exp GGUF text generation on CPU.
 
+pub use super::gguf_ternary::Ptq1ExpertProfile;
 use super::{
     bf16_projection::Projection,
     gguf_gsq_rco, gguf_ple_rows, gguf_ple_weights,
@@ -71,6 +72,7 @@ pub struct Model {
     limits: Limits,
     memory: MemoryPlan,
     startup_read_bytes: Option<u64>,
+    ternary_identity: Option<(usize, u32, &'static str)>,
 }
 
 impl Model {
@@ -95,13 +97,28 @@ impl Model {
         sidecar: &Path,
         limits: Limits,
     ) -> Result<Self> {
+        Self::open_gsq_rco_with_ternary_expert_profile(
+            directory,
+            sidecar,
+            limits,
+            Ptq1ExpertProfile::Expert90,
+        )
+    }
+
+    /// Load the pinned GSQ-RCO parent with the explicitly selected packed CPU sidecar.
+    pub fn open_gsq_rco_with_ternary_expert_profile(
+        directory: &Path,
+        sidecar: &Path,
+        limits: Limits,
+        profile: Ptq1ExpertProfile,
+    ) -> Result<Self> {
         let budget = limits
             .max_bytes
             .checked_sub(gguf_ternary::BYTES)
             .ok_or_else(|| {
                 Error::msg("Qwen4 PTQ1_0 expert: memory budget cannot cover the resident sidecar")
             })?;
-        let replacement = gguf_ternary::Replacement::read(sidecar)?;
+        let replacement = gguf_ternary::Replacement::read(sidecar, profile)?;
         let mut model = Self::open_gsq_rco_profile(
             directory,
             Limits {
@@ -129,19 +146,27 @@ impl Model {
             gguf_gsq_rco::STARTUP_BYTES,
         )?;
         let bindings = parts.bind_gsq_rco()?;
-        let weight = replacement
-            .map(|replacement| replacement.bind_parent(&mut parts))
+        let admitted = replacement
+            .map(|replacement| {
+                let identity = replacement.identity();
+                replacement
+                    .bind_parent(&mut parts)
+                    .map(|weight| (identity, weight))
+            })
             .transpose()?;
         let startup = startup
-            + if weight.is_some() {
+            + if admitted.is_some() {
                 gguf_ternary::BYTES as u64 + gguf_ternary::PARENT_SLICE_BYTES
             } else {
                 0
             };
         let mut model =
             Self::open_split(parts, Some(table), limits, Some(bindings), Some(startup))?;
-        if let Some(weight) = weight {
-            model.prefix.install_ternary_down(weight)?;
+        if let Some((identity, weight)) = admitted {
+            model
+                .prefix
+                .install_ternary_down(identity.0, identity.1, weight)?;
+            model.ternary_identity = Some(identity);
         }
         Ok(model)
     }
@@ -185,6 +210,7 @@ impl Model {
             limits,
             memory,
             startup_read_bytes,
+            ternary_identity: None,
         })
     }
 
@@ -195,6 +221,11 @@ impl Model {
     /// Bytes read for full-file authentication and parsing the pinned GSQ-RCO directories.
     pub fn startup_read_bytes(&self) -> Option<u64> {
         self.startup_read_bytes
+    }
+
+    /// Layer, expert ID and payload digest of the sidecar actually admitted.
+    pub fn ternary_expert_identity(&self) -> Option<(usize, u32, &'static str)> {
+        self.ternary_identity
     }
 
     pub fn start(&mut self) -> Result<Session<'_>> {
