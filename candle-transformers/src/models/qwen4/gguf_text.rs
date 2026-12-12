@@ -3,6 +3,14 @@
 #[cfg(feature = "cuda")]
 pub use super::gguf_hybrid::CudaStats;
 
+#[cfg(all(test, windows))]
+use super::model::serial::generate_greedy;
+#[path = "gguf_generation.rs"]
+mod generation;
+pub use generation::OutputProjectionStats;
+
+use super::gguf_moe::cache;
+pub use super::gguf_moe::cache::ExpertCacheStats;
 pub use super::gguf_ternary::Ptq1ExpertProfile;
 use super::{
     bf16_projection::Projection,
@@ -11,10 +19,7 @@ use super::{
     gguf_split, gguf_ternary,
     gguf_weight::Location,
     layer_math::{GatedResidual, Geometry, GroupedRmsNorm},
-    model::{
-        require_finite,
-        serial::{generate_greedy, Generation},
-    },
+    model::{require_finite, serial::Generation},
     ngram,
 };
 use candle::quantized::{gguf_file::Value, GgmlDType};
@@ -70,6 +75,7 @@ impl Limits {
 }
 
 pub struct Model {
+    expert_cache: Option<cache::Plan>,
     prefix: Prefix,
     head: Head,
     limits: Limits,
@@ -83,6 +89,9 @@ impl Model {
     /// to CUDA. Routed experts and session caches remain on the CPU.
     #[cfg(feature = "cuda")]
     pub fn into_hybrid_cuda(mut self, device: &candle::Device) -> Result<Self> {
+        if self.expert_cache.is_some() {
+            bail!("qwen4 expert cache: only supported on CPU")
+        }
         if self.ternary_identity.is_some() || self.limits.max_chunk_tokens > u16::MAX as usize {
             bail!("qwen4 CUDA: requires a base GGUF profile and chunks of at most 65535 tokens")
         }
@@ -94,10 +103,20 @@ impl Model {
 
     /// Load the pinned Q4_K_M text split with the decoder and final head under one budget.
     pub fn open_released(directory: &Path, limits: Limits) -> Result<Self> {
+        Self::open_q4(directory, limits, false)
+    }
+
+    /// Open the authenticated Q4_K_M CPU split with a 1 GiB session-local
+    /// routed expert cache. Reset drops every resident expert and its rank.
+    pub fn open_released_cached(directory: &Path, limits: Limits) -> Result<Self> {
+        Self::open_q4(directory, limits, true)
+    }
+
+    fn open_q4(directory: &Path, limits: Limits, cache: bool) -> Result<Self> {
         Self::check_limits(limits)?;
         let pins = released_pins(directory)?;
         let (parts, table) = gguf_split::open_authenticated(&pins)?;
-        Self::open_split(parts, table, limits, None, None)
+        Self::open_split(parts, table, limits, None, None, cache)
     }
 
     /// Authenticate the pinned GSQ-RCO and BF16 PLE pair and load its 40 CPU text blocks.
@@ -176,8 +195,14 @@ impl Model {
             } else {
                 0
             };
-        let mut model =
-            Self::open_split(parts, Some(table), limits, Some(bindings), Some(startup))?;
+        let mut model = Self::open_split(
+            parts,
+            Some(table),
+            limits,
+            Some(bindings),
+            Some(startup),
+            false,
+        )?;
         if let Some((identity, weight)) = admitted {
             model
                 .prefix
@@ -200,11 +225,20 @@ impl Model {
         limits: Limits,
         bindings: Option<gguf_gsq_rco::Bindings>,
         startup_read_bytes: Option<u64>,
+        cached: bool,
     ) -> Result<Self> {
         let spec = table
             .as_ref()
             .ok_or_else(|| Error::msg("qwen4 GGUF text: missing PLE table"))?;
-        let plan = SplitPlan::locate(&parts, spec, limits, bindings)?;
+        if cached && bindings.is_some() {
+            bail!("qwen4 expert cache requires the released Q4_K_M split")
+        }
+        let mut plan = SplitPlan::locate(&parts, spec, limits, bindings)?;
+        let expert_cache = if cached {
+            Some(plan.reserve_cache(limits.max_bytes)?)
+        } else {
+            None
+        };
         let mut prefix = Prefix::from_budgeted_split(
             (parts, table),
             plan.decoder,
@@ -214,13 +248,22 @@ impl Model {
             plan.rows,
             plan.ple,
         )?;
-        let memory = plan.head.total_memory(
+        let mut memory = plan.head.total_memory(
             prefix
                 .memory_plan()
                 .ok_or_else(|| Error::msg("qwen4 GGUF text: missing decoder admission"))?,
         )?;
+        if cached {
+            memory.committed_cache_bytes =
+                memory::sum(&[memory.committed_cache_bytes, cache::BUDGET])?;
+            memory.tentative_cache_bytes =
+                memory::sum(&[memory.tentative_cache_bytes, cache::BUDGET])?;
+            memory.required_bytes =
+                memory::sum(&[memory.required_bytes, cache::BUDGET, cache::BUDGET])?;
+        }
         let head = plan.head.load(prefix.retained_parts())?;
         Ok(Self {
+            expert_cache,
             prefix,
             head,
             limits,
@@ -246,14 +289,17 @@ impl Model {
 
     pub fn start(&mut self) -> Result<Session<'_>> {
         Ok(Session {
-            decoder: self.prefix.start()?,
+            decoder: self.prefix.start_with_cache(self.expert_cache)?,
             head: &self.head,
+            projections: OutputProjectionStats::default(),
             limits: self.limits,
         })
     }
 }
 
 struct SplitPlan {
+    expert_count: usize,
+    bytes_per_expert: usize,
     head: HeadPlan,
     decoder: gguf_prefix::Limits,
     memory: MemoryLimits,
@@ -264,6 +310,25 @@ struct SplitPlan {
 }
 
 impl SplitPlan {
+    fn reserve_cache(&mut self, ceiling: usize) -> Result<cache::Plan> {
+        let plan = cache::Plan::new(self.memory.blocks, self.expert_count, self.bytes_per_expert)?;
+        // Loading the packed head finishes before any session starts. Reserve
+        // the larger of that startup scratch and the worst-case forward where
+        // every resident expert is replaced and both generations coexist.
+        let head = &mut self.head;
+        let copies = memory::product(&[2, cache::BUDGET])?;
+        let workspace = head
+            .workspace_bytes
+            .max(memory::sum(&[head.forward_workspace, copies])?);
+        self.memory.max_bytes = ceiling
+            .checked_sub(memory::sum(&[head.fixed_bytes, workspace])?)
+            .ok_or_else(|| {
+                Error::msg("qwen4 expert cache: insufficient memory for head and staged experts")
+            })?;
+        head.workspace_bytes = workspace - copies;
+        Ok(plan)
+    }
+
     fn locate(
         parts: &gguf_split::Parts,
         table: &gguf_split::Table,
@@ -319,6 +384,8 @@ impl SplitPlan {
         let selected_expert_bytes = memory::product(&[selected, bytes_per_expert])?;
         let convolution_kernel = u32::try_from(dim("ple.conv_kernel")?).map_err(Error::wrap)?;
         Ok(Self {
+            expert_count: dim("expert_count")?,
+            bytes_per_expert,
             decoder: gguf_prefix::Limits {
                 attention_weight_bytes: prefix_budget,
                 fixed_expert_weight_bytes: prefix_budget,
@@ -351,6 +418,7 @@ impl SplitPlan {
 pub struct Session<'a> {
     decoder: gguf_prefix::State<'a>,
     head: &'a Head,
+    projections: OutputProjectionStats,
     limits: Limits,
 }
 
@@ -373,6 +441,11 @@ pub struct GenerationStats {
 }
 
 impl Session<'_> {
+    /// Successful routed-expert requests since the last reset, if enabled.
+    pub fn expert_cache_stats(&self) -> Option<ExpertCacheStats> {
+        self.decoder.expert_cache_stats()
+    }
+
     /// Cumulative model dispatch counters, including warm replays.
     #[cfg(feature = "cuda")]
     pub fn cuda_stats(&self) -> Option<CudaStats> {
@@ -397,7 +470,9 @@ impl Session<'_> {
     }
 
     pub fn reset(&mut self) -> Result<()> {
-        self.decoder.reset()
+        self.decoder.reset()?;
+        self.projections = OutputProjectionStats::default();
+        Ok(())
     }
 
     /// Return full vocabulary rows, committing the caches after the head succeeds.
@@ -419,90 +494,29 @@ impl Session<'_> {
         observe_layer: impl FnMut(usize, &'static str, &Tensor),
         observe_head: impl FnOnce(&Tensor, &Tensor) -> Result<()>,
     ) -> Result<Tensor> {
+        self.with_output(tokens, observe_layer, |output, mixed, stats| {
+            let logits = stats.project(output, mixed)?;
+            observe_head(mixed, &logits)?;
+            Ok(logits)
+        })
+    }
+
+    fn with_output<T>(
+        &mut self,
+        tokens: &[u32],
+        observe_layer: impl FnMut(usize, &'static str, &Tensor),
+        finish: impl FnOnce(&Projection, &Tensor, &mut OutputProjectionStats) -> Result<T>,
+    ) -> Result<T> {
         let head = self.head;
-        self.decoder
+        let mut stats = self.projections;
+        let result = self
+            .decoder
             .forward_through(tokens, observe_layer, |residual| {
                 let mixed = head.mixer.mix(&residual)?.mixed;
-                let logits = head.output.forward(&mixed)?;
-                require_finite(&logits, "GGUF final logits")?;
-                observe_head(&mixed, &logits)?;
-                Ok(logits)
-            })
-    }
-
-    pub fn generate(&mut self, prompt: &[u32], max_new_tokens: usize) -> Result<Generation> {
-        self.generate_observed(prompt, max_new_tokens, |_| Ok(()))
-    }
-
-    pub fn generate_observed(
-        &mut self,
-        prompt: &[u32],
-        max_new_tokens: usize,
-        observe: impl FnMut(&Tensor) -> Result<()>,
-    ) -> Result<Generation> {
-        self.generate_observed_with_expert_reads(prompt, max_new_tokens, observe)
-            .map(|(generation, _)| generation)
-    }
-
-    pub fn generate_observed_with_expert_reads(
-        &mut self,
-        prompt: &[u32],
-        max_new_tokens: usize,
-        observe: impl FnMut(&Tensor) -> Result<()>,
-    ) -> Result<(Generation, ExpertReads)> {
-        self.generate_observed_with_stats(prompt, max_new_tokens, observe)
-            .map(|(generation, stats)| (generation, stats.expert_reads))
-    }
-
-    pub fn generate_observed_with_stats(
-        &mut self,
-        prompt: &[u32],
-        max_new_tokens: usize,
-        observe: impl FnMut(&Tensor) -> Result<()>,
-    ) -> Result<(Generation, GenerationStats)> {
-        self.limits
-            .validate_generation(prompt.len(), max_new_tokens)?;
-        if self.position() != 0 {
-            bail!("qwen4 GGUF generation: reset the session before starting a new prompt")
-        }
-        if prompt.iter().any(|&id| id as usize >= self.head.vocab) {
-            bail!("qwen4 GGUF generation: prompt token outside the vocabulary")
-        }
-        let mut prefill_remaining = prompt.len();
-        let mut stats = GenerationStats::default();
-        let generation = generate_greedy(
-            prompt,
-            max_new_tokens,
-            self.limits.max_chunk_tokens,
-            |tokens| {
-                let logits = self.forward(tokens)?;
-                let (total, route_rows, dispatches) = if prefill_remaining > 0 {
-                    prefill_remaining -= tokens.len();
-                    (
-                        &mut stats.expert_reads.prefill_bytes,
-                        &mut stats.ternary_prefill_route_rows,
-                        &mut stats.ternary_prefill_dispatches,
-                    )
-                } else {
-                    (
-                        &mut stats.expert_reads.decode_bytes,
-                        &mut stats.ternary_decode_route_rows,
-                        &mut stats.ternary_decode_dispatches,
-                    )
-                };
-                *total = total
-                    .checked_add(self.decoder.expert_read_bytes() as u64)
-                    .ok_or_else(|| {
-                        Error::msg("qwen4 GGUF generation: expert byte count overflow")
-                    })?;
-                let ternary = self.decoder.ternary_activity();
-                *route_rows += ternary.route_rows;
-                *dispatches += ternary.dispatches;
-                Ok((logits, 0))
-            },
-            observe,
-        )?;
-        Ok((generation, stats))
+                finish(&head.output, &mixed, &mut stats)
+            })?;
+        self.projections = stats;
+        Ok(result)
     }
 }
 
@@ -513,6 +527,7 @@ struct HeadPlan {
     vocab: usize,
     fixed_bytes: usize,
     workspace_bytes: usize,
+    forward_workspace: usize,
 }
 
 struct Head {
@@ -567,7 +582,8 @@ impl HeadPlan {
         // intermediates, full output rows and finite-check/capture scratch.
         let mix = memory::product(&[chunk, 16, memory::sum(&[wide, rank])?, size_of::<f32>()])?;
         let decision = memory::product(&[chunk, 2, vocab, size_of::<f32>()])?;
-        let workspace_bytes = fixed_bytes.max(memory::sum(&[mix, decision])?);
+        let forward_workspace = memory::sum(&[mix, decision])?;
+        let workspace_bytes = fixed_bytes.max(forward_workspace);
         Ok(Self {
             tensors: [norm, down, up, output],
             geometry,
@@ -575,6 +591,7 @@ impl HeadPlan {
             vocab,
             fixed_bytes,
             workspace_bytes,
+            forward_workspace,
         })
     }
 

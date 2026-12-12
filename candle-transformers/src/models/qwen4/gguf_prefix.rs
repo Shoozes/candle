@@ -360,7 +360,15 @@ impl Prefix {
     }
 
     pub fn start(&mut self) -> Result<State<'_>> {
+        self.start_with_cache(None)
+    }
+
+    pub(super) fn start_with_cache(
+        &mut self,
+        plan: Option<gguf_moe::cache::Plan>,
+    ) -> Result<State<'_>> {
         Ok(State {
+            cache: plan.map(gguf_moe::cache::Plan::start),
             attention: self.attention.start()?,
             experts: &self.experts,
             ple: self.ple.start()?,
@@ -390,6 +398,7 @@ impl Prefix {
 }
 
 pub struct State<'a> {
+    cache: Option<Vec<gguf_moe::cache::LayerCache>>,
     attention: gguf_gdn::State<'a>,
     experts: &'a gguf_moe::Layer,
     ple: ple::PackedState<'a, 'a>,
@@ -456,10 +465,22 @@ impl State<'_> {
     ) -> Result<T> {
         let end = self.token_limits.end(self.forward.position, tokens.len())?;
         let mut following = self.following.clone();
+        // Stage ranks and shared handles alongside the tentative attention
+        // state. Even a failure in the final head must leave no cache changes.
+        let mut cache = self.cache.clone();
+        if cache
+            .as_ref()
+            .is_some_and(|layers| layers.len() != following.len() + 1)
+        {
+            bail!("qwen4 expert cache: layer count differs from decoder")
+        }
         let result = self.attention.forward_through(tokens, |parts, attention| {
-            let (residual, bytes, mut ternary) =
-                self.experts
-                    .forward(parts, &attention, |stage, value| observe(0, stage, value))?;
+            let (residual, bytes, mut ternary) = self.experts.forward_cached(
+                parts,
+                &attention,
+                cache.as_mut().and_then(|c| c.first_mut()),
+                |stage, value| observe(0, stage, value),
+            )?;
             observe(0, "layer0", &residual);
             self.ple.add_through(tokens, &residual, |mut output| {
                 let mut read_bytes = bytes;
@@ -473,10 +494,14 @@ impl State<'_> {
                         })?,
                     };
                     observe(layer, "attention", &attention);
-                    let (residual, bytes, activity) =
-                        experts.forward(parts, &attention, |stage, value| {
+                    let (residual, bytes, activity) = experts.forward_cached(
+                        parts,
+                        &attention,
+                        cache.as_mut().and_then(|c| c.get_mut(layer)),
+                        |stage, value| {
                             observe(layer, stage, value);
-                        })?;
+                        },
+                    )?;
                     observe(layer, "residual", &residual);
                     output = residual;
                     read_bytes = read_bytes.checked_add(bytes).ok_or_else(|| {
@@ -490,7 +515,14 @@ impl State<'_> {
         });
         let output = self.forward.commit(end, result)?;
         self.following = following;
+        self.cache = cache;
         Ok(output)
+    }
+
+    pub(super) fn expert_cache_stats(&self) -> Option<gguf_moe::cache::ExpertCacheStats> {
+        self.cache
+            .as_deref()
+            .map(gguf_moe::cache::ExpertCacheStats::total)
     }
 
     /// Number of tokens committed across successful chunks in this sequence.
@@ -513,6 +545,11 @@ impl State<'_> {
             attention.reset()?;
         }
         self.attention.reset_through(|| self.ple.reset())?;
+        if let Some(layers) = &mut self.cache {
+            for layer in layers {
+                layer.reset();
+            }
+        }
         self.following = following;
         self.forward = ForwardAccounting::default();
         Ok(())

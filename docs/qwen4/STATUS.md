@@ -10,6 +10,14 @@ CUDA handles shared projections, the output head, PLE hashing and short
 convolution. Routed experts and session caches stay on CPU.
 [Local qualification](D:/Compact_Evidence/candle/runs/qwen4-hybrid-20261211/verification.json).
 
+The local [CPU generation update](HYBRID.md#decision-only-cpu-vocabulary-projection)
+projects 32 decision rows for 480+32 on both GGUFs. Direct traces retain
+every row. The [1 GiB Q4_K_M expert cache](HYBRID.md#q4_k_m-cpu-expert-cache)
+is opt-in. The measured hybrid baseline projected full chunks. The local
+[decision-only candidate](HYBRID.md#decision-only-hybrid-candidate) has CPU
+and model-free evidence. Its [RTX 4090 gate](TODO.md#gguf-optimization)
+remains open.
+
 On Windows CPU, the pinned GSQ-RCO split runs all 40 text blocks with
 seven imported IQ formats. Candle authenticated 882 required tensor slots
 and checked 30 MTP spans. The qualified run measured 2.22 GiB peak working
@@ -1506,3 +1514,5 @@ AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=record the success
 AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=record expert-103 packed CPU admission and the remaining quality gate
 AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=record the qualified expert-103 Windows CPU cohort
 AI-edited: 2026-12-11 | agent=Codex/root | task=qwen4-hybrid | change=distinguish paired 512-position GGUF qualification from the CPU sidecars
+AI-edited: 2026-12-11 | agent=Codex/root | task=cleanup | change=separate local CPU projection and cache proof from hybrid qualification
+AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=distinguish the CPU-tested GGUF candidate from earlier device results

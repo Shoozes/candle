@@ -13,7 +13,7 @@ use rayon::prelude::*;
 const PREFILL_BLOCK: usize = 1024;
 const DECODE_BLOCK: usize = 512;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) enum Projection {
     Matmul(Tensor),
     BlockedBf16(Tensor),

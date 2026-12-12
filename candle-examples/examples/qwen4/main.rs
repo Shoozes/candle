@@ -37,6 +37,13 @@ struct Args {
     /// Use the pinned GSQ-RCO text and BF16 PLE files under --gguf-dir.
     #[arg(long, requires = "gguf_dir", conflicts_with = "shards")]
     gguf_gsq_rco: bool,
+    /// Trial a session-local 1 GiB routed expert cache on Q4_K_M CPU.
+    #[arg(
+        long,
+        requires = "gguf_dir",
+        conflicts_with_all = ["shards", "gguf_gsq_rco", "gguf_ptq1_expert", "gguf_ptq1_expert_id"]
+    )]
+    gguf_expert_cache: bool,
     /// An authenticated layer-39 PTQ1_0 sidecar for GSQ-RCO.
     #[arg(long, requires = "gguf_gsq_rco", conflicts_with = "shards")]
     gguf_ptq1_expert: Option<PathBuf>,
@@ -98,6 +105,20 @@ fn parse_ptq1_expert(value: &str) -> Result<gguf_text::Ptq1ExpertProfile, String
 }
 
 impl Session<'_> {
+    fn output_projection_stats(&self) -> Option<gguf_text::OutputProjectionStats> {
+        match self {
+            Self::Gguf(session) => Some(session.output_projection_stats()),
+            Self::Safetensors(_) => None,
+        }
+    }
+
+    fn expert_cache_stats(&self) -> Option<gguf_text::ExpertCacheStats> {
+        match self {
+            Self::Gguf(session) => session.expert_cache_stats(),
+            Self::Safetensors(_) => None,
+        }
+    }
+
     fn generate_observed(
         &mut self,
         input: &[u32],
@@ -268,6 +289,10 @@ fn run_generation(
 
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
+    anyhow::ensure!(
+        !args.gguf_expert_cache || args.device == "cpu",
+        "--gguf-expert-cache requires Q4_K_M on CPU"
+    );
     if args.device == "cuda" {
         anyhow::ensure!(
             args.gguf_dir.is_some() && args.gguf_ptq1_expert.is_none(),
@@ -353,6 +378,8 @@ fn main() -> anyhow::Result<()> {
             )?
         } else if args.gguf_gsq_rco {
             gguf_text::Model::open_gsq_rco(directory, gguf_limits)?
+        } else if args.gguf_expert_cache {
+            gguf_text::Model::open_released_cached(directory, gguf_limits)?
         } else {
             gguf_text::Model::open_released(directory, gguf_limits)?
         };
@@ -377,15 +404,31 @@ fn main() -> anyhow::Result<()> {
         Session::Gguf(inner) => inner.cuda_stats(),
         _ => None,
     };
+    let cache = session.expert_cache_stats();
+    let projections = session.output_projection_stats();
     let replay = if args.verify_reset {
         let reset_started = Instant::now();
         session.reset()?;
         let reset_ms = reset_started.elapsed().as_millis();
+        anyhow::ensure!(
+            session
+                .output_projection_stats()
+                .is_none_or(|s| s == Default::default()),
+            "reset retained output projection counts"
+        );
+        anyhow::ensure!(
+            session
+                .expert_cache_stats()
+                .is_none_or(|s| s == Default::default()),
+            "reset retained expert cache state"
+        );
         let repeat = run_generation(&mut session, &input, limit, None)?;
         anyhow::ensure!(
             first.answer == repeat.answer
                 && first.digests == repeat.digests
-                && first.gguf_stats == repeat.gguf_stats,
+                && first.gguf_stats == repeat.gguf_stats
+                && session.output_projection_stats() == projections
+                && session.expert_cache_stats() == cache,
             "reset replay changed"
         );
         Some((reset_ms, repeat))
@@ -427,6 +470,7 @@ fn main() -> anyhow::Result<()> {
     if let (Some(plan), Some(stats)) = (gguf_plan, first.gguf_stats) {
         let reads = stats.expert_reads;
         report["gguf_profile"] = json!({
+            "output_projection": projections,
             "memory_plan": {
                 "required_bytes": plan.required_bytes,
                 "fixed_weight_bytes": plan.fixed_weight_bytes,
@@ -445,6 +489,9 @@ fn main() -> anyhow::Result<()> {
                 "decode_step_ms": &repeat.timings[1..],
             })),
         });
+    }
+    if let Some(cache) = cache {
+        report["gguf_profile"]["expert_cache"] = json!(cache);
     }
     if let Some(bytes) = gguf_startup_bytes {
         report["gguf_gsq_rco"] = json!(true);
@@ -469,6 +516,34 @@ fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expert_cache_requires_q4() {
+        let args = [
+            "qwen4",
+            "--inputs",
+            "inputs",
+            "--vocab",
+            "vocab",
+            "--prompt",
+            "Hi",
+            "--gguf-expert-cache",
+        ];
+        assert!(Args::try_parse_from(args.into_iter().chain(["--gguf-dir", "weights"])).is_ok());
+        assert!(Args::try_parse_from(args.into_iter().chain(["--shards", "weights"])).is_err());
+        for extra in [
+            &["--gguf-gsq-rco"][..],
+            &["--gguf-ptq1-expert", "sidecar"],
+            &["--gguf-ptq1-expert-id", "90"],
+        ] {
+            assert!(Args::try_parse_from(
+                args.into_iter()
+                    .chain(["--gguf-dir", "weights"])
+                    .chain(extra.iter().copied())
+            )
+            .is_err());
+        }
+    }
 
     #[test]
     fn mixed_gguf_profile_requires_the_gguf_directory() {

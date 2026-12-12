@@ -373,6 +373,37 @@ fn qwen4_serial_read_handle_authenticates_before_tensor_offsets() -> Result<()> 
 }
 
 #[test]
+fn greedy_steps_split_prefill_and_stop_without_an_extra_forward() -> Result<()> {
+    use GenerationStep::*;
+    for (len, chunks) in [
+        (1, vec![(1, PromptEnd)]),
+        (5, vec![(5, PromptEnd)]),
+        (6, vec![(5, Prefill), (1, PromptEnd)]),
+        (10, vec![(5, Prefill), (5, PromptEnd)]),
+        (12, vec![(5, Prefill), (5, Prefill), (2, PromptEnd)]),
+    ] {
+        let mut seen = Vec::new();
+        let result = generate_steps(&vec![2; len], 3, 5, |tokens, step| {
+            seen.push((tokens.len(), step));
+            let next = match step {
+                Prefill => None,
+                PromptEnd => Some(7),
+                Decode => {
+                    assert_eq!(tokens, &[7]);
+                    Some(GENERATION_STOPS[0])
+                }
+            };
+            Ok((next, 1))
+        })?;
+        assert_eq!(result.tokens, [7]);
+        assert_eq!(result.stop_token, Some(GENERATION_STOPS[0]));
+        assert_eq!(result.packed_shared_down_matmuls, seen.len() as u64);
+        assert!(seen.pop() == Some((1, Decode)) && seen == chunks);
+    }
+    Ok(())
+}
+
+#[test]
 fn qwen4_generation_checks_full_budget_and_replays_exactly() -> Result<()> {
     let fixture = data();
     let files = FixtureFiles::new(&fixture, DType::BF16);

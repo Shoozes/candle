@@ -179,6 +179,7 @@ fn prefix_cache<'a>(session: &'a State<'_>) -> Vec<(usize, &'static str, &'a Ten
 
 #[derive(PartialEq)]
 pub(in crate::models::qwen4) struct CacheSnapshot {
+    experts: Option<Vec<gguf_moe::cache::Snapshot>>,
     position: usize,
     expert_read_bytes: usize,
     qsa_positions: BTreeMap<usize, usize>,
@@ -220,6 +221,12 @@ pub(in crate::models::qwen4) fn cache_bits(session: &State<'_>) -> Result<CacheS
         })
         .collect::<Result<_>>()?;
     Ok(CacheSnapshot {
+        experts: session.cache.as_ref().map(|layers| {
+            layers
+                .iter()
+                .map(gguf_moe::cache::LayerCache::snapshot)
+                .collect()
+        }),
         position: session.position(),
         expert_read_bytes: session.expert_read_bytes(),
         qsa_positions,

@@ -2,6 +2,32 @@
 
 See [STATUS.md](STATUS.md) for completed work and retained evidence.
 
+## GGUF optimization
+
+Use the [measured baseline](HYBRID.md#optimization-baseline). Work in order.
+
+1. **Qualify decision-only projection on hybrid CUDA when authorized.**
+   Bind the CUDA build to the [CPU candidate](HYBRID.md#decision-only-hybrid-candidate)
+   and reuse both verified CPU stems only while the recorded sources match.
+   Run the packed projection and PLE tests, then both bounded profiles
+   and the frozen prompt. Use the [paired verifier](HYBRID.md#regression-contract) with
+   `--require-output-projection` and the CPU expert cache off. For 480+32,
+   require 32 head calls on 32 rows, 127 decoder chunks and unchanged
+   shared and PLE dispatch. Check first and cumulative reset transfer
+   totals against the table, sample VRAM and verify Job and device release.
+   Keep all 512 forced rows, finite checks and rollback.
+2. **Share gate/up uploads after projection parity.** Compare with the
+   qualified projection build. In `gguf_hybrid.rs`, prove one input upload
+   per pair and 167,444,480 fewer upload bytes per 480+32 pass. Keep both
+   projections, ordered routing and PLE behavior unchanged. Keep routed
+   experts on CPU.
+
+For each change, keep the 5 GiB Job cap. Verify CPU first, then hybrid
+RTX 4090 for affected paths. Match pinned ggml at 6 and 30 tokens and
+the 512-position logits and ordered routes. Require exact 480+32 decision
+logits, IDs, stop reason, reset and position-513 refusal. Compare repeated
+prefill and decode timings separately before claiming a speedup.
+
 ## Q4-4: Released checkpoint and CPU/GPU profiles
 
 ### Instruction study
@@ -45,3 +71,9 @@ AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=close the copy scr
 AI-edited: 2026-12-10 | agent=Codex/root | task=closeout | change=close the CPU routing diagnostic and retain the content-token gate
 AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=retire the completed expert-103 CPU quality item
 AI-edited: 2026-12-11 | agent=Codex/root | task=qwen4-hybrid | change=retire the verified hybrid GGUF and PLE gate
+AI-edited: 2026-12-11 | agent=Codex/root | task=cleanup | change=prioritize expert reuse measurements and generation transfers
+AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=advance measured expert reuse to a Q4_K_M CPU cache trial
+AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=retire the measured CPU cache trial and advance generation work
+AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=scope the remaining projection gate to hybrid CUDA
+AI-edited: 2026-12-11 | agent=Codex/root | task=cleanup | change=order hybrid generation and shared input checks against separate baselines
+AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=narrow decision-only qualification to fresh device runs and paired verification

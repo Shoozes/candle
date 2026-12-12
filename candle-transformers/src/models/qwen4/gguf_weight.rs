@@ -12,10 +12,13 @@ use std::fs::File;
 #[cfg(test)]
 pub(super) mod read_attempts {
     use std::cell::Cell;
+    use std::io::{Read, Seek, SeekFrom};
+    use std::time::{Duration, Instant};
 
     // These GGUF file reads run synchronously on the caller's thread.
     thread_local! {
         static COUNTS: Cell<[usize; 3]> = const { Cell::new([0; 3]) };
+        static MEASURE: Cell<Option<Payload>> = const { Cell::new(None) };
     }
 
     pub(in crate::models::qwen4) enum Kind {
@@ -32,6 +35,56 @@ pub(super) mod read_attempts {
 
     pub(in crate::models::qwen4) fn snapshot() -> [usize; 3] {
         COUNTS.get()
+    }
+
+    #[derive(Default, Clone, Copy)]
+    pub(in crate::models::qwen4) struct Payload {
+        pub bytes: usize,
+        pub io: Duration,
+        pub matrices: usize,
+    }
+
+    pub(in crate::models::qwen4) fn start() {
+        MEASURE.set(Some(Payload::default()));
+    }
+
+    pub(in crate::models::qwen4) fn finish() -> Option<Payload> {
+        MEASURE.take()
+    }
+
+    // Time the original reader. The remaining load time includes allocation,
+    // validation and constructing the packed QTensor, without dequantizing it.
+    struct TimedFile<'a>(&'a mut std::fs::File, Payload);
+
+    impl Seek for TimedFile<'_> {
+        fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+            let start = Instant::now();
+            let result = self.0.seek(pos);
+            self.1.io += start.elapsed();
+            result
+        }
+    }
+
+    impl Read for TimedFile<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let start = Instant::now();
+            let n = self.0.read(buf)?;
+            self.1.io += start.elapsed();
+            self.1.bytes += n;
+            Ok(n)
+        }
+    }
+
+    pub(super) fn measure(
+        info: &super::TensorInfo,
+        file: &mut std::fs::File,
+        offset: u64,
+    ) -> Option<candle::Result<super::QTensor>> {
+        let mut reader = TimedFile(file, MEASURE.get()?);
+        let weight = info.read(&mut reader, offset, &super::Device::Cpu);
+        reader.1.matrices += 1;
+        MEASURE.set(Some(reader.1));
+        Some(weight)
     }
 }
 
@@ -313,7 +366,13 @@ impl Location {
         };
         let (file, directory) = &mut parts[self.part];
         #[cfg(test)]
-        read_attempts::record(read_attempts::Kind::Expert);
+        {
+            read_attempts::record(read_attempts::Kind::Expert);
+            if let Some(result) = read_attempts::measure(&info, file, directory.tensor_data_offset)
+            {
+                return result;
+            }
+        }
         info.read(file, directory.tensor_data_offset, &Device::Cpu)
     }
 

@@ -105,22 +105,261 @@ the pinned geometry, including the history and filter taps.
 See the [local receipt](D:/Compact_Evidence/candle/runs/qwen4-hybrid-20261211/verification.json)
 for the source digests, per-run commands, route digests and cleanup.
 
-## Optimization priorities
+## Optimization baseline
 
-1. Profile selected expert reads before increasing the offload. For
-   480+32 the CPU requested 156,587,655,168 packed bytes on Q4_K_M
-   and 102,945,030,144 on GSQ-RCO. These are logical reads and can hit
-   the Windows file cache. Measure expert reuse before allocating a cache.
-2. Avoid downloading prefill logits for positions the caller discards.
-   Keep the full-row mode for trace comparison and retain exact decision
-   rows for generation. Fuse gate/up uploads and retain immutable PLE
-   constants and taps on the device if transfer traces justify it.
-3. Keep the routed IQ expert work parallel and reduce in the original
-   router order. At eight Rayon threads, first CPU prefill for the same
-   26-token GSQ-RCO prompt took 32.175 s on the original binary and
-   11.521 s after the change. Warm replay took 31.096 s and 10.293 s.
-   All decision logits matched. This single comparison does not establish
-   a general speedup. The hybrid runs show no consistent decode advantage.
+The original 480+32 captures report the same packed expert reads for CPU
+and hybrid within each format. Divide decode bytes by 31 cached forwards
+to get the per-step cost. The final selection needs no extra forward.
+
+| Format | Prefill bytes | Decode bytes | MiB per cached forward |
+| --- | ---: | ---: | ---: |
+| Q4_K_M | 139,034,492,928 | 17,553,162,240 | 540 |
+| GSQ-RCO | 91,214,479,360 | 11,730,550,784 | 360.875 |
+
+`Layer::load_experts` deduplicates IDs within each layer and chunk. The
+counters describe logical reads that may hit the Windows file cache.
+They cannot tell us how much time a cache would save across chunks.
+
+The original hybrid run used 32 of the 511 vocabulary rows transferred
+in this case. Dropping the other 479 rows would avoid 475,781,120 bytes of
+readback at 248,320 F32 values per row. Sharing one gate/up upload across
+each pair would avoid another 167,444,480 upload bytes at 2,048 F32
+values per row across 40 layers. These are calculated opportunities.
+See the [active queue](TODO.md#gguf-optimization) for measurement gates.
+
+The routed IQ experts run in parallel and reduce in router order. At
+eight Rayon threads, first CPU prefill for the same 26-token GSQ-RCO
+prompt took 32.175 s on the original binary and 11.521 s after the change.
+Warm replay took 31.096 s and 10.293 s. All decision logits matched.
+This single comparison does not establish a general speedup. The hybrid
+runs show no consistent decode advantage.
+
+### Decision-only CPU vocabulary projection
+
+For CPU generation on both authenticated GGUF profiles, run the CPU
+example above with `--gguf-context 512 --max-new-tokens 32 --verify-reset`.
+The new path is automatic. The Q4_K_M expert cache remains opt-in.
+Every prompt token still runs through all 40 blocks and the output mixer.
+Each mixed row must be finite. Only the final prompt row and subsequent
+decode rows need vocabulary logits. Each projected row must be finite
+before the decision observer runs. A failed decision leaves the session
+at the preceding committed chunk, including expert cache and counters.
+
+`Session::output_projection_stats` and `gguf_profile.output_projection`
+count successful projection calls, rows and tensor bytes since reset.
+The 480+32 case forwards 511 positions. Generation now projects 32 rows
+in 32 calls, consuming 262,144 input bytes and producing 31,784,960
+logit bytes per pass. The previous full projection would produce
+507,566,080 bytes in 127 calls. The difference is 479 rows and
+475,781,120 bytes of logical F32 output. Peak process memory, disk reads
+and GPU transfers are separate measures.
+
+The [Windows CPU receipt](D:/Compact_Evidence/candle/runs/qwen4-prefill-head-064f5dc0-20261211/verification.json)
+binds the original checkout based on `064f5dc0`, two local release binaries,
+eight Rayon threads, the frozen counting prompt and a 5 GiB Job per run.
+Each optimized case matched its profile's frozen 32 decision rows
+byte-for-byte, including all 248,320 logits per decision. IDs, text,
+stop reason and routed payload reads matched. Reset reproduced the answer,
+logit digests and counters. Values below are first pass / reset replay,
+excluding authentication, logit recording and the reset operation.
+
+| Profile | Output | Prefill (s) | 31 decode steps (s) | Generation (s) | Peak Job (GiB) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Q4_K_M | Full | 62.740 / 59.459 | 8.437 / 8.483 | 71.177 / 67.942 | 3.12 |
+| Q4_K_M | Decision | 61.017 / 56.870 | 7.904 / 8.189 | 68.921 / 65.059 | 3.12 |
+| Q4_K_M with cache | Full | 52.861 / 55.303 | 7.732 / 7.959 | 60.593 / 63.262 | 4.41 |
+| Q4_K_M with cache | Decision | 58.668 / 49.842 | 8.808 / 7.864 | 67.476 / 57.706 | 4.40 |
+| GSQ-RCO | Full | 301.109 / 304.189 | 20.730 / 23.979 | 321.839 / 328.168 | 2.26 |
+| GSQ-RCO | Decision | 199.081 / 253.429 | 16.731 / 23.512 | 215.812 / 276.941 | 2.26 |
+
+The full Q4_K_M rows use the retained cache trial. We ran the full GSQ-RCO
+baseline with the same earlier executable. Compilation overlapped part of
+that baseline. The optimized runs were sequential after compilation.
+Shared host activity and file caching can change timings substantially.
+These measurements establish the projection reduction and numerical
+parity. A controlled latency comparison would need interleaved runs.
+
+Direct `forward` and trace calls still project every row. Both profiles
+matched the 6- and 30-token ggml references. The 512-position traces each
+reported 128 calls and 508,559,360 output bytes, matching the frozen
+digest over full logits and ordered routing IDs and weights. Both
+rejected position 513 without another read or state change. That hybrid
+baseline used full projections.
+
+### Decision-only hybrid candidate
+
+The GGUF session now selects the same decision row before either packed
+head. It still checks all mixer rows for finite values. The last row of a
+multi-token chunk is copied into its own storage. A contiguous slice can
+still share the full mixer buffer, and `Tensor::to_device` copies the backing
+storage. The storage test checks the offset, length and exact values.
+
+The [CPU candidate receipt](D:/Compact_Evidence/candle/runs/qwen4-hybrid-decision-064f5dc0-20261211/verification.json)
+binds both frozen CPU profiles with the expert cache off. Each matched
+its 6- and 30-token ggml rows, 512-position logits and ordered routing
+digest, and 32 frozen decision rows after 480 prompt tokens. Reset,
+observer refusal and the position-513 guard passed. For paired replay
+use the `optimized-q4` and `optimized-gsq` stems in that directory.
+The 480+32 Windows Jobs peaked at 3.12 and 2.26 GiB respectively.
+The candidate still needs fresh RTX 4090 qualification.
+
+For the scoped publication build, use the [clean CPU replay](D:/Compact_Evidence/candle/runs/qwen4-gguf-optimization-publish-064f5dc0-20261211/clean-proof.json).
+It excludes unrelated local changes to shared quantization code.
+Use the CPU stems from that directory for the next paired check when
+the recorded inputs match. Keep the expert cache off for both profiles.
+
+For 480+32, expect 127 decoder chunks, 15,240 shared projections, 127
+PLE hashes and convolutions, and 32 one-row head calls per pass. The
+expected input saving is 3,923,968 bytes. The expected readback saving
+is 475,781,120 bytes. Totals below include one weight upload even after
+reset. Treat them as test targets until measured on the device.
+
+| Profile | First upload bytes | Cumulative upload bytes | First download bytes | Cumulative download bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Q4_K_M | 1,121,933,020 | 1,569,828,280 | 299,762,552 | 599,525,104 |
+| GSQ-RCO | 998,766,300 | 1,446,661,560 | 299,762,552 | 599,525,104 |
+
+The forced 512-position trace keeps 128 full head calls. The short control
+also checks that a refused sixth-token decision leaves five committed
+positions. Completed device work includes the refused decision. Committed
+session counters exclude it.
+
+### Routed expert reuse on Windows CPU
+
+The [measurement receipt](D:/Compact_Evidence/candle/runs/qwen4-expert-reuse-064f5dc0-20261211/verification.json)
+identifies the local release test build based on `064f5dc0`, including
+the working-tree inputs. Test-only instrumentation observed the same
+packed reader and routed computation used by generation. Both passes
+used eight Rayon threads and a 5 GiB Job. The first pass follows model
+authentication, so the Windows file cache may already contain weights.
+
+The 480+32 case spans 96 five-token prefill chunks and 31 single-token
+forwards. For each layer and chunk the probe recorded the sorted unique
+expert IDs, counted three matrices per expert, and reconciled actual
+reader bytes with both generation counters and the frozen totals above.
+The 32 decision-row hashes and generated IDs matched each format's CPU
+capture. Reset restored empty state, then reproduced the ordered route
+and weight digest, selected sets, output and final cache bits.
+
+| Profile | Pass | Phase | I/O | Setup | Routed compute | Wall |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| Q4_K_M | First | Prefill | 21.147 | 10.631 | 11.056 | 81.515 |
+| Q4_K_M | First | Decode | 2.312 | 1.255 | 0.668 | 9.296 |
+| Q4_K_M | Reset | Prefill | 21.301 | 9.694 | 13.781 | 84.876 |
+| Q4_K_M | Reset | Decode | 2.649 | 1.213 | 1.718 | 12.624 |
+| GSQ-RCO | First | Prefill | 20.114 | 10.137 | 91.966 | 190.089 |
+| GSQ-RCO | First | Decode | 2.002 | 0.997 | 5.413 | 15.315 |
+| GSQ-RCO | Reset | Prefill | 13.439 | 8.298 | 82.304 | 164.609 |
+| GSQ-RCO | Reset | Decode | 1.666 | 0.985 | 5.312 | 14.790 |
+
+Times are in seconds. I/O covers seeks and reads. Setup is the rest of
+`load_experts`, including allocation, packing and validation. The weights
+stay packed. Routed compute includes dot products and ordered reduction.
+Wall time also covers attention, shared work, the output head and decision
+hashing. Timings exclude authentication and the reset operation itself.
+
+**Simulated 1 GiB payload budget.** Each hit avoids one complete packed
+expert load. Prefill requested 78,574 experts on Q4_K_M and 75,070 on
+GSQ-RCO. Decode requested 9,920 on each. Hit counts repeated exactly.
+
+| Profile | Policy | Prefill hits | Decode hits | Estimated share of total wall time, first / reset |
+| --- | --- | ---: | ---: | ---: |
+| Q4_K_M | Global LRU | 0.27% | 42.85% | 1.75% / 1.73% |
+| Q4_K_M | Per-layer frequency | 49.66% | 31.48% | 18.04% / 16.73% |
+| GSQ-RCO | Global LRU | 54.24% | 70.99% | 8.35% / 7.48% |
+| GSQ-RCO | Per-layer frequency | 61.41% | 44.97% | 8.85% / 7.86% |
+
+Each simulation starts empty and carries prefill state into decode.
+Both look up the whole selected set before inserting misses. Global LRU
+uses one byte budget across all layers and touches IDs in ascending order.
+The frequency policy divides the budget equally across 40 layers. Each
+layer counts one visit per selected ID per chunk. It keeps the most
+frequent resident or requested IDs, breaking ties by recency and then
+lower ID. Neither policy can fetch unrequested experts. The report also
+bins the number of distinct layer-local IDs since each last touch.
+
+**Trial selection.** We selected the Q4_K_M frequency policy, splitting
+1 GiB across 40 layers. This fits 15 experts per layer (1,012.5 MiB). Peak
+Job memory without the cache was 3.09 GiB. Reserving the full budget
+above the larger of the measured peak and memory plan leaves 677 MiB.
+A 512 MiB budget covered an estimated 9.54–10.31% of wall time, while
+another 256 MiB beyond 1 GiB gained only about two percentage points.
+GSQ-RCO peaked at 2.23 GiB and fits 19–36 experts per layer at 1 GiB.
+Its longer routed compute limits the benefit. Revisit it after a
+measured Q4_K_M gain, especially for decode-heavy prompts.
+
+The estimates charge each hit the mean load time of its layer and chunk.
+They omit cache management, pressure on the Windows file cache and changes
+in scheduling. This repetitive counting case can favor reuse. The simulation
+used uncached inference. See the [measured trial](#q4_k_m-cpu-expert-cache)
+for actual cache performance on two prompts.
+
+**Reproduction.** Build the CPU test executable with
+`cargo test --release --locked --offline -j 2 -p candle-transformers --lib --no-run`.
+Use the bounded Job above with eight Rayon threads, `QWEN4_DEVICE=cpu`,
+`QWEN4_PROFILE=q4` or `gsq`, the corresponding `QWEN4_ASSETS` split and
+`QWEN4_FROZEN_CAPTURE` pointing to the original `cpu-<profile>-512.log`.
+Select the exact ignored test
+`models::qwen4::gguf_text::gsq_rco_parity::profile::routed_expert_reuse`
+with `--nocapture --test-threads=1`. Save the log and Job terminal at a
+fresh common stem with suffixes `.log` and `.job.json`. Run
+`python -B tools/qwen4/expert_reuse.py <stem>` to replay the policies.
+
+### Q4_K_M CPU expert cache
+
+Use `gguf_text::Model::open_released_cached` or add `--gguf-expert-cache`
+to the CPU example with `--gguf-dir`. Build with
+`cargo build --release --locked --offline -j 2 -p candle-examples --example qwen4`.
+Use the bounded Job above with `--device cpu`, eight Rayon threads,
+`--gguf-context 512 --max-new-tokens 32 --verify-reset` and fresh logit
+and Job paths per run. The default remains uncached. The option is specific
+to the authenticated Q4_K_M CPU split.
+
+Each session keeps up to 15 packed gate, up and down triples per layer
+using the frequency policy above. The 1 GiB budget includes the 1,012.5 MiB
+payload and a bookkeeping allowance. The 5,196,687,376-byte admission plan
+reserves a second 1 GiB for worst-case replacement during a forward.
+Unchanged entries share immutable weights. The cache commits with the
+decoder only after the head succeeds. Reset clears entries, ranks and
+counters. `Session::expert_cache_stats` and `gguf_profile.expert_cache`
+report successful requests since reset. Resident bytes count packed payload.
+
+The [CPU comparison](D:/Compact_Evidence/candle/runs/qwen4-expert-cache-064f5dc0-20261211/verification.json)
+used one local release binary based on `064f5dc0`. The [frozen prompts](D:/Compact_Evidence/candle/runs/qwen4-expert-cache-064f5dc0-20261211/prompts.json)
+each contain 480 input IDs. Counting has 38 distinct IDs and the museum
+exhibit brief has 296. We ran counting off then on, and museum on then
+off, with one reset replay per Job. Each pair matched all 32 full F32
+decision rows, generated IDs, text and budget stop exactly. Counting also
+matched the original CPU capture. Prefill and 31 decode forwards are in
+seconds, first pass / replay, excluding authentication and reset.
+
+| Prompt | Cache | Prefill (s) | Decode (s) | Total (s) | Peak Job (GiB) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Counting | off | 62.740 / 59.459 | 8.437 / 8.483 | 71.177 / 67.942 | 3.12 |
+| Counting | on | 52.861 / 55.303 | 7.732 / 7.959 | 60.593 / 63.262 | 4.41 |
+| Museum | off | 74.958 / 74.956 | 9.157 / 9.093 | 84.115 / 84.049 | 3.12 |
+| Museum | on | 68.247 / 75.529 | 8.158 / 8.420 | 76.405 / 83.949 | 4.41 |
+
+| Prompt | Prefill hits / requests | Decode hits / requests | Evictions | Packed bytes avoided per pass |
+| --- | ---: | ---: | ---: | ---: |
+| Counting | 39,022 / 78,574 | 3,123 / 9,920 | 2,494 | 74,574,397,440 |
+| Museum | 30,676 / 94,499 | 3,582 / 9,920 | 3,920 | 60,618,571,776 |
+
+Keep the cache opt-in. Logical reads fell by 47.6% on counting and
+32.8% on the museum brief. Counting generation took 14.9% less time on
+the first pass and 6.9% less on replay. Museum generation took 9.2%
+less on the first pass. Replay prefill took 573 ms longer and decode
+saved 673 ms. Clearing the cache raised reset time from 2 to 107 ms,
+leaving the reset-plus-generation totals effectively tied at 84.051 s
+off and 84.056 s on. Counting reset took 3 ms off and 79 ms on.
+One pair per prompt on a shared host gives limited timing evidence.
+This result supports neither a default change nor expansion to GSQ-RCO.
+
+The forced CPU test with `QWEN4_EXPERT_CACHE=1` and `QWEN4_PROFILE=q4`
+matched pinned ggml at 6 and 30 tokens, then matched the frozen 512-position
+digest over logits and ordered router IDs and weights. It checked three
+matrix reads per miss, a failed final forward, position-513 refusal and
+exact reset. This separate Job peaked at 4.54 GiB.
 
 ## Neighboring CPU checks
 
@@ -164,10 +403,34 @@ in the evidence directory. The 512 case requires 480 prompt IDs and 32
 natural generation steps. Its last selected token is returned without
 another forward, so the final position count is 511.
 
+The paired verifier requires nonnegative integer millisecond timings
+for first prefill, reset, replay prefill and every cached forward in each
+pass. Count a terminal EOS decision when checking the number of steps.
+Keep the CPU expert cache off in paired runs. Packed expert bytes must
+agree by stage, with zero decode bytes only for a single decision. In a
+separate cached Q4_K_M CPU capture, zero decode reads can also mean
+every decode request hit. Check hits, misses and resident bytes together.
+
+Use `--require-output-projection` for fresh pairs. Each side must report
+calls, rows and F32 input and output bytes per pass. Count one head call
+and one row per decision including EOS. The native reset check compares
+both passes. The verifier counts PLE and shared work by decoder chunk.
+To replay archived pairs that predate these counters, omit the flag.
+A one-sided report always fails. The verifier checks agreement within a
+pair. For a frozen regression, also compare the prompt IDs and per-format
+logit digest with the retained CPU reference.
+
 ```powershell
-python -B tools/qwen4/verify_hybrid.py --cpu $cpuStem --cuda $cudaStem --profile q4 --context 512 --budget 32 --vocab $vocab --config "$inputs/checkpoint/tokenizer_config.json"
+python -B tools/qwen4/verify_hybrid.py --require-output-projection --cpu $cpuStem --cuda $cudaStem --profile q4 --context 512 --budget 32 --vocab $vocab --config "$inputs/checkpoint/tokenizer_config.json"
 ```
 
 ---
 AI-edited: 2026-12-11 | agent=Codex/root | task=qwen4-hybrid | change=document backend selection and exact paired replay
 AI-edited: 2026-12-11 | agent=Codex/root | task=closeout | change=distinguish original measurements from the publication replay
+AI-edited: 2026-12-11 | agent=Codex/root | task=cleanup | change=separate measured expert reads from potential transfer savings and specify replay evidence
+AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=record frozen routed expert reuse and bounded CPU cache estimates
+AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=document CPU cache admission and measured Q4_K_M comparisons
+AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=record decision-only CPU output counts and both GGUF replays
+AI-edited: 2026-12-11 | agent=Codex/root | task=cleanup | change=document projection replay and distinguish paired reads from CPU cache checks
+AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=separate decision-only transfer targets from the qualified full-head baseline
+AI-edited: 2026-12-11 | agent=Codex/root | task=closeout | change=bind scoped CPU replay separately from local optimization measurements

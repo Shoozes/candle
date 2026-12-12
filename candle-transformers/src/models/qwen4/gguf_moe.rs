@@ -15,13 +15,96 @@ use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+#[path = "gguf_expert_cache.rs"]
+pub(super) mod cache;
+
 #[cfg(test)]
 #[path = "gguf_ternary_row_tests.rs"]
 mod ternary_row_tests;
 
+#[cfg(test)]
+pub(super) mod profile {
+    use super::super::gguf_weight::read_attempts;
+    use sha2::{Digest, Sha256};
+    use std::cell::RefCell;
+    use std::time::{Duration, Instant};
+
+    #[derive(serde::Serialize)]
+    pub struct Sample {
+        pub layer: usize,
+        pub selected: Vec<u32>,
+        pub bytes: usize,
+        pub io_ns: u128,
+        pub load_ns: u128,
+        pub compute_ns: u128,
+    }
+
+    #[derive(Default)]
+    struct Trace {
+        routes: Sha256,
+        samples: Vec<Sample>,
+    }
+
+    thread_local! {
+        static TRACE: RefCell<Option<Trace>> = const { RefCell::new(None) };
+    }
+
+    pub fn capture<T>(
+        run: impl FnOnce() -> candle::Result<T>,
+    ) -> candle::Result<(T, Vec<Sample>, String)> {
+        assert!(TRACE.replace(Some(Trace::default())).is_none());
+        let result = run();
+        read_attempts::finish();
+        let trace = TRACE.take().expect("active expert profile");
+        Ok((
+            result?,
+            trace.samples,
+            format!("{:x}", trace.routes.finalize()),
+        ))
+    }
+
+    pub fn begin(ids: &[Vec<u32>], weights: &[Vec<f32>]) -> Option<Instant> {
+        TRACE.with_borrow_mut(|trace| {
+            let trace = trace.as_mut()?;
+            for id in ids.iter().flatten() {
+                trace.routes.update(id.to_le_bytes());
+            }
+            for weight in weights.iter().flatten() {
+                trace.routes.update(weight.to_le_bytes());
+            }
+            read_attempts::start();
+            Some(Instant::now())
+        })
+    }
+
+    pub fn record(
+        layer: usize,
+        selected: Vec<u32>,
+        misses: usize,
+        bytes: usize,
+        load: Duration,
+        compute: Duration,
+    ) {
+        let payload = read_attempts::finish().expect("active expert reads");
+        assert_eq!(payload.bytes, bytes);
+        assert_eq!(payload.matrices, misses * 3);
+        assert!(payload.io <= load);
+        TRACE.with_borrow_mut(|trace| {
+            trace.as_mut().unwrap().samples.push(Sample {
+                layer,
+                selected,
+                bytes,
+                io_ns: payload.io.as_nanos(),
+                load_ns: load.as_nanos(),
+                compute_ns: compute.as_nanos(),
+            });
+        });
+    }
+}
+
 pub(super) struct Layer {
     #[cfg(test)]
-    trace_probabilities: bool,
+    index: usize,
     mix: GatedResidual,
     router: Router,
     gate: Location,
@@ -74,7 +157,7 @@ fn released_gguf_routed_expert_boundaries() -> Result<()> {
         .collect();
     assert_eq!(id_bytes, std::fs::read(source.join("expert_ids.i32"))?);
     assert_eq!(weight_bytes, std::fs::read(source.join("weights.f32"))?);
-    let (experts, _) = layer.load_experts(&mut parts, &ids)?;
+    let (experts, _) = layer.load_experts(&mut parts, &ids, None)?;
     let gates = read("gate", 48, 512)?;
     let ups = read("up", 48, 512)?;
     let activations = read("activation", 48, 512)?;
@@ -127,6 +210,7 @@ fn released_gguf_routed_expert_boundaries() -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone)]
 struct Expert {
     gate: Projection,
     up: Projection,
@@ -258,7 +342,7 @@ impl Layer {
         }
         Ok(Self {
             #[cfg(test)]
-            trace_probabilities: layer == gguf_ternary::LAYER,
+            index: layer,
             mix: GatedResidual::from_gguf(
                 GroupedRmsNorm::from_gguf_scale(geo, norm.read_f32(parts)?, epsilon)?,
                 mix_down.read_projection(parts)?,
@@ -287,10 +371,21 @@ impl Layer {
     }
 
     /// Return the wide residual, packed bytes read, and ternary activity.
+    #[cfg(test)]
     pub(super) fn forward(
         &self,
         parts: &mut Parts,
         attention: &Tensor,
+        observe: impl FnMut(&'static str, &Tensor),
+    ) -> Result<(Tensor, usize, gguf_ternary::Activity)> {
+        self.forward_cached(parts, attention, None, observe)
+    }
+
+    pub(super) fn forward_cached(
+        &self,
+        parts: &mut Parts,
+        attention: &Tensor,
+        cache: Option<&mut cache::LayerCache>,
         mut observe: impl FnMut(&'static str, &Tensor),
     ) -> Result<(Tensor, usize, gguf_ternary::Activity)> {
         let mix = self.mix.mix(attention)?;
@@ -299,7 +394,7 @@ impl Layer {
         let route = self.router.forward_gguf(input)?;
         observe("expert_ids", &route.expert_ids);
         #[cfg(test)]
-        if self.trace_probabilities {
+        if self.index == gguf_ternary::LAYER {
             observe("router_probabilities", &route.probabilities);
         }
         observe("weights", &route.weights);
@@ -309,7 +404,13 @@ impl Layer {
             ternary.route_rows = ids.iter().filter(|row| row.contains(expert)).count();
         }
         let weights = route.weights.to_vec2::<f32>()?;
-        let (packed, bytes) = self.load_experts(parts, &ids)?;
+        #[cfg(test)]
+        let started = profile::begin(&ids, &weights);
+        #[cfg(test)]
+        let cached = cache.is_some();
+        let (packed, bytes) = self.load_experts(parts, &ids, cache)?;
+        #[cfg(test)]
+        let timing = started.map(|t| (t.elapsed(), std::time::Instant::now()));
         let mut rows = Vec::new();
         rows.try_reserve_exact(ids.len()).map_err(Error::wrap)?;
         for (token, (ids, weights)) in ids.iter().zip(&weights).enumerate() {
@@ -346,6 +447,22 @@ impl Layer {
             rows.push(contributions.try_fold(first, |sum, next| sum + next?)?);
         }
         let routed = Tensor::cat(&rows, 0)?;
+        #[cfg(test)]
+        if let Some((load, start)) = timing {
+            let compute = start.elapsed();
+            profile::record(
+                self.index,
+                packed.keys().copied().collect(),
+                if cached {
+                    bytes / self.bytes_per_expert
+                } else {
+                    packed.len()
+                },
+                bytes,
+                load,
+                compute,
+            );
+        }
         observe("routed", &routed);
         let (rows, width) = input.dims2()?;
         let router = input.flatten_all()?.to_vec1::<f32>()?;
@@ -366,6 +483,7 @@ impl Layer {
         &self,
         parts: &mut Parts,
         ids: &[Vec<u32>],
+        cache: Option<&mut cache::LayerCache>,
     ) -> Result<(BTreeMap<u32, Expert>, usize)> {
         let selected: BTreeSet<_> = ids.iter().flatten().copied().collect();
         let mut bytes = selected
@@ -391,6 +509,13 @@ impl Layer {
         }
         let mut packed = BTreeMap::new();
         for id in selected {
+            if let Some(expert) = cache.as_ref().and_then(|c| c.get(id)) {
+                bytes = bytes
+                    .checked_sub(self.bytes_per_expert)
+                    .ok_or_else(|| Error::msg("qwen4 expert cache: invalid byte credit"))?;
+                packed.insert(id, expert.clone());
+                continue;
+            }
             let down = match &self.ternary_down {
                 Some((expert, weight)) if id == *expert => Projection::TernaryDown(weight.clone()),
                 _ => Projection::gguf(self.down.read_routed_down(parts, id)?),
@@ -404,6 +529,9 @@ impl Layer {
                     activate: gguf_silu,
                 },
             );
+        }
+        if let Some(cache) = cache {
+            cache.update(&packed, self.bytes_per_expert)?;
         }
         Ok((packed, bytes))
     }

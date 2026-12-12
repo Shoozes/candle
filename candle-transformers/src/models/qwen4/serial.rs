@@ -533,32 +533,72 @@ pub(in crate::models::qwen4) fn generate_greedy(
     mut forward: impl FnMut(&[u32]) -> Result<(Tensor, u64)>,
     mut observe: impl FnMut(&Tensor) -> Result<()>,
 ) -> Result<Generation> {
+    generate_steps(prompt, max_new_tokens, chunk_limit, |tokens, step| {
+        let (logits, dispatches) = forward(tokens)?;
+        let token = if step == GenerationStep::Prefill {
+            None
+        } else {
+            Some(select_token(&logits, &mut observe)?)
+        };
+        Ok((token, dispatches))
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::models::qwen4) enum GenerationStep {
+    /// A prompt chunk with more prompt tokens to follow.
+    Prefill,
+    PromptEnd,
+    Decode,
+}
+
+pub(in crate::models::qwen4) fn select_token(
+    logits: &Tensor,
+    observe: impl FnOnce(&Tensor) -> Result<()>,
+) -> Result<u32> {
+    let last = logits
+        .dim(0)?
+        .checked_sub(1)
+        .ok_or_else(|| Error::msg("qwen4 generation: empty logits"))?;
+    let row = logits.get(last)?;
+    observe(&row)?;
+    row.argmax(0)?.to_scalar::<u32>()
+}
+
+pub(in crate::models::qwen4) fn generate_steps(
+    prompt: &[u32],
+    max_new_tokens: usize,
+    chunk_limit: usize,
+    mut advance: impl FnMut(&[u32], GenerationStep) -> Result<(Option<u32>, u64)>,
+) -> Result<Generation> {
+    if prompt.is_empty() || chunk_limit == 0 || max_new_tokens == 0 {
+        bail!("qwen4 generation: expected a prompt and positive chunk and token limits")
+    }
     let final_chunk_start = (prompt.len() - 1) / chunk_limit * chunk_limit;
     let mut generation = Generation {
         tokens: Vec::with_capacity(max_new_tokens),
         stop_token: None,
         packed_shared_down_matmuls: 0,
     };
-    let mut advance = |tokens: &[u32]| -> Result<Tensor> {
-        let (logits, dispatches) = forward(tokens)?;
-        generation.packed_shared_down_matmuls += dispatches;
-        Ok(logits)
-    };
     for chunk in prompt[..final_chunk_start].chunks(chunk_limit) {
-        advance(chunk)?;
+        let (token, dispatches) = advance(chunk, GenerationStep::Prefill)?;
+        if token.is_some() {
+            bail!("qwen4 generation: unexpected decision before the end of the prompt")
+        }
+        generation.packed_shared_down_matmuls += dispatches;
     }
-    let mut logits = advance(&prompt[final_chunk_start..])?;
+    let mut decision = advance(&prompt[final_chunk_start..], GenerationStep::PromptEnd)?;
     for index in 0..max_new_tokens {
-        let row = logits.get(logits.dim(0)? - 1)?;
-        observe(&row)?;
-        let token = row.argmax(0)?.to_scalar::<u32>()?;
+        let (token, dispatches) = decision;
+        generation.packed_shared_down_matmuls += dispatches;
+        let token = token.ok_or_else(|| Error::msg("qwen4 generation: missing decision"))?;
         if GENERATION_STOPS.contains(&token) {
             generation.stop_token = Some(token);
             break;
         }
         generation.tokens.push(token);
         if index + 1 < max_new_tokens {
-            logits = advance(&[token])?;
+            decision = advance(&[token], GenerationStep::Decode)?;
         }
     }
     Ok(generation)
