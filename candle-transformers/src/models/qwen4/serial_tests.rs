@@ -6,6 +6,89 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
+#[test]
+#[ignore = "requires the pinned publisher logits and all 33 BF16 shards under a Windows Job"]
+fn released_bf16_publisher_profiles() -> Result<()> {
+    let path = |key| {
+        std::env::var_os(key)
+            .map(std::path::PathBuf::from)
+            .ok_or_else(|| Error::msg(format!("missing {key}")))
+    };
+    let inputs = path("CANDLE_QWEN4_TOKENIZER_INPUTS")?;
+    let publisher = std::fs::read(path("QWEN4_BF16_LOGITS")?)?;
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&publisher)),
+        "7085efbb065fe84d14ca39877e8440952bdb6fedb0eb499c63d69c7fd4dc0fb7"
+    );
+    let model = Model::released(
+        include_bytes!("../../../../docs/qwen4/sources.lock.json"),
+        &std::fs::read(inputs.join("checkpoint/config.json"))?,
+        &std::fs::read(inputs.join("checkpoint-ple-constants.json"))?,
+        Precision::Bf16,
+    )?;
+    let mut session = model.start(&path("CANDLE_QWEN4_SERIAL_SHARDS")?)?;
+    let tokens = [248045, 8678, 198, 24342, 286, 4879];
+    let top = [25, 271, 6065, 3296, 198, 198];
+    let vocab = 248320;
+    for (index, chunks, limit, witness) in [
+        (0, &[5, 1][..], 0.625, -0.00086526113f32),
+        (1, &[3, 2, 1][..], 0.45117188, -0.00085582287f32),
+    ] {
+        let mut first = None;
+        for _ in 0..2 {
+            session.reset();
+            let mut digest = Sha256::new();
+            let mut peak = 0.0f32;
+            let mut start = 0;
+            for &count in chunks {
+                let logits = session.forward(&tokens[start..start + count])?;
+                assert_eq!(logits.dims(), &[count, vocab]);
+                if start == 0 {
+                    let Some(Cache::Gdn((_, rec))) = &session.caches[0] else {
+                        panic!("missing layer-0 GDN")
+                    };
+                    assert_eq!(
+                        rec.get(2)?.get(121)?.get(60)?.to_scalar::<f32>()?.to_bits(),
+                        witness.to_bits()
+                    );
+                }
+                let ids = logits.argmax(1)?.to_vec1::<u32>()?;
+                assert_eq!(ids, top[start..start + count]);
+                let offset = (index * tokens.len() + start) * vocab * 4;
+                for (value, bytes) in logits
+                    .to_dtype(DType::F32)?
+                    .flatten_all()?
+                    .to_vec1::<f32>()?
+                    .iter()
+                    .zip(publisher[offset..].chunks_exact(4))
+                {
+                    let expected = f32::from_le_bytes(bytes.try_into().unwrap());
+                    assert!(value.is_finite() && expected.is_finite());
+                    peak = peak.max((value - expected).abs());
+                    digest.update(value.to_le_bytes());
+                }
+                for (key, values) in serial_contents(&session) {
+                    digest.update(key);
+                    for x in values {
+                        digest.update(x.to_le_bytes());
+                    }
+                }
+                start += count;
+            }
+            assert!(peak <= limit, "{chunks:?} peak {peak}");
+            let hash = digest.finalize();
+            if let Some(expected) = first {
+                assert_eq!(hash, expected);
+            }
+            first = Some(hash);
+            println!(
+                "schedule={chunks:?} peak={peak} witness={witness} top={top:?} sha256={hash:x}"
+            );
+        }
+    }
+    Ok(())
+}
+
 fn serial_contents(session: &Session<'_>) -> BTreeMap<String, Vec<f32>> {
     let mut out = BTreeMap::new();
     for (i, item) in session.caches.iter().enumerate() {

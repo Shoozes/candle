@@ -16,6 +16,9 @@ struct Trace {
     ternary_dispatches: Vec<usize>,
 }
 
+#[path = "gguf_profile_tests.rs"]
+mod profile;
+
 fn local_path(key: &str) -> Result<PathBuf> {
     std::env::var_os(key)
         .map(PathBuf::from)

@@ -23,6 +23,41 @@ Safetensors digests as declarations; the metadata-only intake has **not** hashed
 those113.65 GB payloads. It separately verifies every downloaded header digest
 and the three small integer payload digests.
 
+## Qwen4 hybrid CUDA provenance
+
+The single-sequence hash and convolution indexing in `candle-kernels/src/qwen4.cu`
+follow the [mistral.rs PLE kernels](https://github.com/EricLBuehler/mistral.rs/blob/3de766de0d2742f8362eef532d76f2be354bf9aa/mistralrs-core/src/cuda/qwen4_exp.cu).
+Candle uses raw U32 history, a separate proposed history and the GGUF short
+dot reduction. The Q6_K vocabulary projection follows Candle’s GGML-scoped
+CPU activation and AVX2 lane ordering. The Q8_0 projections use Candle’s
+existing ordered CUDA implementation.
+
+### mistral.rs license
+
+```text
+MIT License
+
+Copyright (c) 2024 Eric Buehler
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## First implementation attribution
 
 `ngram.rs` is a fresh Candle-native integer implementation following the pinned
@@ -784,3 +819,4 @@ including the 36-ID publisher witness.
 
 ---
 AI-edited: 2026-12-06 | agent=Codex/root | task=docs | change=record the packed ggml IQ4_XS QKV gate row oracle and replay
+AI-edited: 2026-12-11 | agent=Codex/root | task=qwen4-hybrid | change=attribute PLE indexing and preserve the pinned MIT notice

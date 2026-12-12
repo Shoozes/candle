@@ -1532,6 +1532,24 @@
         "tests/fixtures/qwen4/checkpoint-ple-constants.json"
       ]
     },
+    "workflow__qwen4_hybrid": {
+      "description": "Qwen4 Windows CPU and hybrid RTX 4090 GGUF execution, dispatch accounting and paired replay. See workflow__qwen4_gguf_text for model admission.",
+      "status": "active",
+      "paths": [
+        "docs/qwen4/HYBRID.md",
+        "candle-examples/examples/qwen4/main.rs",
+        "candle-transformers/src/models/qwen4/gguf_text.rs",
+        "candle-transformers/src/models/qwen4/gguf_hybrid.rs",
+        "candle-transformers/src/models/qwen4/gguf_hybrid_tests.rs",
+        "candle-transformers/src/models/qwen4/gguf_profile_tests.rs",
+        "candle-transformers/src/models/qwen4/gguf_moe.rs",
+        "candle-transformers/src/models/qwen4/ple.rs",
+        "candle-transformers/src/models/qwen4/ngram.rs",
+        "candle-kernels/src/qwen4.cu",
+        "tools/qwen4/verify_hybrid.py",
+        "tools/qwen4/test_verify_hybrid.py"
+      ]
+    },
     "workflow__qwen4_gguf_text": {
       "description": "Qwen4-Exp GGUF output mixer, packed vocabulary head and CPU generation integration. Open workflow__qwen4_gguf_prefix for decoder admission, feature__qwen4_ple_layer for shared mixer arithmetic, and feature__qwen4_tokenizer for the pinned tokenizer.",
       "status": "active",

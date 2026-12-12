@@ -2,6 +2,14 @@
 
 ## Current boundary
 
+The [Windows CPU and hybrid RTX 4090 profile](HYBRID.md) runs the two
+authenticated GGUF formats through 40 text blocks. Q4_K_M and GSQ-RCO
+each matched their own CPU logits and ordered routes across 512 positions.
+Both generated 32 tokens from a 480-token prompt with exact reset.
+CUDA handles shared projections, the output head, PLE hashing and short
+convolution. Routed experts and session caches stay on CPU.
+[Local qualification](D:/Compact_Evidence/candle/runs/qwen4-hybrid-20261211/verification.json).
+
 On Windows CPU, the pinned GSQ-RCO split runs all 40 text blocks with
 seven imported IQ formats. Candle authenticated 882 required tensor slots
 and checked 30 MTP spans. The qualified run measured 2.22 GiB peak working
@@ -34,7 +42,7 @@ The isolated [layer-11 QSA proof](#released-qsa-selection-limit) also
 matched ggml selection membership and decode output through 2,052 tokens.
 The published Q4_K_M CPU text path supports bounded prompt generation
 through the qwen4 example. [Text qualification](#bounded-gguf-cpu-prompt-to-answer).
-The [Q4_K_M CPU context profile](#windows-cpu-gguf-context-profile) reaches
+The earlier [Q4_K_M CPU context profile](#windows-cpu-gguf-context-profile) reaches
 256 positions on the tested host. The separate
 [GSQ-RCO parity profile](CPU_ADMISSION.md#bounded-windows-cpu-qualification)
 uses a 32-position limit. The 48-position GSQ-RCO and PTQ1_0 sidecar runs
@@ -52,9 +60,8 @@ CPU quality proof. With BF16 and GSQ-RCO sealed first, it preserved both
 fixed holdout labels and made all seven designated packed calls on shared
 token histories. The calibration control exercised eight cached decode
 steps with zero packed decode calls. [Sealed CPU results](#expert-103-sealed-cpu-quality).
-Windows CUDA encoder callers passed compile-only Clippy. CUDA runtime
-qualification remains on hold, and the Metal encoder check needs an
-Apple SDK host. [Local proof](D:/Compact_Evidence/candle/runs/qwen4-proof-repair-075eae8c-20261211/verification.json)
+BF16, persisted Q8 and PTQ1_0 sidecars retain their CPU scope. The
+separate Metal encoder compile check needs an Apple SDK host. [Local proof](D:/Compact_Evidence/candle/runs/qwen4-proof-repair-075eae8c-20261211/verification.json)
 
 ## Implemented
 
@@ -1498,3 +1505,4 @@ AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=record the bounded
 AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=record the successor census no-go and source authentication gate
 AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=record expert-103 packed CPU admission and the remaining quality gate
 AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=record the qualified expert-103 Windows CPU cohort
+AI-edited: 2026-12-11 | agent=Codex/root | task=qwen4-hybrid | change=distinguish paired 512-position GGUF qualification from the CPU sidecars

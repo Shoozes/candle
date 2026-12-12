@@ -30,6 +30,14 @@ pub struct GgufLayer {
 }
 
 impl GgufLayer {
+    #[cfg(feature = "cuda")]
+    pub(super) fn offload(
+        &mut self,
+        gpu: std::sync::Arc<super::gguf_hybrid::Hybrid>,
+    ) -> Result<()> {
+        self.layer.offload(gpu)
+    }
+
     /// Load weights from the same admitted file handles as the table.
     /// Authenticate the input files separately when checkpoint identity matters.
     pub fn open(

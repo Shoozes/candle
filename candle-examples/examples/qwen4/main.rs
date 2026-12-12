@@ -19,8 +19,11 @@ const GGUF_CHUNK_TOKENS: usize = 5;
 const GGUF_MAX_BYTES: usize = 5 * 1024 * 1024 * 1024;
 
 #[derive(Parser)]
-#[command(about = "Run bounded greedy Qwen4-35B-A3B text generation on CPU")]
+#[command(about = "Run bounded greedy Qwen4-35B-A3B text generation")]
 struct Args {
+    /// Hybrid CUDA offloads shared experts, PLE hash/convolution and the output head.
+    #[arg(long, default_value = "cpu", value_parser = ["cpu", "cuda"])]
+    device: String,
     /// Pinned directory containing all 33 Safetensors shards.
     #[arg(
         long,
@@ -265,6 +268,16 @@ fn run_generation(
 
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
+    if args.device == "cuda" {
+        anyhow::ensure!(
+            args.gguf_dir.is_some() && args.gguf_ptq1_expert.is_none(),
+            "Qwen4 hybrid CUDA requires a base GGUF without a PTQ1 sidecar"
+        );
+        anyhow::ensure!(
+            cfg!(feature = "cuda"),
+            "rebuild the qwen4 example with --features cuda"
+        );
+    }
     let start = Instant::now();
     let tokenizer = Tokenizer::load(
         &args.vocab,
@@ -343,6 +356,10 @@ fn main() -> anyhow::Result<()> {
         } else {
             gguf_text::Model::open_released(directory, gguf_limits)?
         };
+        #[cfg(feature = "cuda")]
+        if args.device == "cuda" {
+            gguf_model = gguf_model.into_hybrid_cuda(&candle::Device::new_cuda(0)?)?;
+        }
         gguf_plan = Some(gguf_model.memory_plan());
         gguf_startup_bytes = gguf_model.startup_read_bytes();
         gguf_ternary_identity = gguf_model.ternary_expert_identity();
@@ -355,6 +372,11 @@ fn main() -> anyhow::Result<()> {
         limit,
         record.as_mut().map(|(writer, _)| writer),
     )?;
+    #[cfg(feature = "cuda")]
+    let cuda_first = match &session {
+        Session::Gguf(inner) => inner.cuda_stats(),
+        _ => None,
+    };
     let replay = if args.verify_reset {
         let reset_started = Instant::now();
         session.reset()?;
@@ -376,6 +398,7 @@ fn main() -> anyhow::Result<()> {
         stage.publish(writer)?;
     }
     let mut report = json!({
+            "device": args.device,
             "text": text,
             "prompt_token_ids": input,
             "generated_token_ids": answer.tokens,
@@ -394,6 +417,10 @@ fn main() -> anyhow::Result<()> {
             "prefill_ms": first.timings.first(),
             "decode_step_ms": &first.timings[1..],
     });
+    #[cfg(feature = "cuda")]
+    if let (Some(stats), Session::Gguf(inner)) = (cuda_first, &session) {
+        report["cuda"] = json!({"first":stats, "total":inner.cuda_stats()});
+    }
     if !packed_layer_bytes.is_empty() {
         report["persisted_q8_layer_bytes"] = json!(packed_layer_bytes);
     }

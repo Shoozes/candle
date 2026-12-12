@@ -11,6 +11,7 @@ use super::{
 };
 use candle::quantized::{gguf_file::Value, GgmlDType, QTensor};
 use candle::{bail, DType, Error, Result, Tensor};
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -156,6 +157,13 @@ impl Expert {
 }
 
 impl Layer {
+    #[cfg(feature = "cuda")]
+    pub(super) fn offload_shared(&mut self, gpu: &Arc<super::gguf_hybrid::Hybrid>) -> Result<()> {
+        gpu.upload(&mut self.shared.gate, false)?;
+        gpu.upload(&mut self.shared.up, false)?;
+        gpu.upload(&mut self.shared.down, false)
+    }
+
     #[cfg(test)]
     pub(super) fn trace_mix(
         &self,
@@ -306,18 +314,32 @@ impl Layer {
         rows.try_reserve_exact(ids.len()).map_err(Error::wrap)?;
         for (token, (ids, weights)) in ids.iter().zip(&weights).enumerate() {
             let row = input.narrow(0, token, 1)?;
-            let mut contributions =
-                ids.iter()
-                    .zip(weights)
-                    .map(|(id, &weight)| -> Result<Tensor> {
-                        let expert = packed.get(id).ok_or_else(|| {
-                            Error::msg("qwen4 GGUF MoE: routed expert was not loaded")
-                        })?;
-                        let output = expert.forward(&row)?;
-                        ternary.dispatches +=
-                            usize::from(matches!(&expert.down, Projection::TernaryDown(_)));
-                        output * f64::from(weight)
-                    });
+            let contribution = |(&id, &weight): (&u32, &f32)| -> Result<(Tensor, usize)> {
+                let expert = packed
+                    .get(&id)
+                    .ok_or_else(|| Error::msg("qwen4 GGUF MoE: routed expert was not loaded"))?;
+                let output = (expert.forward(&row)? * f64::from(weight))?;
+                Ok((
+                    output,
+                    usize::from(matches!(&expert.down, Projection::TernaryDown(_))),
+                ))
+            };
+            // The IQ dot runs serially. Compute independent experts concurrently,
+            // then fold in route order to keep the CPU floating-point contract.
+            let results: Vec<_> =
+                if self.gate.dtype().is_imported_iq() && self.ternary_down.is_none() {
+                    ids.par_iter()
+                        .zip(weights.par_iter())
+                        .map(contribution)
+                        .collect()
+                } else {
+                    ids.iter().zip(weights).map(contribution).collect()
+                };
+            let mut contributions = results.into_iter().map(|item| {
+                let (output, dispatches) = item?;
+                ternary.dispatches += dispatches;
+                Ok::<_, Error>(output)
+            });
             let first = contributions
                 .next()
                 .ok_or_else(|| Error::msg("qwen4 GGUF MoE: no routed expert"))??;

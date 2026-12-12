@@ -327,8 +327,7 @@ impl State<'_> {
         Ok(rows)
     }
 
-    /// Stage the hash history so a downstream row read can still fail atomically.
-    pub(super) fn preview_chunk(&self, tokens: &[u32]) -> Result<(Vec<u64>, Self)> {
+    fn check_chunk(&self, tokens: &[u32]) -> Result<usize> {
         let layout = self.layout;
         if tokens.is_empty() || tokens.len() > layout.limits.max_chunk_tokens {
             bail!("qwen4 PLE: input token count is outside caller bounds")
@@ -346,6 +345,31 @@ impl State<'_> {
         if output_count > layout.limits.max_output_ids {
             bail!("qwen4 PLE: output ID count exceeds caller limit")
         }
+        Ok(output_count)
+    }
+
+    #[cfg(feature = "cuda")]
+    pub(super) fn preview_cuda(
+        &self,
+        tokens: &[u32],
+        gpu: &super::gguf_hybrid::Hybrid,
+    ) -> Result<(Vec<u64>, Self)> {
+        let count = self.check_chunk(tokens)?;
+        let layout = self.layout;
+        let (rows, history) = gpu.hash(
+            &layout.config,
+            &layout.constants,
+            &self.history,
+            tokens,
+            count,
+        )?;
+        Ok((rows, Self { layout, history }))
+    }
+
+    /// Stage the hash history so a downstream row read can still fail atomically.
+    pub(super) fn preview_chunk(&self, tokens: &[u32]) -> Result<(Vec<u64>, Self)> {
+        let output_count = self.check_chunk(tokens)?;
+        let layout = self.layout;
         let mut output = reserved(output_count)?;
         let mut history = reserved(self.history.len())?;
         history.extend_from_slice(&self.history);

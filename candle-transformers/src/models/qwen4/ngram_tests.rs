@@ -1,6 +1,36 @@
 use super::*;
 use serde_json::Value;
 
+#[cfg(feature = "cuda")]
+#[test]
+#[ignore = "requires a CUDA device"]
+fn hybrid_ple_golden() -> Result<()> {
+    let gpu = crate::models::qwen4::gguf_hybrid::Hybrid::new(&candle::Device::new_cuda(0)?)?;
+    let fixture = fixture();
+    let layout = layout(&fixture["layout"]);
+    for case in fixture["cases"].as_array().unwrap() {
+        let input = tokens(&case["input_ids"]);
+        let mut cpu = layout.new_state()?;
+        let mut cuda = layout.new_state()?;
+        for width in [1, 3, 5] {
+            cpu.reset();
+            cuda.reset();
+            let mut rows = vec![];
+            for chunk in input.chunks(width) {
+                assert!(cuda.preview_cuda(&[u32::MAX], &gpu).is_err());
+                let (actual, next) = cuda.preview_cuda(chunk, &gpu)?;
+                assert_eq!(actual, cpu.hash_chunk(chunk)?);
+                rows.extend(actual);
+                cuda = next;
+                assert_eq!(cuda.history(), cpu.history());
+            }
+            assert_eq!(rows, flattened(&case["expected_ids"]));
+        }
+    }
+    assert!(gpu.snapshot().hashes > 0);
+    Ok(())
+}
+
 fn fixture() -> Value {
     serde_json::from_str(include_str!(
         "../../../../tests/fixtures/qwen4/ngram-golden.json"

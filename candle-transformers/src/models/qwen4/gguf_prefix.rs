@@ -94,6 +94,18 @@ impl MixerState<'_> {
 }
 
 impl Prefix {
+    #[cfg(feature = "cuda")]
+    pub(super) fn offload(
+        &mut self,
+        gpu: &std::sync::Arc<super::gguf_hybrid::Hybrid>,
+    ) -> Result<()> {
+        self.experts.offload_shared(gpu)?;
+        for block in &mut self.following {
+            block.experts.offload_shared(gpu)?;
+        }
+        self.ple.offload(gpu.clone())
+    }
+
     /// Open the first complete decoder block followed by PLE at zero-based layer 1.
     /// Use this path-based constructor when the caller already controls file integrity.
     pub fn open(

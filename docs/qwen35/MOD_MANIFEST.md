@@ -2,7 +2,7 @@
 
 This overlay owns Candle-side Qwen3.5-family GGUF text and the pinned
 Qwen3.8 image path. The maintained Q8 product default and EdgeSymbio adoption
-are tracked separately. It also owns the Qwen4 CPU decoder, PLE and their
+are tracked separately. It also owns the Qwen4 CPU and hybrid GGUF decoder, PLE and their
 replay fixtures. See
 [Qwen4 status](../qwen4/STATUS.md).
 
@@ -73,6 +73,14 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 - `tests/fixtures/qwen35_codename_b/reference.json`
 
 ## Qwen4 additions
+
+- `candle-kernels/src/qwen4.cu`
+- `candle-transformers/src/models/qwen4/gguf_hybrid.rs`
+- `candle-transformers/src/models/qwen4/gguf_hybrid_tests.rs`
+- `candle-transformers/src/models/qwen4/gguf_profile_tests.rs`
+- `docs/qwen4/HYBRID.md`
+- `tools/qwen4/verify_hybrid.py`
+- `tools/qwen4/test_verify_hybrid.py`
 
 - `candle-transformers/src/models/qwen4/gguf_decode_route_probe.rs`
 - `candle-transformers/src/models/qwen4/gguf_ternary.rs`
@@ -207,6 +215,7 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 
 - `.gitattributes`
 - `candle-kernels/src/ffi.rs`
+- `candle-kernels/src/lib.rs`
 - `candle-kernels/src/quantized.cu`
 - `candle-transformers/src/models/mod.rs`
 - `docs/FORK_OVERLAYS.md`
@@ -223,3 +232,4 @@ The Qwen example uses the Pillow RGB resizer from `candle-vlm::image`.
 AI-edited: 2026-12-05T22:50:20-05:00 | agent=Codex/root | task=docs | change=bind the exact GGUF CPU session proof and replay
 AI-edited: 2026-12-07 | agent=Codex/root | task=closeout | change=register the Qwen4 IQ storage and GSQ-RCO CPU session
 AI-edited: 2026-12-10 | agent=Codex/root | task=closeout | change=register the pinned Qwen4 PTQ1 CPU and grading sources
+AI-edited: 2026-12-11 | agent=Codex/root | task=qwen4-hybrid | change=register the Qwen4 hybrid path and shared CUDA module registry

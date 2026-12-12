@@ -36,6 +36,8 @@ pub struct Layer {
     conv_f32: Tensor,
     conv_input_dtype: DType,
     gguf_reductions: bool,
+    #[cfg(feature = "cuda")]
+    gpu: Option<std::sync::Arc<super::gguf_hybrid::Hybrid>>,
     kernel: usize,
 }
 
@@ -73,6 +75,18 @@ impl Snapshot<'_> {
 }
 
 impl Layer {
+    #[cfg(feature = "cuda")]
+    pub(super) fn offload(
+        &mut self,
+        gpu: std::sync::Arc<super::gguf_hybrid::Hybrid>,
+    ) -> Result<()> {
+        if !self.gguf_reductions || self.kernel >= GGUF_BF16_STEP {
+            candle::bail!("qwen4 CUDA: expected short GGUF PLE convolution")
+        }
+        self.gpu = Some(gpu);
+        Ok(())
+    }
+
     pub fn new(streams: usize, hidden: usize, epsilon: f64, weights: Weights) -> Result<Self> {
         Self::build(streams, hidden, epsilon, weights, false)
     }
@@ -141,6 +155,8 @@ impl Layer {
             conv_f32: weights.conv.to_dtype(DType::F32)?,
             conv_input_dtype: DType::F32,
             gguf_reductions: false,
+            #[cfg(feature = "cuda")]
+            gpu: None,
         })
     }
 
@@ -165,6 +181,8 @@ impl Layer {
             // ggml's BF16-weight dot converts the im2col input to BF16.
             conv_input_dtype: DType::BF16,
             gguf_reductions: true,
+            #[cfg(feature = "cuda")]
+            gpu: None,
         })
     }
 
@@ -268,6 +286,12 @@ impl<'layout, R> State<'_, 'layout, R> {
         let g = layer.geometry;
         let count = tokens.len();
         g.check(hidden, &[count, g.channels], "PLE hidden input")?;
+        #[cfg(feature = "cuda")]
+        let (ids, next_hash) = match &layer.gpu {
+            Some(gpu) => self.hash.preview_cuda(tokens, gpu)?,
+            None => self.hash.preview_chunk(tokens)?,
+        };
+        #[cfg(not(feature = "cuda"))]
         let (ids, next_hash) = self.hash.preview_chunk(tokens)?;
         let embeddings = read(
             &mut self.reader,
@@ -314,7 +338,15 @@ impl<'layout, R> State<'_, 'layout, R> {
             .to_dtype(layer.conv_input_dtype)?
             .to_dtype(DType::F32)?;
         let conv = if layer.gguf_reductions && layer.kernel < GGUF_BF16_STEP {
-            gguf_short_conv(&input, &layer.conv_f32, self.context, self.dilation)?
+            let cpu = || gguf_short_conv(&input, &layer.conv_f32, self.context, self.dilation);
+            #[cfg(feature = "cuda")]
+            let result = match &layer.gpu {
+                Some(gpu) => gpu.conv(&input, &layer.conv_f32, self.context, self.dilation),
+                None => cpu(),
+            };
+            #[cfg(not(feature = "cuda"))]
+            let result = cpu();
+            result?
         } else {
             input.conv1d(&layer.conv_f32, 0, 1, self.dilation, g.channels)?
         }
@@ -337,7 +369,7 @@ impl<'layout, R> State<'_, 'layout, R> {
     }
 }
 
-fn gguf_short_conv(
+pub(super) fn gguf_short_conv(
     input: &Tensor,
     weights: &Tensor,
     history: usize,

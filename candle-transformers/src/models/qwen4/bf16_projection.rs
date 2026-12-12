@@ -18,6 +18,8 @@ pub(super) enum Projection {
     Matmul(Tensor),
     BlockedBf16(Tensor),
     Gguf(QMatMul),
+    #[cfg(feature = "cuda")]
+    Cuda(QMatMul, std::sync::Arc<super::gguf_hybrid::Hybrid>, bool),
     GgufBf16(Tensor),
     TernaryDown(std::sync::Arc<QTensor>),
 }
@@ -49,6 +51,8 @@ impl Projection {
 
     pub(super) fn forward(&self, input: &Tensor) -> Result<Tensor> {
         match self {
+            #[cfg(feature = "cuda")]
+            Self::Cuda(weight, gpu, head) => gpu.project(weight, *head, input),
             Self::Matmul(weight) => linear(input, weight),
             Self::BlockedBf16(weight) if input.track_op() => {
                 linear(input, &weight.to_dtype(DType::F32)?.t()?)

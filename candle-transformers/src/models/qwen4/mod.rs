@@ -8,6 +8,8 @@ pub mod config;
 pub mod gdn;
 pub mod gguf_gdn;
 mod gguf_gsq_rco;
+#[cfg(feature = "cuda")]
+mod gguf_hybrid;
 pub mod gguf_mixed;
 mod gguf_moe;
 pub mod gguf_ple_rows;

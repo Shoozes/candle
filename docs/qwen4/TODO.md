@@ -13,12 +13,6 @@ is audited. Keep `501c574c` as the frozen baseline and use the pinned
 attention oracle and blinded scoring rule. Count only faults that
 survive the starting suite as new coverage.
 
-### CUDA qualification remains on hold
-
-After approval, qualify PLE hash/history and one gate/convolution component
-on the RTX 4090. Require exact integer state, matching CPU inputs, chunking,
-reset, refusal and continuation, with measured transfers and peak VRAM.
-
 ### Metal encoder compile check
 
 Use an Apple SDK host to run
@@ -50,3 +44,4 @@ AI-edited: 2026-12-11 | agent=Codex/root | task=cleanup | change=state the bound
 AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=close the copy screen and keep the two fixed hits while seeking a disjoint control
 AI-edited: 2026-12-10 | agent=Codex/root | task=closeout | change=close the CPU routing diagnostic and retain the content-token gate
 AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=retire the completed expert-103 CPU quality item
+AI-edited: 2026-12-11 | agent=Codex/root | task=qwen4-hybrid | change=retire the verified hybrid GGUF and PLE gate

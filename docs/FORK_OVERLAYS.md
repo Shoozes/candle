@@ -225,6 +225,7 @@ must pass both affected focused gates plus the repository-wide overlay gate.
 - `CHANGELOG.md`
 - `candle-kernels/build.rs`
 - `candle-kernels/src/ffi.rs`
+- `candle-kernels/src/lib.rs`
 - `candle-kernels/src/mmvq_gguf.cu`
 - `candle-kernels/src/quantized.cu`
 - `candle-examples/Cargo.toml`
@@ -321,3 +322,4 @@ AI-edited: 2026-11-10 | agent=Codex/root | task=lfm2-moe | change=register indep
 AI-edited: 2026-11-17 | agent=Codex/root | task=moe-cuda-shortconv | change=bind the crossed replay and Q4_K activation sum correction
 AI-edited: 2026-11-18 | agent=Codex/root | task=moe-candle-qualification | change=align the overlay registry with the frozen CPU and CUDA result
 AI-edited: 2026-12-02 | agent=Codex/root | task=qad-q2-shortconv-publish | change=publish the scoped CUDA repair and exact packet preparation
+AI-edited: 2026-12-11 | agent=Codex/root | task=qwen4-hybrid | change=register the Qwen4 hybrid path and shared CUDA module registry

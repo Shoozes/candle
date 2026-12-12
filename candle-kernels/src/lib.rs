@@ -17,9 +17,10 @@ pub enum Id {
     Ternary,
     Unary,
     NativeQ8F32,
+    Qwen4,
 }
 
-pub const ALL_IDS: [Id; 12] = [
+pub const ALL_IDS: [Id; 13] = [
     Id::Affine,
     Id::Binary,
     Id::Cast,
@@ -32,6 +33,7 @@ pub const ALL_IDS: [Id; 12] = [
     Id::Ternary,
     Id::Unary,
     Id::NativeQ8F32,
+    Id::Qwen4,
 ];
 
 pub struct Module {
@@ -77,6 +79,7 @@ mdl!(FILL, Fill);
 mdl!(INDEXING, Indexing);
 mdl!(NATIVE_Q8_F32, NativeQ8F32);
 mdl!(QUANTIZED, Quantized);
+mdl!(QWEN4, Qwen4);
 mdl!(REDUCE, Reduce);
 mdl!(SORT, Sort);
 mdl!(TERNARY, Ternary);

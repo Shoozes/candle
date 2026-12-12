@@ -1,4 +1,7 @@
-//! Authenticated Qwen4-Exp GGUF text generation on CPU.
+//! Authenticated Qwen4-Exp GGUF text generation on CPU or hybrid CUDA.
+
+#[cfg(feature = "cuda")]
+pub use super::gguf_hybrid::CudaStats;
 
 pub use super::gguf_ternary::Ptq1ExpertProfile;
 use super::{
@@ -76,6 +79,19 @@ pub struct Model {
 }
 
 impl Model {
+    /// Move shared experts, the vocabulary projection and PLE hash/convolution
+    /// to CUDA. Routed experts and session caches remain on the CPU.
+    #[cfg(feature = "cuda")]
+    pub fn into_hybrid_cuda(mut self, device: &candle::Device) -> Result<Self> {
+        if self.ternary_identity.is_some() || self.limits.max_chunk_tokens > u16::MAX as usize {
+            bail!("qwen4 CUDA: requires a base GGUF profile and chunks of at most 65535 tokens")
+        }
+        let gpu = super::gguf_hybrid::Hybrid::new(device)?;
+        self.prefix.offload(&gpu)?;
+        gpu.upload(&mut self.head.output, true)?;
+        Ok(self)
+    }
+
     /// Load the pinned Q4_K_M text split with the decoder and final head under one budget.
     pub fn open_released(directory: &Path, limits: Limits) -> Result<Self> {
         Self::check_limits(limits)?;
@@ -357,6 +373,15 @@ pub struct GenerationStats {
 }
 
 impl Session<'_> {
+    /// Cumulative model dispatch counters, including warm replays.
+    #[cfg(feature = "cuda")]
+    pub fn cuda_stats(&self) -> Option<CudaStats> {
+        match &self.head.output {
+            Projection::Cuda(_, gpu, _) => Some(gpu.snapshot()),
+            _ => None,
+        }
+    }
+
     pub fn position(&self) -> usize {
         self.decoder.position()
     }
