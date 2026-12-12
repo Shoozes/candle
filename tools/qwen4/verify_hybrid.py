@@ -38,7 +38,7 @@ def text_geometry():
     return json_value(fixture.read_bytes())["text_config"]
 
 
-def expected_dispatch(profile, rows, chunks, *, decisions=None):
+def expected_dispatch(profile, rows, chunks, *, decisions=None, shared_gate_up=False):
     """Count decoder work independently from head work and one-time weight upload."""
     cfg = text_geometry()
     layers, hidden = cfg["num_hidden_layers"], cfg["hidden_size"]
@@ -58,9 +58,13 @@ def expected_dispatch(profile, rows, chunks, *, decisions=None):
     up += 4 * channels * (rows + chunks * ((taps - 1) * order + taps))
     up += 4 * (rows + chunks * (order - 1)) + 8 * chunks * (order + 2 * ple_heads)
     down += 4 * (rows * channels + chunks * (order - 1)) + 8 * rows * ple_heads
-    return dict(hashes=chunks, convolutions=chunks, shared_projections=3 * layers * chunks,
-                q8_heads=head_calls if q4 else 0, q6_heads=0 if q4 else head_calls,
-                resident_packed_bytes=packed, upload_bytes=packed + up, download_bytes=down)
+    result = dict(hashes=chunks, convolutions=chunks, shared_projections=3 * layers * chunks,
+                  q8_heads=head_calls if q4 else 0, q6_heads=0 if q4 else head_calls,
+                  resident_packed_bytes=packed, upload_bytes=packed + up, download_bytes=down)
+    if shared_gate_up:
+        result["shared_gate_up_uploads"] = layers * chunks
+        result["upload_bytes"] -= 4 * rows * layers * hidden
+    return result
 
 
 def nonnegative(value):
@@ -128,7 +132,7 @@ def check_cache(cache, reads, prompt, steps):
             "inconsistent expert cache requests")
 
 
-def check_backend(capture, device, profile, tokens):
+def check_backend(capture, device, profile, tokens, *, require_shared_gate_up=False):
     require(device in ("cpu", "cuda") and capture["device"] == device, "wrong backend")
     prompt = capture.get("prompt_token_ids")
     require(isinstance(prompt, list) and prompt and all(type(i) is int and 0 <= i < VOCAB for i in prompt),
@@ -154,21 +158,29 @@ def check_backend(capture, device, profile, tokens):
     if device == "cpu":
         require("cuda" not in capture, "unexpected GPU activity")
         return
-    require(isinstance(capture.get("cuda"), dict), "missing CUDA dispatch")
+    dispatch = capture.get("cuda")
+    require(isinstance(dispatch, dict), "missing CUDA dispatch")
+    first, total = dispatch.get("first"), dispatch.get("total")
+    require(isinstance(first, dict) and isinstance(total, dict), "incomplete CUDA dispatch")
+    shared_gate_up = "shared_gate_up_uploads" in first
+    require(shared_gate_up == ("shared_gate_up_uploads" in total), "incomplete shared gate/up counters")
+    require(shared_gate_up or not require_shared_gate_up, "missing shared gate/up upload count")
     for phase, runs in (("first", 1), ("total", 2)):
         expected = expected_dispatch(profile, rows * runs, chunks * runs,
-                                     decisions=decisions * runs if decision_only else None)
-        check_counts(capture["cuda"].get(phase), expected, phase)
+                                     decisions=decisions * runs if decision_only else None,
+                                     shared_gate_up=shared_gate_up)
+        check_counts(dispatch[phase], expected, phase)
 
 
-def check_pair(cpu, cuda, profile, context, budget, tokens, *, require_output_projection=False):
+def check_pair(cpu, cuda, profile, context, budget, tokens, *,
+               require_output_projection=False, require_shared_gate_up=False):
     require(1 <= budget <= 32 and 1 <= context <= 512, "invalid practical range")
     expected_ids = None
     reports = []
     for stem, device in [(cpu, "cpu"), (cuda, "cuda")]:
         log = read_bounded(stem.with_suffix(".log"), METADATA_BYTES)
         capture, = [json_value(line) for line in log.splitlines() if line.startswith(b"{")]
-        check_backend(capture, device, profile, tokens)
+        check_backend(capture, device, profile, tokens, require_shared_gate_up=require_shared_gate_up)
         measurements = capture["gguf_profile"]
         require("expert_cache" not in measurements, "paired comparison requires the CPU expert cache off")
         require(not require_output_projection or "output_projection" in measurements,
@@ -218,7 +230,10 @@ if __name__ == "__main__":
     parser.add_argument("--budget", type=int, required=True)
     parser.add_argument("--require-output-projection", action="store_true",
                         help="Require projection counters on both captures for current builds")
+    parser.add_argument("--require-shared-gate-up", action="store_true",
+                        help="Require the shared CUDA input upload counters")
     args = parser.parse_args()
     print(json.dumps(check_pair(args.cpu, args.cuda, args.profile, args.context, args.budget,
                                 vocabulary(args.vocab, args.config),
-                                require_output_projection=args.require_output_projection), sort_keys=True))
+                                require_output_projection=args.require_output_projection,
+                                require_shared_gate_up=args.require_shared_gate_up), sort_keys=True))

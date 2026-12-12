@@ -329,6 +329,7 @@ fn bounded_profile() -> Result<()> {
         assert_eq!(heads, full_chunks + 2);
         assert_eq!(stats.q8_heads, if gsq { 0 } else { heads });
         assert_eq!(stats.shared_projections, chunks * 3 * LAYERS as u64);
+        assert_eq!(stats.shared_gate_up_uploads, chunks * LAYERS as u64);
         assert_eq!(stats.hashes, chunks);
         assert_eq!(stats.convolutions, chunks);
         println!("dispatch={stats:?}");

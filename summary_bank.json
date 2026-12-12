@@ -1251,7 +1251,7 @@
       ]
     },
     "feature__qwen4": {
-      "description": "Qwen4-35B-A3B status, pinned metadata and PLE foundation. Use workflow__qwen4_upstream for reference sources and workflow__qwen4_gguf_mixed_cpu for mixed-format admission.",
+      "description": "Qwen4-35B-A3B queue, status, pinned metadata and PLE foundation. Open workflow__qwen4_hybrid for the Windows CUDA implementation and tests, workflow__qwen4_upstream for references, and workflow__qwen4_gguf_mixed_cpu for the mixed-format inventory.",
       "status": "active",
       "paths": [
         "candle-transformers/src/models/qwen4/mod.rs",
@@ -1537,7 +1537,7 @@
       ]
     },
     "workflow__qwen4_hybrid": {
-      "description": "Qwen4 GGUF CPU and hybrid RTX 4090 generation, projection counters, transfers and paired replay. Follow workflow__qwen4_gguf_text for serial generation, workflow__qwen4_compression_eval for eval_packet.py and workflow__qwen4_gguf_prefix for expert reuse. See bf16_projection.rs in feature__qwen4_moe for backend dispatch.",
+      "description": "Qwen4 shared gate/up uploads and Windows hybrid GGUF regression. Open feature__qwen4 for the queue, feature__qwen4_moe for bf16_projection.rs dispatch, workflow__qwen4_gguf_prefix for expert reads and the opt-in cache, and workflow__qwen4_compression_eval for eval_packet.py.",
       "status": "active",
       "paths": [
         "docs/qwen4/HYBRID.md",
@@ -1547,13 +1547,12 @@
         "candle-transformers/src/models/qwen4/gguf_hybrid.rs",
         "candle-transformers/src/models/qwen4/gguf_hybrid_tests.rs",
         "candle-transformers/src/models/qwen4/gguf_profile_tests.rs",
-        "candle-transformers/src/models/qwen4/gguf_expert_cache.rs",
         "candle-transformers/src/models/qwen4/gguf_prefix.rs",
         "candle-transformers/src/models/qwen4/gguf_moe.rs",
         "candle-transformers/src/models/qwen4/ple.rs",
         "candle-transformers/src/models/qwen4/ngram.rs",
+        "candle-transformers/src/models/qwen4/ngram_tests.rs",
         "candle-kernels/src/qwen4.cu",
-        "candle-transformers/src/models/qwen4/gguf_weight.rs",
         "tests/fixtures/qwen4/checkpoint-config.json",
         "tools/qwen4/verify_hybrid.py",
         "tools/qwen4/test_verify_hybrid.py"

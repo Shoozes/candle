@@ -8,7 +8,7 @@ use candle::cuda::{
     kernels,
 };
 use candle::quantized::{GgmlDType, QMatMul, QStorage, QTensor};
-use candle::{bail, DType, Device, Error, Result, Tensor};
+use candle::{bail, CpuStorage, DType, Device, Error, Result, Storage, Tensor};
 use std::sync::{Arc, Mutex};
 
 /// Completed GPU work, including any discarded chunk and reset replay.
@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 pub struct CudaStats {
     pub resident_packed_bytes: usize,
     pub shared_projections: u64,
+    pub shared_gate_up_uploads: u64,
     pub q8_heads: u64,
     pub q6_heads: u64,
     pub hashes: u64,
@@ -77,7 +78,7 @@ impl Hybrid {
         Ok(())
     }
 
-    pub(super) fn project(&self, weight: &QMatMul, head: bool, xs: &Tensor) -> Result<Tensor> {
+    fn projection_weight<'a>(weight: &'a QMatMul, xs: &Tensor) -> Result<&'a QTensor> {
         let QMatMul::QTensor(packed) = weight else {
             bail!("qwen4 CUDA: expected packed weights")
         };
@@ -90,6 +91,54 @@ impl Hybrid {
         {
             bail!("qwen4 CUDA: invalid CPU projection input")
         }
+        Ok(packed)
+    }
+
+    fn compact_cpu_input(xs: &Tensor) -> Result<Tensor> {
+        let compact = {
+            let (storage, layout) = xs.storage_and_layout();
+            let Storage::Cpu(CpuStorage::F32(values)) = &*storage else {
+                bail!("qwen4 CUDA: expected F32 CPU storage");
+            };
+            layout.contiguous_offsets() == Some((0, values.len()))
+        };
+        if compact {
+            Ok(xs.clone())
+        } else {
+            // A contiguous view can still name only a slice of its storage.
+            xs.force_contiguous()
+        }
+    }
+
+    pub(super) fn project_shared_gate_up(
+        &self,
+        gate: &QMatMul,
+        up: &QMatMul,
+        xs: &Tensor,
+    ) -> Result<(Tensor, Tensor)> {
+        for weight in [gate, up] {
+            if Self::projection_weight(weight, xs)?.dtype() != GgmlDType::Q8_0 {
+                bail!("qwen4 CUDA: shared gate/up requires Q8_0");
+            }
+        }
+        let input = Self::compact_cpu_input(xs)?.to_device(&self.device)?;
+        self.update(|s| {
+            s.shared_gate_up_uploads += 1;
+            s.upload_bytes += input.elem_count() as u64 * 4;
+        });
+        let project = |weight: &QMatMul| -> Result<Tensor> {
+            let out = weight.forward_ggml_q8_0(&input)?.to_device(&Device::Cpu)?;
+            self.update(|s| {
+                s.shared_projections += 1;
+                s.download_bytes += out.elem_count() as u64 * 4;
+            });
+            Ok(out)
+        };
+        Ok((project(gate)?, project(up)?))
+    }
+
+    pub(super) fn project(&self, weight: &QMatMul, head: bool, xs: &Tensor) -> Result<Tensor> {
+        let packed = Self::projection_weight(weight, xs)?;
         let q6 = packed.dtype() == GgmlDType::Q6K;
         let out = if q6 {
             self.q6_head(packed, xs)?

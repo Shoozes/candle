@@ -8,7 +8,7 @@ the [status](STATUS.md) states which Candle behavior is actually qualified.
 | Finding | Context and evidence | Consequence / retained test |
 | --- | --- | --- |
 | Identical CUDA results depend on reduction order | [Hybrid profile](HYBRID.md) on Windows SM 89 uses rounded F32 products and an ordered F64 sum for short PLE convolution. Q6_K needs the CPU Q8_K tie rule and eight-lane correction and FMA order. | Run both CUDA component tests and compare all logit and route bytes on both released profiles after kernel changes. |
-| Shared expert transfers and routed reads have different costs | Every forward uploads the shared gate and up inputs separately and downloads a full vocabulary row per position. CPU reads only selected packed experts. | Measure each separately. Reuse one gate/up upload and keep immutable PLE inputs resident before attempting a larger offload. Retain the 5 GiB Job and ordered routing checks. |
+| Shared expert transfers and routed reads have different costs | The [qualified 480+32 profile](HYBRID.md#decision-only-hybrid-candidate) projects 32 vocabulary rows during generation and retains all rows for direct traces. The [local shared gate/up candidate](HYBRID.md#shared-gateup-input-upload) uploads their common CPU input once per pair while routed experts stay on CPU. | Preserve bit-exact gate/up outputs, ordered routes and the verified transfer counts. Measure prefill and decode separately. |
 | Hash constants require exact I64 | All 35 values were read from the pinned checkpoint; derived helper values match | Never route them through F32. Fixture includes a deliberately wrong F32-cast control |
 | PLE EOS differs from generation-stop inventory | Text config hash EOS is 248044; generation may also stop on 248046 | Current EOS sees preceding history; only later tokens reset. Test both IDs, consecutive EOS, split chunks and explicit reset |
 | PLE layer IDs are one-indexed | Checkpoint `[2]` maps to decoder index1, PLE ordinal0 | Ordinal affects constants; retain hypothetical ordinal1 negative control |
@@ -160,5 +160,4 @@ artifacts out of the source tree and link their exact receipts from status.
 Do not replace a historical receipt with a later source label.
 
 ---
-AI-edited: 2026-12-05T04:03:49-05:00 | agent=Codex/root | task=qwen4-cpu-parity | change=record the sealed six-token CPU gate
-AI-edited: 2026-12-11 | agent=Codex/root | task=qwen4-hybrid | change=retain the ordered GGUF reductions and measured optimization targets
+AI-edited: 2026-12-12T04:19:21-05:00 | agent=Codex/root | task=docs | change=record the qualified shared gate and up upload

@@ -228,8 +228,7 @@ impl Expert {
         input: &Tensor,
         mut observe: impl FnMut(&'static str, &Tensor),
     ) -> Result<Tensor> {
-        let gate = self.gate.forward(input)?;
-        let up = self.up.forward(input)?;
+        let (gate, up) = self.project_gate_up(input)?;
         observe("gate", &gate);
         observe("up", &up);
         let gated = ((self.activate)(&gate)? * up)?;
@@ -237,6 +236,20 @@ impl Expert {
         let down = self.down.forward(&gated)?;
         observe("down", &down);
         Ok(down)
+    }
+
+    fn project_gate_up(&self, input: &Tensor) -> Result<(Tensor, Tensor)> {
+        #[cfg(feature = "cuda")]
+        if let (Projection::Cuda(gate, gpu, false), Projection::Cuda(up, up_gpu, false)) =
+            (&self.gate, &self.up)
+        {
+            if !Arc::ptr_eq(gpu, up_gpu) {
+                candle::bail!("qwen4 CUDA: shared gate/up uses different backends");
+            }
+            return gpu.project_shared_gate_up(gate, up, input);
+        }
+
+        Ok((self.gate.forward(input)?, self.up.forward(input)?))
     }
 }
 

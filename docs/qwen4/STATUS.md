@@ -10,13 +10,21 @@ CUDA handles shared projections, the output head, PLE hashing and short
 convolution. Routed experts and session caches stay on CPU.
 [Local qualification](D:/Compact_Evidence/candle/runs/qwen4-hybrid-20261211/verification.json).
 
-The local [CPU generation update](HYBRID.md#decision-only-cpu-vocabulary-projection)
-projects 32 decision rows for 480+32 on both GGUFs. Direct traces retain
-every row. The [1 GiB Q4_K_M expert cache](HYBRID.md#q4_k_m-cpu-expert-cache)
-is opt-in. The measured hybrid baseline projected full chunks. The local
-[decision-only candidate](HYBRID.md#decision-only-hybrid-candidate) has CPU
-and model-free evidence. Its [RTX 4090 gate](TODO.md#gguf-optimization)
-remains open.
+The [decision-only projection](HYBRID.md#decision-only-hybrid-candidate)
+at `3f05d669` passed on the RTX 4090 for both GGUFs. Each 480+32 run
+matched the clean CPU logits and generated IDs exactly, projected 32 rows
+per pass, reset exactly and released VRAM. Full traces retain all 512 rows.
+The [1 GiB Q4_K_M expert cache](HYBRID.md#q4_k_m-cpu-expert-cache)
+is opt-in and was off for both paired runs.
+[RTX 4090 qualification](D:/Compact_Evidence/candle/runs/qwen4-decision-projection-4090-3f05d669-20261212/verification.json).
+
+[Repeated timing](HYBRID.md#repeated-cpu-and-hybrid-timing) records three
+paired observations per GGUF at `3f05d669` with the expert cache off.
+
+The local [shared gate/up candidate](HYBRID.md#shared-gateup-input-upload)
+saved 167,444,480 upload bytes per 480+32 pass for each GGUF on the RTX
+4090. It preserved exact logits and ordered routes, reset and released
+its Jobs and device allocations. [Candidate proof](D:/Compact_Evidence/candle/runs/qwen4-gate-up-3f05d669-20261212/verification.json).
 
 On Windows CPU, the pinned GSQ-RCO split runs all 40 text blocks with
 seven imported IQ formats. Candle authenticated 882 required tensor slots
@@ -1516,3 +1524,6 @@ AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=record the qualifi
 AI-edited: 2026-12-11 | agent=Codex/root | task=qwen4-hybrid | change=distinguish paired 512-position GGUF qualification from the CPU sidecars
 AI-edited: 2026-12-11 | agent=Codex/root | task=cleanup | change=separate local CPU projection and cache proof from hybrid qualification
 AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=distinguish the CPU-tested GGUF candidate from earlier device results
+AI-edited: 2026-12-12 | agent=Codex/root | task=work | change=record RTX 4090 decision-only projection proof
+AI-edited: 2026-12-12 | agent=Codex/root | task=work | change=record paired Qwen4 Windows timings
+AI-edited: 2026-12-12 | agent=Codex/root | task=work | change=close GSQ-RCO paired timing

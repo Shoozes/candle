@@ -178,6 +178,41 @@ class HybridProof(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, f"{phase} {key}"):
                             check.check_backend(data, "cuda", mode, {1: "é".encode()})
 
+    def test_shared_uploads_require_both_phases_and_real_byte_savings(self):
+        path = self.root / "cuda.log"
+        data = json.loads(path.read_text())
+        self.verify()
+        with self.assertRaisesRegex(ValueError, "missing shared gate/up"):
+            self.verify(require_shared_gate_up=True)
+        for phase, passes in (("first", 1), ("total", 2)):
+            data["cuda"][phase]["shared_gate_up_uploads"] = 40 * passes
+            data["cuda"][phase]["upload_bytes"] -= 2 * 2048 * 40 * 4 * passes
+        path.write_text(json.dumps(data))
+        self.assertEqual(self.verify(require_shared_gate_up=True)["cuda"]["shared_gate_up_uploads"], 40)
+
+        for phase, field in (("first", "upload_bytes"), ("total", "shared_gate_up_uploads")):
+            counters = data["cuda"][phase]
+            with patch.dict(counters, {field: counters[field] + 1}):
+                path.write_text(json.dumps(data))
+                with self.assertRaisesRegex(ValueError, f"{phase} {field}"):
+                    self.verify(require_shared_gate_up=True)
+        del data["cuda"]["total"]["shared_gate_up_uploads"]
+        path.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "incomplete shared gate/up"):
+            self.verify()
+
+    def test_shared_upload_targets_for_480_plus_32(self):
+        for profile, first, total in (("q4", 954488540, 1234939320), ("gsq", 831321820, 1111772600)):
+            for runs, expected in ((1, first), (2, total)):
+                optimized = check.expected_dispatch(profile, 511 * runs, 127 * runs,
+                                                    decisions=32 * runs, shared_gate_up=True)
+                old = check.expected_dispatch(profile, 511 * runs, 127 * runs, decisions=32 * runs)
+                self.assertEqual(optimized["upload_bytes"], expected)
+                self.assertEqual(optimized["shared_gate_up_uploads"], 5080 * runs)
+                self.assertEqual(old["upload_bytes"] - optimized["upload_bytes"], 167444480 * runs)
+                self.assertEqual(optimized["download_bytes"], old["download_bytes"])
+                self.assertEqual(optimized["shared_projections"], old["shared_projections"])
+
     def test_requires_complete_first_and_reset_measurements(self):
         for device in ("cpu", "cuda"):
             path = self.root / (device + ".log")

@@ -201,7 +201,15 @@ digest, and 32 frozen decision rows after 480 prompt tokens. Reset,
 observer refusal and the position-513 guard passed. For paired replay
 use the `optimized-q4` and `optimized-gsq` stems in that directory.
 The 480+32 Windows Jobs peaked at 3.12 and 2.26 GiB respectively.
-The candidate still needs fresh RTX 4090 qualification.
+The [RTX 4090 qualification](D:/Compact_Evidence/candle/runs/qwen4-decision-projection-4090-3f05d669-20261212/verification.json) at `3f05d669` reproduced
+the full 512-position trace and the 480+32 decision logits for each
+format. Both runs reset exactly and released their Windows Job and GPU
+allocations. The expert cache was off.
+
+| Profile | CUDA Job peak (GiB) | Free VRAM before / minimum / after (MiB) |
+| --- | ---: | ---: |
+| Q4_K_M | 3.90 | 23,156 / 22,008 / 23,148 |
+| GSQ-RCO | 3.03 | 23,150 / 22,065 / 23,160 |
 
 For the scoped publication build, use the [clean CPU replay](D:/Compact_Evidence/candle/runs/qwen4-gguf-optimization-publish-064f5dc0-20261211/clean-proof.json).
 It excludes unrelated local changes to shared quantization code.
@@ -212,7 +220,7 @@ For 480+32, expect 127 decoder chunks, 15,240 shared projections, 127
 PLE hashes and convolutions, and 32 one-row head calls per pass. The
 expected input saving is 3,923,968 bytes. The expected readback saving
 is 475,781,120 bytes. Totals below include one weight upload even after
-reset. Treat them as test targets until measured on the device.
+reset. Both RTX 4090 runs at `3f05d669` matched these totals.
 
 | Profile | First upload bytes | Cumulative upload bytes | First download bytes | Cumulative download bytes |
 | --- | ---: | ---: | ---: | ---: |
@@ -223,6 +231,64 @@ The forced 512-position trace keeps 128 full head calls. The short control
 also checks that a refused sixth-token decision leaves five committed
 positions. Completed device work includes the refused decision. Committed
 session counters exclude it.
+
+### Repeated CPU and hybrid timing
+
+At `3f05d669`, three CPU/hybrid pairs per format alternated backend
+order. Each leg used the frozen 480+32 prompt, eight Rayon threads, the
+5 GiB Job cap and the expert cache off. All matched the retained CPU
+result byte-for-byte and reset exactly. The GSQ-RCO study reused one
+qualified hybrid timing leg and ran five fresh accepted legs. Compiler
+sampling excluded affected legs. Windows file caching and normal
+background activity remained in effect.
+
+Hybrid was slower in all three Q4_K_M pairs (median hybrid minus CPU
++2.66 s, range +0.48 to +4.36 s).
+Hybrid was slower in all three GSQ-RCO pairs (median hybrid minus CPU
++65.73 s, range +62.91 to +66.19 s).
+
+Values are median (range) across three runs. Generation includes prefill
+and cached decode. The decode column summarizes each run's median
+cached step. Authentication and reset are timed separately.
+
+| Profile | Backend | First generation (s) | First prefill (s) | Cached step (ms) | Authentication (s) | Reset (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Q4_K_M | CPU | 64.07 (62.34–64.36) | 55.92 (54.63–56.32) | 257 (248–262) | 18.01 (17.80–18.81) | 2 (2–2) |
+| Q4_K_M | Hybrid | 66.70 (64.84–66.73) | 56.87 (56.31–56.95) | 314 (278–318) | 18.62 (18.32–19.17) | 3 (2–3) |
+| GSQ-RCO | CPU | 145.26 (144.41–146.69) | 132.29 (131.72–133.84) | 414 (411–419) | 27.02 (26.97–27.09) | 3 (3–5) |
+| GSQ-RCO | Hybrid | 210.14 (209.59–211.45) | 192.01 (191.48–193.33) | 584 (582–585) | 27.60 (27.49–27.88) | 4 (3–6) |
+
+CPU remains the default. The [timing receipt](D:/Compact_Evidence/candle/runs/qwen4-gsq-controlled-timing-3f05d669-20261212/verification.json)
+also retains reset replay, decode totals, transfer counters and device release.
+Use these timings as a baseline for sharing gate/up input uploads.
+
+### Shared gate/up input upload
+
+The local candidate tree `cad9ea533b6d74b1a487bf3d9fdf0d855b8f0c3e` at `3f05d669` shares one compact F32
+input between the two packed shared-expert projections. Both 480+32
+replays recorded 5,080 uploads per pass and saved 167,444,480 upload
+bytes per pass. Output transfers, 15,240 shared projections, PLE and
+the 32 decision rows matched the qualified build. Both 512-position
+traces, reset and refusal rollback matched the frozen results. Each
+Job stayed within 5 GiB, and CUDA allocations were released.
+
+| Profile | First uploaded bytes | Total with reset replay |
+| --- | ---: | ---: |
+| Q4_K_M | 954,488,540 | 1,234,939,320 |
+| GSQ-RCO | 831,321,820 | 1,111,772,600 |
+
+The RTX 4090 timing comparison uses the prior three-run median and
+the candidate's first and reset replay. The builds ran in separate
+windows. Treat the measured times as descriptive.
+
+| Profile | Pass | Baseline prefill (s) | Candidate prefill (s) | Baseline cached step (ms) | Candidate cached step (ms) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Q4_K_M | First | 56.87 | 56.84 | 314 | 314 |
+| Q4_K_M | Reset replay | 57.40 | 55.59 | 307 | 315 |
+| GSQ-RCO | First | 192.01 | 191.17 | 584 | 541 |
+| GSQ-RCO | Reset replay | 183.95 | 197.41 | 564 | 511 |
+
+[Candidate proof](D:/Compact_Evidence/candle/runs/qwen4-gate-up-3f05d669-20261212/verification.json).
 
 ### Routed expert reuse on Windows CPU
 
@@ -415,7 +481,11 @@ Use `--require-output-projection` for fresh pairs. Each side must report
 calls, rows and F32 input and output bytes per pass. Count one head call
 and one row per decision including EOS. The native reset check compares
 both passes. The verifier counts PLE and shared work by decoder chunk.
-To replay archived pairs that predate these counters, omit the flag.
+For a new shared gate/up capture, also pass `--require-shared-gate-up`.
+It requires the upload counter in both device phases and checks the exact
+payload reduction. Omit it when replaying captures with separate uploads.
+To replay captures that predate the output projection counters, omit
+`--require-output-projection`.
 A one-sided report always fails. The verifier checks agreement within a
 pair. For a frozen regression, also compare the prompt IDs and per-format
 logit digest with the retained CPU reference.
@@ -434,3 +504,6 @@ AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=record decision-on
 AI-edited: 2026-12-11 | agent=Codex/root | task=cleanup | change=document projection replay and distinguish paired reads from CPU cache checks
 AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=separate decision-only transfer targets from the qualified full-head baseline
 AI-edited: 2026-12-11 | agent=Codex/root | task=closeout | change=bind scoped CPU replay separately from local optimization measurements
+AI-edited: 2026-12-12 | agent=Codex/root | task=work | change=record RTX 4090 decision-only projection proof
+AI-edited: 2026-12-12 | agent=Codex/root | task=work | change=record paired Qwen4 Windows timings
+AI-edited: 2026-12-12 | agent=Codex/root | task=work | change=close GSQ-RCO paired timing
