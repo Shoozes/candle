@@ -613,8 +613,9 @@ long generation cutoff provide no evidence of general answer quality.
 
 ## Regression contract
 
-Run the ignored `hybrid_ple_golden` and `hybrid_packed_projections_and_conv`
-tests in the CUDA release test binary. Run the ignored `bounded_profile` test
+Run the ignored `hybrid_ple_golden`, `hybrid_packed_projections_and_conv`
+and `hybrid_shared_gate_up_reuses_compact_upload` tests in the CUDA release
+test binary. Run the ignored `bounded_profile` test
 for each combination of `QWEN4_PROFILE` (`q4` or `gsq`) and `QWEN4_DEVICE`
 (`cpu` or `cuda`). Supply `QWEN4_ASSETS`, `QWEN4_REFERENCE` and
 `QWEN4_LONG_IDS`. The last is a JSON array of 512 IDs made by repeating
@@ -658,7 +659,7 @@ pair. For a frozen regression, also compare the prompt IDs and per-format
 logit digest with the retained CPU reference.
 
 ```powershell
-python -B tools/qwen4/verify_hybrid.py --require-output-projection --cpu $cpuStem --cuda $cudaStem --profile q4 --context 512 --budget 32 --vocab $vocab --config "$inputs/checkpoint/tokenizer_config.json"
+python -B tools/qwen4/verify_hybrid.py --require-output-projection --require-shared-gate-up --cpu $cpuStem --cuda $cudaStem --profile q4 --context 512 --budget 32 --vocab $vocab --config "$inputs/checkpoint/tokenizer_config.json"
 ```
 
 ---
@@ -679,3 +680,4 @@ AI-edited: 2026-12-12 | agent=Codex/root | task=qwen4-optimization | change=reco
 AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record fused IQ3_S qualification
 AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record GSQ-RCO packed expert loading measurements
 AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record GSQ-RCO expert read attribution and screen
+AI-edited: 2026-12-13 | agent=ChatGPT/root | task=review-recheck-cleanup | change=include shared-upload test and strict flag in current regression commands
