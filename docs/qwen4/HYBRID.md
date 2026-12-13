@@ -394,6 +394,69 @@ sample, and 22,949 MiB after release. Peak GSQ-RCO Job memory was
 [CPU parity](D:/Compact_Evidence/candle/runs/qwen4-gsq-iq3-s-fused-88eb7c31-20261212-01/cpu-forced-proof.json) ·
 [RTX 4090 replay](D:/Compact_Evidence/candle/runs/qwen4-gsq-iq3-s-fused-88eb7c31-20261212-01/cuda-proof.json).
 
+### Routed expert loading at `bc8990f7`
+
+With the cache off, expert reads and setup took 13.94 and 9.39 seconds
+of first-pass prefill wall time, and 10.54 and 7.12 seconds after reset.
+All routed compute in layers containing any IQ2_S took 8.21 and 8.37
+seconds of prefill wall time, including other codecs in mixed layers.
+IQ2_S dot workers took 43.35 and 43.82 seconds, which can overlap.
+The replay read 84.95 GiB in prefill and 10.93 GiB in decode on each pass.
+The profile confirmed fused IQ3_S dispatch and preserved all 32 decision
+rows and ordered routes before and after reset.
+[Profile](D:/Compact_Evidence/candle/runs/qwen4-gsq-codec-profile-bc8990f7-20261213-01/profile-proof.json).
+
+The loader trial gave admitted imported IQ weights their original packed
+allocation, avoiding the borrowed-to-owned copy. The focused tests
+matched ggml and checked allocation identity, exact tensor boundaries,
+truncation and non-finite scales.
+[Reader tests](D:/Compact_Evidence/candle/runs/qwen4-gsq-packed-read-bc8990f7-20261213-01/iq-reader-proof.json).
+
+The candidate also passed the forced 512-position CPU replay, including
+pinned ggml at 6 and 30 tokens, the frozen logit and route digest, exact
+reset, and context-refusal rollback.
+[CPU parity](D:/Compact_Evidence/candle/runs/qwen4-gsq-packed-read-bc8990f7-20261213-01/cpu-forced-proof.json).
+
+Two clean alternating pairs measured 166.34 seconds for the published
+loader and 164.57 seconds for the trial, a 1.07% reduction. Even the best
+possible third pair could raise the three-pair median gain only to 1.45%.
+Concurrent builds excluded other timing legs. The CPU performance gate
+kept the trial in scratch and held the 4090 replay.
+[Timing verdict](D:/Compact_Evidence/candle/runs/qwen4-gsq-packed-read-bc8990f7-20261213-01/speed-verdict-final.json).
+
+### Expert read stages and two-reader screen
+
+The split trace used the published `bc8990f7` loader on Windows CPU
+with the frozen 480+32 case, eight Rayon threads and the expert cache
+off. Times below are seconds of sequenced load wall time. Construction
+excludes the separately timed IQ validation. Both passes preserved the
+frozen decision rows, ordered routes, and exact reset under 5 GiB.
+
+| Pass | Phase | Seeks | Payload | Allocation | IQ validation | Construction | Other load |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| First | Prefill | 0.43 | 14.23 | 1.65 | 0.46 | 6.87 | 0.31 |
+| First | Decode | 0.06 | 1.53 | 0.32 | 0.07 | 0.81 | 0.04 |
+| Reset | Prefill | 0.42 | 9.66 | 1.48 | 0.45 | 4.78 | 0.32 |
+| Reset | Decode | 0.06 | 1.22 | 0.30 | 0.07 | 0.79 | 0.04 |
+
+The 5% target requires about 8.32 seconds from the retained clean
+166.34-second generation baseline. The trace left 116.31 seconds
+on the first pass and 113.93 after reset outside routed load and
+routed compute. Those totals include the rest of the forward path and
+capture overhead.
+[Split profile](D:/Compact_Evidence/candle/runs/qwen4-gsq-read-breakdown-bc8990f7-20261213-01/load-split-proof.json).
+
+A read-only screen replayed all layers from every fourth frozen chunk.
+Two independent file handles shared each layer's admitted spans and
+joined before advancing. Exact byte comparisons covered
+3,720 spans. Median read-only time was
+2.31 seconds serial and 1.47 seconds with two readers.
+Applying the observed ratio to the smaller full read window estimates
+4.10 seconds saved against the 8.32-second target. This screen
+excludes model computation and packed construction.
+The estimated saving was too small to advance a runtime candidate.
+[Read screen](D:/Compact_Evidence/candle/runs/qwen4-gsq-read-breakdown-bc8990f7-20261213-01/read-screen.json).
+
 ### Routed expert reuse on Windows CPU
 
 The [measurement receipt](D:/Compact_Evidence/candle/runs/qwen4-expert-reuse-064f5dc0-20261211/verification.json)
@@ -614,3 +677,5 @@ AI-edited: 2026-12-12 | agent=Codex/root | task=work | change=close GSQ-RCO pair
 AI-edited: 2026-12-12 | agent=Codex/root | task=qwen4-optimization | change=record placement and scheduling proof and queue packed IQ profiling
 AI-edited: 2026-12-12 | agent=Codex/root | task=qwen4-optimization | change=record qualified IQ3_S quartet unpacking
 AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record fused IQ3_S qualification
+AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record GSQ-RCO packed expert loading measurements
+AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record GSQ-RCO expert read attribution and screen

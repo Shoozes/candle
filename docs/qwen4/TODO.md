@@ -2,15 +2,15 @@
 
 See [STATUS.md](STATUS.md) for completed work and proof.
 
-## First. Reprofile GSQ-RCO after the IQ3_S speedup
+## First. Attribute GSQ-RCO CPU forward time outside expert loading
 
-Use the same frozen 480+32 input with the cache off. Compare remaining
-IQ2_S dot time with expert reads and setup before selecting another
-change. Advance one measured bottleneck only. Require bit-exact ggml
-rows and the 512-position digest, exact reset, three alternating CPU
-wins with at least 5% median improvement under 5 GiB, and at most 3%
-Q4_K_M regression before replaying on the 4090.
-See the [fused IQ3_S qualification](HYBRID.md#gsq-rco-codec-timing-and-fused-iq3_s-on-windows).
+Use the frozen 480+32 case with the cache off. Split the remaining
+forward wall time across attention and GDN, shared projection work,
+and the output head before choosing a candidate. Keep the
+[read-stage and byte-replay screen](HYBRID.md#expert-read-stages-and-two-reader-screen)
+as the loader baseline. Require exact frozen parity and reset, three
+alternating CPU wins and at least 5% lower median generation time under
+5 GiB. Require at most 3% Q4_K_M regression before the 4090 replay.
 
 ## Next. Prepare the Candle instruction study
 
@@ -31,3 +31,6 @@ AI-edited: 2026-12-12T04:19:21-05:00 | agent=Codex/root | task=docs | change=rec
 AI-edited: 2026-12-12 | agent=Codex/root | task=qwen4-optimization | change=record placement and scheduling proof and queue packed IQ profiling
 AI-edited: 2026-12-12 | agent=Codex/root | task=qwen4-optimization | change=record qualified IQ3_S quartet unpacking
 AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record fused IQ3_S qualification
+AI-edited: 2026-12-13 | agent=Codex/root | task=cleanup | change=bound the next GSQ-RCO CPU profiling and acceptance pass
+AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record GSQ-RCO packed expert loading measurements
+AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record GSQ-RCO expert read attribution and screen
