@@ -457,6 +457,81 @@ excludes model computation and packed construction.
 The estimated saving was too small to advance a runtime candidate.
 [Read screen](D:/Compact_Evidence/candle/runs/qwen4-gsq-read-breakdown-bc8990f7-20261213-01/read-screen.json).
 
+### GSQ-RCO CPU forward attribution
+
+One test binary based on the runtime at `17c4df3d` replayed the frozen
+480+32 case with eight Rayon threads, five-token chunks and the cache off.
+Control, measured first, measured reset and closing control took
+167.13, 158.00, 157.11 and 157.24 seconds. All four matched all 32
+decision-logit rows and IDs, ordered routes, exact reset, and invalid-token
+and context-overflow refusal. Peak Job memory was 2.52 GiB under 5 GiB.
+No compiler activity was observed and the Job verified cleanup.
+
+| Exclusive wall seconds | First prefill | First decode | Reset prefill | Reset decode |
+| --- | ---: | ---: | ---: | ---: |
+| GDN projections | 64.21 | 4.47 | 64.26 | 4.51 |
+| Attention | 27.83 | 2.54 | 27.85 | 2.54 |
+| Routed load | 17.15 | 2.42 | 16.83 | 2.40 |
+| Routed compute | 22.78 | 1.76 | 22.76 | 1.72 |
+| Routing and mixers | 6.57 | 1.01 | 6.45 | 0.94 |
+| Other measured work | 5.63 | 1.31 | 5.36 | 1.25 |
+| Unassigned | 0.295 | 0.031 | 0.219 | 0.029 |
+
+The receipt splits the remaining GDN, embedding, PLE, shared projections,
+output head, state, and capture. Exclusive buckets plus residual reconcile
+within 1 ns per phase. Control capture cost averaged 9.3 ms in prefill
+and 19.8 ms in decode. After subtracting capture, instrumented means
+were 4.27 s and 0.36 s below their respective controls. The controls
+spread by 9.00 s and 0.89 s, so that signed estimate includes run drift.
+[Four-pass receipt](D:/Compact_Evidence/candle/runs/qwen4-gsq-forward-attribution-17c4df3d-20261213-01/forward-wall-proof.json).
+
+**Next candidate.** The pinned inventory isolates IQ4_XS in 20 serialized
+GDN and attention projections. A standalone AVX2 nibble lookup and packed
+dot matched the pinned ggml row and its eight blocks bit-for-bit, and
+matched the scalar check on 60 model rows. Both widths won all five
+alternating microbenchmark pairs. Applying the smaller median reduction
+(70.4%) to the previously measured serialized dot time (31.02 s)
+estimates 21.85 s against this run's 8.11 s screening target. Actual model
+speedup remains the next gate.
+[Packed row screen](D:/Compact_Evidence/candle/runs/qwen4-gsq-forward-attribution-17c4df3d-20261213-01/iq4-screen-proof.json).
+
+### AVX2 IQ4_XS packed dot
+
+Windows x64 selects the packed CPU dot after AVX2 detection. Two
+nibble-table lookups recover signed weights. Integer lane sums preserve
+the scalar per-block scale, FP32 FMA and final reduction. Hosts without
+AVX2 keep the scalar dispatch. The published ggml packed matmul fixture and the
+AVX2 lane test cover exact bits, signed activation edges and malformed
+inputs.
+
+The two release test trees differ only in `iq4_xs.rs`. Three alternating
+cache-off 480+32 pairs, with eight Rayon threads and five-token chunks,
+took GSQ-RCO from **167.02 s to 83.62 s**
+median (**49.93% lower**, three wins).
+Q4_K_M median generation took 61.56 s and
+61.96 s. Prefill and median decode timing changes
+were 0.42% and
+0.83%.
+Every leg matched the frozen decision logits and token IDs, retained
+ordered routes, refused invalid input and context overflow with unchanged
+state, and reset exactly. The final CPU leg for each profile also repeated
+generation from the same session after reset. CPU peak Job memory was
+3.35 GiB under 5 GiB.
+[CPU verdict](D:/Compact_Evidence/candle/runs/qwen4-gsq-iq4-xs-avx2-17c4df3d-20261213-01/cpu-verdict.json).
+
+RTX 4090 hybrid replay matched the CPU results for both profiles through
+generation and reset. The existing dispatch checks required shared
+projections, compact gate/up upload reuse, the output head and PLE.
+Job peak was 3.87 GiB. NVIDIA reported the following free VRAM
+readings in MiB.
+
+| Profile | Before | Minimum sampled | After cleanup |
+| --- | ---: | ---: | ---: |
+| GSQ-RCO | 23,067 | 22,175 | 23,067 |
+| Q4_K_M | 23,067 | 22,047 | 23,067 |
+
+[RTX 4090 verdict](D:/Compact_Evidence/candle/runs/qwen4-gsq-iq4-xs-avx2-17c4df3d-20261213-01/cuda-verdict.json).
+
 ### Routed expert reuse on Windows CPU
 
 The [measurement receipt](D:/Compact_Evidence/candle/runs/qwen4-expert-reuse-064f5dc0-20261211/verification.json)
@@ -681,3 +756,5 @@ AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record fused IQ3_S
 AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record GSQ-RCO packed expert loading measurements
 AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record GSQ-RCO expert read attribution and screen
 AI-edited: 2026-12-13 | agent=ChatGPT/root | task=review-recheck-cleanup | change=include shared-upload test and strict flag in current regression commands
+AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record GSQ-RCO forward attribution and IQ4_XS screen
+AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record IQ4_XS CPU performance and 4090 parity
