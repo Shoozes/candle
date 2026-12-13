@@ -24,6 +24,8 @@ impl Group {
     }
 }
 
+pub(super) type PackedDot<const BYTES: usize> = fn(&[[u8; BYTES]], &[BlockQ8K]) -> f32;
+
 pub(super) trait Codec<const BYTES: usize>: Send + Sync {
     const DTYPE: GgmlDType;
     const NAME: &'static str;
@@ -32,6 +34,10 @@ pub(super) trait Codec<const BYTES: usize>: Send + Sync {
 
     fn scale(block: &[u8; BYTES]) -> f32 {
         f16::from_le_bytes([block[0], block[1]]).to_f32()
+    }
+
+    fn packed_dot() -> Option<PackedDot<BYTES>> {
+        None
     }
 
     fn group(block: &[u8; BYTES], index: usize) -> Group;
@@ -159,7 +165,7 @@ fn dot<C: Codec<BYTES>, const BYTES: usize>(
     }
 }
 
-fn fold(accum: [f32; 8]) -> f32 {
+pub(super) fn fold(accum: [f32; 8]) -> f32 {
     // Fold the eight AVX2 lanes after all blocks. Rounding per block changes the row result.
     let [a, b, c, d, e, f, g, h] = accum;
     ((e + a) + (g + c)) + ((f + b) + (h + d))
@@ -210,11 +216,12 @@ impl<C: Codec<BYTES>, const BYTES: usize> QuantizedType for IqStorage<C, BYTES> 
         {
             crate::bail!("invalid {} matmul dimensions or storage", C::NAME)
         }
+        let packed_dot = C::packed_dot().unwrap_or(dot::<C, BYTES>);
         let mut packed = cpu_matmul_output(row_blocks, BlockQ8K::zeros())?;
         for (row, output) in lhs.chunks_exact(k).zip(dst.chunks_exact_mut(n)) {
             pack_activations(row, &mut packed)?;
             for (value, column) in output.iter_mut().zip(weights.chunks_exact(row_blocks)) {
-                *value = dot::<C, BYTES>(column, &packed);
+                *value = packed_dot(column, &packed);
             }
         }
         Ok(())

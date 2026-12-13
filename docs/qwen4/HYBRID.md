@@ -366,6 +366,34 @@ the frozen result and released its Job and device memory.
 [Museum replay](D:/Compact_Evidence/candle/runs/qwen4-iq3-s-unpack-prompt-a24f35a8-20261212-01/museum-proof.json) ·
 [CUDA replay](D:/Compact_Evidence/candle/runs/qwen4-iq3-s-unpack-a24f35a8-20261212-01/cuda-proof.json).
 
+### GSQ-RCO codec timing and fused IQ3_S on Windows
+
+On the frozen 480+32 CPU case at `88eb7c31`, the first prefill took
+242.27 worker-seconds in IQ3_S dots and 78.69 in IQ2_S. IQ3_XXS took
+42.83, IQ2_XS 39.37, IQ4_XS 29.75, IQ2_XXS 29.48, and IQ1_M 8.53.
+Worker times can overlap. Expert reads, setup, and routed compute took
+14.61, 7.69, and 59.16 seconds of sequenced layer wall time.
+[Per-codec counters and replay](D:/Compact_Evidence/candle/runs/qwen4-gsq-codec-profile-88eb7c31-20261212-01/profile-proof.json).
+
+AVX2 fuses IQ3_S sign unpacking and integer lane sums. It keeps the
+existing floating-point accumulation and scalar path. The pinned ggml
+blocks and dot, 49 real-weight rows, and signed-byte edge cases matched
+bit-for-bit. Median packed-row time was 96.07 to 47.92 ms in five pairs.
+[Packed-row screen](D:/Compact_Evidence/candle/runs/qwen4-gsq-codec-profile-88eb7c31-20261212-01/screen-retry.log).
+
+Three alternating GSQ-RCO CPU pairs won, with median generation
+180.78 to 169.07 s (6.48% less time).
+Q4_K_M stayed within the 3% regression bound. The forced 512-position
+CPU replay preserved the combined logit and ordered-route digest,
+rollback on context refusal, and exact reset. The RTX 4090 repeated
+the frozen generation and routes before and after reset with the cache
+off. Free VRAM was 22,949 MiB before, 22,057 MiB at the lowest
+sample, and 22,949 MiB after release. Peak GSQ-RCO Job memory was
+3.00 GiB under the 5 GiB cap.
+[CPU timing](D:/Compact_Evidence/candle/runs/qwen4-gsq-iq3-s-fused-88eb7c31-20261212-01/speed-verdict.json) ·
+[CPU parity](D:/Compact_Evidence/candle/runs/qwen4-gsq-iq3-s-fused-88eb7c31-20261212-01/cpu-forced-proof.json) ·
+[RTX 4090 replay](D:/Compact_Evidence/candle/runs/qwen4-gsq-iq3-s-fused-88eb7c31-20261212-01/cuda-proof.json).
+
 ### Routed expert reuse on Windows CPU
 
 The [measurement receipt](D:/Compact_Evidence/candle/runs/qwen4-expert-reuse-064f5dc0-20261211/verification.json)
@@ -585,3 +613,4 @@ AI-edited: 2026-12-12 | agent=Codex/root | task=work | change=record paired Qwen
 AI-edited: 2026-12-12 | agent=Codex/root | task=work | change=close GSQ-RCO paired timing
 AI-edited: 2026-12-12 | agent=Codex/root | task=qwen4-optimization | change=record placement and scheduling proof and queue packed IQ profiling
 AI-edited: 2026-12-12 | agent=Codex/root | task=qwen4-optimization | change=record qualified IQ3_S quartet unpacking
+AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record fused IQ3_S qualification

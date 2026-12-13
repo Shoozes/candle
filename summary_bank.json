@@ -1342,7 +1342,7 @@
       ]
     },
     "workflow__qwen4_gguf_mixed_cpu": {
-      "description": "Qwen4 GSQ-RCO CPU admission, IQ codecs, authenticated split parity, and the pinned PTQ1_0 routed-down row and expert. Use workflow__qwen4_gsq_rco_slots for full-profile binding.",
+      "description": "Qwen4 GSQ-RCO CPU admission, IQ codecs, authenticated split parity, and the pinned PTQ1_0 routed-down row and expert. Use workflow__qwen4_gsq_rco_slots for full-profile binding. Open workflow__gguf_artifact_inspection for the GGUF header reader.",
       "status": "active",
       "paths": [
         "docs/qwen4/CPU_ADMISSION.md",
@@ -1363,7 +1363,6 @@
         "tools/qwen4/test_ternary_expert_export.py",
         "tools/qwen4/gguf_inventory.py",
         "tools/qwen4/test_gguf_inventory.py",
-        "tools/lfm2_vl/reference/inspect_gguf_header.py",
         "tools/qwen4/intake.py",
         "tools/qwen4/iq3_xxs_fixture.py",
         "tools/qwen4/iq3_xxs_row_fixture.py",
