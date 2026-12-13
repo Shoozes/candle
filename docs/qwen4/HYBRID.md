@@ -125,7 +125,7 @@ in this case. Dropping the other 479 rows would avoid 475,781,120 bytes of
 readback at 248,320 F32 values per row. Sharing one gate/up upload across
 each pair would avoid another 167,444,480 upload bytes at 2,048 F32
 values per row across 40 layers. These are calculated opportunities.
-See the [active queue](TODO.md#gguf-optimization) for measurement gates.
+See the [IQ3_S result](#iq3_s-quartet-unpacking) for the completed measurement.
 
 The routed IQ experts run in parallel and reduce in router order. At
 eight Rayon threads, first CPU prefill for the same 26-token GSQ-RCO
@@ -289,6 +289,82 @@ windows. Treat the measured times as descriptive.
 | GSQ-RCO | Reset replay | 183.95 | 197.41 | 564 | 511 |
 
 [Candidate proof](D:/Compact_Evidence/candle/runs/qwen4-gate-up-3f05d669-20261212/verification.json).
+
+### Same-binary CUDA placement study
+
+The [Windows placement study](D:/Compact_Evidence/candle/runs/qwen4-hybrid-placement-a24f35a8-20261212-02/isolation.json)
+uses one release test executable over a24f35a8, eight Rayon threads, the
+frozen 480+32 workload, and the expert cache off. Each cell is one first
+pass in seconds, with the model already admitted. It is a placement
+comparison within this test executable. The earlier CLI timings retain
+their original build and workload bindings.
+
+| Format | CPU | CUDA head | CUDA shared experts | CUDA PLE | Hybrid |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Q4_K_M | 68.11 | 67.18 | 68.06 | 68.15 | 67.65 |
+| GSQ-RCO | 267.46 | 266.29 | 267.25 | 267.90 | 266.60 |
+
+Every run reproduced all 32 decision rows and generated IDs. The
+instrumented GSQ-RCO CPU and hybrid controls also matched the ordered
+route digest. Routed compute took 104.50 and 104.75 seconds of prefill
+respectively. Routed reads took 15.95 and 15.92 seconds. Routed setup took
+10.58 and 10.45 seconds. All Jobs released their process trees and the
+CUDA legs restored device memory within the established 256 MiB bound.
+
+A separate [Nsight timeline](D:/Compact_Evidence/candle/runs/qwen4-hybrid-placement-a24f35a8-20261212-01/nsys-proof.json)
+of the published GSQ-RCO hybrid runtime matched the retained 32 decision
+rows. It measured 0.241 seconds of CUDA kernels, 0.087 seconds of device
+copies and 1.575 seconds summed across host CUDA API calls. These totals
+measure different activities and can overlap. The 65.73-second gap from
+the earlier CLI comparison did not reproduce in the same-binary study.
+CPU remains the default.
+
+The [routed-IQ scheduling trial](D:/Compact_Evidence/candle/runs/qwen4-iq-chunk-a24f35a8-20261212-01/performance-verdict.json)
+tested scheduling across prompt rows while preserving each row's ordered
+reduction. The three alternating GSQ-RCO hybrid pairs moved median
+generation from 265.19 to 261.11 seconds, a 1.54% gain. All three candidate
+legs reproduced all 32 decision rows and cleared session state at reset.
+The speed gate rejected the candidate. The published runtime remains the
+reference.
+
+### IQ3_S profiling and packed-dot trial
+
+Reclassified the retained GSQ-RCO CPU trace by the three routed bank
+codecs of each layer. Layers using IQ3_S for all three projections
+accounted for 51.35 of 91.97 seconds of routed prefill compute on the
+first pass and 46.13 of 82.30 seconds on reset replay. These are layer
+times, including scheduling and reduction. Mixed layers remain unassigned
+to individual codecs. [Retained trace](D:/Compact_Evidence/candle/runs/qwen4-expert-reuse-064f5dc0-20261211/reuse-gsq.log).
+
+An isolated AVX2 multiply-and-sum prototype matched pinned ggml for the
+complete IQ3_S row and both component blocks. Across five alternating
+pairs of 200,000 row calls, median time rose from 134.52 to 144.57 ms.
+The prototype stopped at the row speed gate. The next test should
+measure codebook lookup and sign unpacking before changing the integer
+multiply. [Fixture and timing logs](D:/Compact_Evidence/candle/runs/qwen4-iq3-s-simd-a24f35a8-20261212-01).
+
+### IQ3_S quartet unpacking
+
+The selected decoder resolves each four-value codebook entry once and
+applies the original signs and scales. The packed dot keeps its integer
+accumulation, FMA order and final reduction. Both candidates passed
+the pinned ggml row and block checks, the 49-row sample, and all 512
+codebook entries by 16 sign masks. The selected variant moved median
+packed-row screen time from 99.54 to 47.07 ms across five alternating
+pairs. [Screen](D:/Compact_Evidence/candle/runs/qwen4-iq3-s-unpack-a24f35a8-20261212-01/screen.log).
+
+On the frozen GSQ-RCO workload, three clean CPU pairs moved median
+generation from 206.11 to 180.73 seconds, a 12.31% reduction. Q4_K_M
+stayed within the 3% regression bound, with median cached decode 2.70%
+slower in this comparison. The 512-position CPU digest matched the
+pinned logits and ordered routes. Context refusal, rollback and reset
+passed, and the separately frozen museum prompt repeated the scalar
+logits, generation and ordered routes. The RTX 4090 replay matched
+the frozen result and released its Job and device memory.
+[Timing](D:/Compact_Evidence/candle/runs/qwen4-iq3-s-unpack-a24f35a8-20261212-01/speed-verdict.json) ·
+[CPU forced replay](D:/Compact_Evidence/candle/runs/qwen4-iq3-s-unpack-a24f35a8-20261212-01/cpu-forced-proof.json) ·
+[Museum replay](D:/Compact_Evidence/candle/runs/qwen4-iq3-s-unpack-prompt-a24f35a8-20261212-01/museum-proof.json) ·
+[CUDA replay](D:/Compact_Evidence/candle/runs/qwen4-iq3-s-unpack-a24f35a8-20261212-01/cuda-proof.json).
 
 ### Routed expert reuse on Windows CPU
 
@@ -507,3 +583,5 @@ AI-edited: 2026-12-11 | agent=Codex/root | task=closeout | change=bind scoped CP
 AI-edited: 2026-12-12 | agent=Codex/root | task=work | change=record RTX 4090 decision-only projection proof
 AI-edited: 2026-12-12 | agent=Codex/root | task=work | change=record paired Qwen4 Windows timings
 AI-edited: 2026-12-12 | agent=Codex/root | task=work | change=close GSQ-RCO paired timing
+AI-edited: 2026-12-12 | agent=Codex/root | task=qwen4-optimization | change=record placement and scheduling proof and queue packed IQ profiling
+AI-edited: 2026-12-12 | agent=Codex/root | task=qwen4-optimization | change=record qualified IQ3_S quartet unpacking

@@ -17,18 +17,21 @@ impl Codec<BLOCK_BYTES> for Iq3SCodec {
     const DOT_FACTOR: f32 = 1.0;
 
     fn group(block: &[u8; BLOCK_BYTES], index: usize) -> Group {
-        let values = std::array::from_fn(|lane| {
-            let lane = index * GROUP + lane;
-            let quad = lane / 4;
-            let low = usize::from(block[2 + quad]);
-            let high = usize::from((block[66 + quad / 8] >> (quad % 8)) & 1);
-            let value = i32::from(GRID[low | (high << 8)][lane % 4]);
-            if block[74 + lane / 8] & (1 << (lane % 8)) != 0 {
-                -value
-            } else {
-                value
-            }
+        let values = std::array::from_fn::<_, 8, _>(|quad| {
+            let low = usize::from(block[2 + index * 8 + quad]);
+            let high = usize::from((block[66 + index] >> quad) & 1);
+            let signs = block[74 + index * 4 + quad / 2] >> (4 * (quad % 2));
+            let magnitudes = GRID[low | (high << 8)];
+            std::array::from_fn::<_, 4, _>(|lane| {
+                let value = i32::from(magnitudes[lane]);
+                if (signs >> lane) & 1 != 0 {
+                    -value
+                } else {
+                    value
+                }
+            })
         });
+        let values = *values.as_flattened().first_chunk::<GROUP>().unwrap();
         let nibble = (block[106 + index / 2] >> (4 * (index % 2))) & 15;
         Group::plain(values, [2 * i32::from(nibble) + 1; 2])
     }

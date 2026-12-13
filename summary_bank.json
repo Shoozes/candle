@@ -1537,7 +1537,7 @@
       ]
     },
     "workflow__qwen4_hybrid": {
-      "description": "Qwen4 shared gate/up uploads and Windows hybrid GGUF regression. Open feature__qwen4 for the queue, feature__qwen4_moe for bf16_projection.rs dispatch, workflow__qwen4_gguf_prefix for expert reads and the opt-in cache, and workflow__qwen4_compression_eval for eval_packet.py.",
+      "description": "Qwen4 shared gate/up uploads and Windows hybrid GGUF regression. Open feature__qwen4 for the queue and n-gram tests, feature__qwen4_moe for bf16_projection.rs dispatch, workflow__qwen4_gguf_prefix for expert reads and the opt-in cache, workflow__qwen4_gguf_mixed_cpu for the IQ3_S decoder and packed-row fixtures, and workflow__qwen4_compression_eval for eval_packet.py.",
       "status": "active",
       "paths": [
         "docs/qwen4/HYBRID.md",
@@ -1551,7 +1551,6 @@
         "candle-transformers/src/models/qwen4/gguf_moe.rs",
         "candle-transformers/src/models/qwen4/ple.rs",
         "candle-transformers/src/models/qwen4/ngram.rs",
-        "candle-transformers/src/models/qwen4/ngram_tests.rs",
         "candle-kernels/src/qwen4.cu",
         "tests/fixtures/qwen4/checkpoint-config.json",
         "tools/qwen4/verify_hybrid.py",
