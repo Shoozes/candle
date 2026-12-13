@@ -234,33 +234,13 @@ session counters exclude it.
 
 ### Repeated CPU and hybrid timing
 
-At `3f05d669`, three CPU/hybrid pairs per format alternated backend
-order. Each leg used the frozen 480+32 prompt, eight Rayon threads, the
-5 GiB Job cap and the expert cache off. All matched the retained CPU
-result byte-for-byte and reset exactly. The GSQ-RCO study reused one
-qualified hybrid timing leg and ran five fresh accepted legs. Compiler
-sampling excluded affected legs. Windows file caching and normal
-background activity remained in effect.
-
-Hybrid was slower in all three Q4_K_M pairs (median hybrid minus CPU
-+2.66 s, range +0.48 to +4.36 s).
-Hybrid was slower in all three GSQ-RCO pairs (median hybrid minus CPU
-+65.73 s, range +62.91 to +66.19 s).
-
-Values are median (range) across three runs. Generation includes prefill
-and cached decode. The decode column summarizes each run's median
-cached step. Authentication and reset are timed separately.
-
-| Profile | Backend | First generation (s) | First prefill (s) | Cached step (ms) | Authentication (s) | Reset (ms) |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Q4_K_M | CPU | 64.07 (62.34–64.36) | 55.92 (54.63–56.32) | 257 (248–262) | 18.01 (17.80–18.81) | 2 (2–2) |
-| Q4_K_M | Hybrid | 66.70 (64.84–66.73) | 56.87 (56.31–56.95) | 314 (278–318) | 18.62 (18.32–19.17) | 3 (2–3) |
-| GSQ-RCO | CPU | 145.26 (144.41–146.69) | 132.29 (131.72–133.84) | 414 (411–419) | 27.02 (26.97–27.09) | 3 (3–5) |
-| GSQ-RCO | Hybrid | 210.14 (209.59–211.45) | 192.01 (191.48–193.33) | 584 (582–585) | 27.60 (27.49–27.88) | 4 (3–6) |
-
-CPU remains the default. The [timing receipt](D:/Compact_Evidence/candle/runs/qwen4-gsq-controlled-timing-3f05d669-20261212/verification.json)
-also retains reset replay, decode totals, transfer counters and device release.
-Use these timings as a baseline for sharing gate/up input uploads.
+At `3f05d669`, three alternating CPU/hybrid pairs per format used the
+frozen cache-off 480+32 case, eight Rayon threads, and 5 GiB. All matched
+the retained CPU result and reset exactly. Hybrid took a median
+2.66 s longer on Q4_K_M and 65.73 s longer on GSQ-RCO across the matched
+pairs. The [timing receipt](D:/Compact_Evidence/candle/runs/qwen4-gsq-controlled-timing-3f05d669-20261212/verification.json)
+retains individual timings, reset and transfer data. The study excluded
+legs that overlapped compilation.
 
 ### Shared gate/up input upload
 
@@ -339,9 +319,9 @@ to individual codecs. [Retained trace](D:/Compact_Evidence/candle/runs/qwen4-exp
 An isolated AVX2 multiply-and-sum prototype matched pinned ggml for the
 complete IQ3_S row and both component blocks. Across five alternating
 pairs of 200,000 row calls, median time rose from 134.52 to 144.57 ms.
-The prototype stopped at the row speed gate. The next test should
-measure codebook lookup and sign unpacking before changing the integer
-multiply. [Fixture and timing logs](D:/Compact_Evidence/candle/runs/qwen4-iq3-s-simd-a24f35a8-20261212-01).
+The prototype stopped at the row speed gate. The
+[quartet-unpacking trial](#iq3_s-quartet-unpacking) followed with codebook
+lookup and sign unpacking. [Fixture and timing logs](D:/Compact_Evidence/candle/runs/qwen4-iq3-s-simd-a24f35a8-20261212-01).
 
 ### IQ3_S quartet unpacking
 
@@ -531,6 +511,59 @@ readings in MiB.
 | Q4_K_M | 23,067 | 22,047 | 23,067 |
 
 [RTX 4090 verdict](D:/Compact_Evidence/candle/runs/qwen4-gsq-iq4-xs-avx2-17c4df3d-20261213-01/cuda-verdict.json).
+
+### GSQ-RCO CPU routed prefill after IQ4_XS
+
+At `a018843d`, the cache-off 480+32 CPU controls took 80.87 and
+84.77 s. The first and reset profiles matched all 32 frozen logit rows
+and token IDs, ordered routes, reset and refusal. Peak Job memory was
+2.52 GiB under 5 GiB. Two overlapped closing controls were excluded.
+
+| Pass | Expert read (s) | Setup (s) | Routed compute (s) | Other wall (s) |
+| --- | ---: | ---: | ---: | ---: |
+| First prefill | 13.57 | 8.77 | 23.08 | 27.86 |
+| First decode | 1.64 | 1.00 | 1.70 | 4.43 |
+| Reset prefill | 11.22 | 7.61 | 23.31 | 27.24 |
+| Reset decode | 1.48 | 0.99 | 1.68 | 4.24 |
+
+The phase account reconciles in integer nanoseconds. Profile minus
+control was -2.93 s in prefill and +0.01 s in decode, including run drift.
+[Profile receipt](D:/Compact_Evidence/candle/runs/qwen4-gsq-prefill-profile-a018843d-20261213-01/profile-proof.json).
+
+The scratch IQ2_S AVX2 dot matched the pinned ggml row and eight blocks
+and passed full-model parity, reset and refusal. Its 76.51 s first pass
+saved 6.09 s against the 82.60 s same-binary scalar control median
+(7.37%). The 4.13 s screening threshold advanced it to production
+qualification.
+[Screen receipt](D:/Compact_Evidence/candle/runs/qwen4-gsq-prefill-profile-a018843d-20261213-01/screen-proof.json).
+
+### IQ2_S production qualification
+
+Native Windows release tests matched the pinned ggml row and eight blocks,
+signed lanes and public mixed-split admission. On frozen cache-off 480+32,
+three alternating CPU pairs lowered GSQ-RCO median generation from 81.20 to
+76.73 s (5.50%, three wins). Q4_K_M generation, prefill and median decode
+changed by +0.45%, +0.29% and +1.28%. Both profiles preserved exact decision
+logits, token IDs, ordered routes, refusal rollback and reset.
+[CPU proof](D:/Compact_Evidence/candle/runs/qwen4-iq2-s-production-a018843d-20261213-01/cpu-verdict.json).
+
+The RTX 4090 hybrid replay preserved the same results and released its VRAM.
+GSQ-RCO took 83.71 s first and 76.84 s after reset, down 3.22% and 4.14%.
+Peak Job memory was 3.87 GiB under 5 GiB.
+[4090 proof](D:/Compact_Evidence/candle/runs/qwen4-iq2-s-production-a018843d-20261213-01/cuda-verdict.json).
+
+### GSQ-RCO cache and offload screens
+
+A test-only 512 MiB per-layer expert cache lowered median CPU generation
+from 73.47 to 65.44 s on counting and from 77.84 to 71.63 s on museum
+(10.93% and 7.97%). Both 480+32 cases preserved exact logits, tokens,
+routes, reset and refusal rollback. Job peak was 3.11 GiB.
+[Cache screen](D:/Compact_Evidence/candle/runs/qwen4-iq2-s-production-a018843d-20261213-01/cache-screen.json).
+
+The largest eligible offload, the Q8_0 residual mixers, accounted for
+2.28 s of CPU work against the 3.71 s target before transfer or device
+compute. The Q6_K GDN outputs and Q8_0 PLE projections were smaller.
+[Offload screen](D:/Compact_Evidence/candle/runs/qwen4-iq2-s-production-a018843d-20261213-01/offload-screen.json).
 
 ### Routed expert reuse on Windows CPU
 
@@ -758,3 +791,6 @@ AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record GSQ-RCO exp
 AI-edited: 2026-12-13 | agent=ChatGPT/root | task=review-recheck-cleanup | change=include shared-upload test and strict flag in current regression commands
 AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record GSQ-RCO forward attribution and IQ4_XS screen
 AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record IQ4_XS CPU performance and 4090 parity
+AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record post-IQ4 routed prefill attribution and the IQ2_S screen
+AI-edited: 2026-12-13 | agent=Codex/root | task=cleanup | change=trim retired timing guidance and clarify the IQ2_S screen
+AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record IQ2_S qualification and measured GSQ-RCO follow-ups
