@@ -607,7 +607,7 @@
       ]
     },
     "workflow__qwen4_compression_eval": {
-      "description": "Qwen4 sealed text grading and replay, parent decode routing and rank, native sidecar capture, and the next bounded CPU batch. See workflow__qwen4_gguf_text for decision-only projection and generation counters.",
+      "description": "Qwen4 sealed text grading and replay, parent decode routing and rank, native sidecar capture, and the next bounded CPU batch. See workflow__qwen4_gguf_text for the CLI, decision-only projection and generation counters.",
       "status": "active",
       "paths": [
         "docs/qwen4/TODO.md",
@@ -623,8 +623,7 @@
         "candle-transformers/src/models/qwen4/gguf_router.rs",
         "candle-transformers/src/models/qwen4/gguf_ternary.rs",
         "candle-transformers/src/models/qwen4/gguf_prefix.rs",
-        "candle-transformers/src/models/qwen4/gguf_text.rs",
-        "candle-examples/examples/qwen4/main.rs"
+        "candle-transformers/src/models/qwen4/gguf_text.rs"
       ]
     },
     "workflow__qwen4_upstream": {
@@ -1446,9 +1445,26 @@
       "status": "active",
       "paths": [
         "candle-transformers/src/models/qwen4/attention.rs",
+        "candle-transformers/src/models/qwen4/gguf_kv.rs",
         "candle-transformers/src/models/qwen4/attention_tests.rs",
         "tools/qwen4/attention_oracle.py",
         "tests/fixtures/qwen4/attention-golden.json"
+      ]
+    },
+    "workflow__qwen4_long_context": {
+      "description": "Qwen4 GSQ-RCO CPU long-context generation, document evidence, paged KV and masked attention. See workflow__qwen4_gguf_prefix for routing and rollback tests and workflow__qwen4_gguf_text for generation controls.",
+      "status": "active",
+      "paths": [
+        "docs/qwen4/LONG_CONTEXT.md",
+        "candle-examples/examples/qwen4/main.rs",
+        "candle-examples/examples/qwen4/document.rs",
+        "candle-examples/examples/qwen4/document_tests.rs",
+        "candle-transformers/src/models/qwen4/attention.rs",
+        "candle-transformers/src/models/qwen4/attention_tests.rs",
+        "candle-transformers/src/models/qwen4/gguf_kv.rs",
+        "candle-transformers/src/models/qwen4/gguf_prefix_memory.rs",
+        "candle-transformers/src/models/qwen4/gguf_qsa.rs",
+        "candle-transformers/src/models/qwen4/gguf_router.rs"
       ]
     },
     "feature__qwen4_tiny_cpu": {
@@ -1536,7 +1552,7 @@
       ]
     },
     "workflow__qwen4_hybrid": {
-      "description": "Qwen4 shared gate/up uploads and Windows hybrid GGUF regression. Open feature__qwen4 for the queue and n-gram tests, feature__qwen4_moe for bf16_projection.rs dispatch, workflow__qwen4_gguf_prefix for expert reads and the opt-in cache, workflow__qwen4_gguf_mixed_cpu for the IQ3_S decoder and packed-row fixtures, and workflow__qwen4_compression_eval for eval_packet.py.",
+      "description": "Qwen4 shared gate/up uploads and Windows hybrid GGUF regression. Open feature__qwen4 for the queue and n-gram tests, feature__qwen4_moe for bf16_projection.rs dispatch, workflow__qwen4_gguf_prefix for decoder staging, expert reads and the opt-in cache, workflow__qwen4_gguf_mixed_cpu for the IQ3_S decoder and packed-row fixtures, and workflow__qwen4_compression_eval for eval_packet.py.",
       "status": "active",
       "paths": [
         "docs/qwen4/HYBRID.md",
@@ -1546,12 +1562,10 @@
         "candle-transformers/src/models/qwen4/gguf_hybrid.rs",
         "candle-transformers/src/models/qwen4/gguf_hybrid_tests.rs",
         "candle-transformers/src/models/qwen4/gguf_profile_tests.rs",
-        "candle-transformers/src/models/qwen4/gguf_prefix.rs",
         "candle-transformers/src/models/qwen4/gguf_moe.rs",
         "candle-transformers/src/models/qwen4/ple.rs",
         "candle-transformers/src/models/qwen4/ngram.rs",
         "candle-kernels/src/qwen4.cu",
-        "tests/fixtures/qwen4/checkpoint-config.json",
         "tools/qwen4/verify_hybrid.py",
         "tools/qwen4/test_verify_hybrid.py"
       ]

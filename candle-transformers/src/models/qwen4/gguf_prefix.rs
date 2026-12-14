@@ -365,10 +365,10 @@ impl Prefix {
 
     pub(super) fn start_with_cache(
         &mut self,
-        plan: Option<gguf_moe::cache::Plan>,
+        plans: Option<&[gguf_moe::cache::Plan]>,
     ) -> Result<State<'_>> {
         Ok(State {
-            cache: plan.map(gguf_moe::cache::Plan::start),
+            cache: plans.map(|plans| plans.iter().map(gguf_moe::cache::Plan::start).collect()),
             attention: self.attention.start()?,
             experts: &self.experts,
             ple: self.ple.start()?,

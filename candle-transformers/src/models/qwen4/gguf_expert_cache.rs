@@ -1,4 +1,4 @@
-//! Session-local cache of validated packed Q4_K experts. One visit per
+//! Session-local cache of validated packed experts. One visit per
 //! distinct expert per chunk. The caller commits the staged cache with the KV state.
 
 use super::Expert;
@@ -6,7 +6,8 @@ use candle::{bail, Error, Result};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
-pub(crate) const BUDGET: usize = 1 << 30;
+pub(crate) const Q4_BUDGET: usize = 1 << 30;
+pub(crate) const GSQ_RCO_BUDGET: usize = 512 << 20;
 // Reserve space for the ranking table and map, then charge each entry for
 // three packed tensor descriptors, reference counts and allocator bookkeeping.
 const LAYER_OVERHEAD: usize = 32 << 10;
@@ -14,43 +15,48 @@ const ENTRY_OVERHEAD: usize = 16 << 10;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Plan {
-    blocks: usize,
     experts: usize,
     slots: usize,
     bytes: usize,
 }
 
 impl Plan {
-    pub(crate) fn new(blocks: usize, experts: usize, bytes: usize) -> Result<Self> {
-        let invalid = || Error::msg("qwen4 expert cache: geometry exceeds the 1 GiB budget");
+    pub(crate) fn for_layers(
+        experts: usize,
+        packed_bytes: impl ExactSizeIterator<Item = usize>,
+        budget: usize,
+    ) -> Result<Vec<Self>> {
+        let invalid = || Error::msg("qwen4 expert cache: layer geometry exceeds its memory budget");
         let table = experts.checked_mul(size_of::<Rank>()).ok_or_else(invalid)?;
-        let share = BUDGET
-            .checked_div(blocks)
+        let payload = budget
+            .checked_div(packed_bytes.len())
             .and_then(|n| n.checked_sub(LAYER_OVERHEAD))
             .and_then(|n| n.checked_sub(table))
             .ok_or_else(invalid)?;
-        let slots = experts.min(share / bytes.checked_add(ENTRY_OVERHEAD).ok_or_else(invalid)?);
-        if slots == 0 || bytes == 0 {
-            return Err(invalid());
-        }
-        Ok(Self {
-            blocks,
-            experts,
-            slots,
-            bytes,
-        })
-    }
-
-    pub(crate) fn start(self) -> Vec<LayerCache> {
-        (0..self.blocks)
-            .map(|_| LayerCache {
-                plan: self,
-                ranks: vec![Rank::default(); self.experts],
-                entries: BTreeMap::new(),
-                tick: 0,
-                stats: ExpertCacheStats::default(),
+        packed_bytes
+            .map(|bytes| {
+                let slots =
+                    experts.min(payload / bytes.checked_add(ENTRY_OVERHEAD).ok_or_else(invalid)?);
+                if slots == 0 || bytes == 0 {
+                    return Err(invalid());
+                }
+                Ok(Self {
+                    experts,
+                    slots,
+                    bytes,
+                })
             })
             .collect()
+    }
+
+    pub(crate) fn start(&self) -> LayerCache {
+        LayerCache {
+            plan: *self,
+            ranks: vec![Rank::default(); self.experts],
+            entries: BTreeMap::new(),
+            tick: 0,
+            stats: ExpertCacheStats::default(),
+        }
     }
 }
 
@@ -187,20 +193,30 @@ mod tests {
     #[test]
     fn budget_covers_weights_and_bookkeeping() -> Result<()> {
         let bytes = 3 * 2048 * 512 / 256 * 144;
-        let plan = Plan::new(40, 256, bytes)?;
-        assert_eq!(plan.slots, 15);
-        let per_layer =
-            plan.slots * (bytes + ENTRY_OVERHEAD) + LAYER_OVERHEAD + 256 * size_of::<Rank>();
-        assert!(per_layer * plan.blocks <= BUDGET);
-        assert!((per_layer + bytes) * plan.blocks > BUDGET);
+        let plans = Plan::for_layers(256, std::iter::repeat_n(bytes, 40), Q4_BUDGET)?;
+        let charge = |plan: &Plan| {
+            plan.slots * (plan.bytes + ENTRY_OVERHEAD)
+                + LAYER_OVERHEAD
+                + plan.experts * size_of::<Rank>()
+        };
+        assert!(plans.iter().all(|plan| plan.slots == 15));
+        assert!(plans.iter().map(charge).sum::<usize>() <= Q4_BUDGET);
+        assert!((charge(&plans[0]) + bytes) * plans.len() > Q4_BUDGET);
+
+        let mixed: [usize; 40] = std::array::from_fn(|layer| [1_012_736, 1_351_680][layer % 2]);
+        let plans = Plan::for_layers(256, mixed.into_iter(), GSQ_RCO_BUDGET)?;
+        assert_eq!((plans[0].slots, plans[1].slots), (13, 9));
+        assert!(plans.iter().all(|plan| charge(plan) <= GSQ_RCO_BUDGET / 40));
         for (layers, experts, size) in [
             (0, 2, 1),
             (1, 0, 1),
             (1, usize::MAX, 1),
-            (40, 256, BUDGET),
+            (40, 256, Q4_BUDGET),
             (1, 1, usize::MAX),
         ] {
-            assert!(Plan::new(layers, experts, size).is_err());
+            assert!(
+                Plan::for_layers(experts, std::iter::repeat_n(size, layers), Q4_BUDGET).is_err()
+            );
         }
         Ok(())
     }
@@ -216,9 +232,11 @@ mod tests {
             activate: super::super::gguf_silu,
         };
         let select = |ids: &[u32]| ids.iter().map(|&id| (id, expert.clone())).collect();
-        let mut plan = Plan::new(2, 8, 432)?;
-        plan.slots = 2;
-        let mut cache = plan.start();
+        let mut plans = Plan::for_layers(8, [432; 2].into_iter(), Q4_BUDGET)?;
+        for plan in &mut plans {
+            plan.slots = 2;
+        }
+        let mut cache = plans.iter().map(Plan::start).collect::<Vec<_>>();
         let empty = cache[0].snapshot();
         cache[0].update(&select(&[1, 2, 3]), 432)?;
         assert_eq!(cache[0].snapshot().ids, [1, 2]);

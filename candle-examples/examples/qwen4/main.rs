@@ -14,6 +14,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+mod document;
+
+const MAX_LONG_CONTEXT: usize = 65536;
+
 const SOURCE_LOCK: &[u8] = include_bytes!("../../../docs/qwen4/sources.lock.json");
 const GGUF_CHUNK_TOKENS: usize = 5;
 const GGUF_MAX_BYTES: usize = 5 * 1024 * 1024 * 1024;
@@ -37,11 +41,11 @@ struct Args {
     /// Use the pinned GSQ-RCO text and BF16 PLE files under --gguf-dir.
     #[arg(long, requires = "gguf_dir", conflicts_with = "shards")]
     gguf_gsq_rco: bool,
-    /// Trial a session-local 1 GiB routed expert cache on Q4_K_M CPU.
+    /// Enable a CPU expert cache (1 GiB for Q4_K_M or 512 MiB for GSQ-RCO).
     #[arg(
         long,
         requires = "gguf_dir",
-        conflicts_with_all = ["shards", "gguf_gsq_rco", "gguf_ptq1_expert", "gguf_ptq1_expert_id"]
+        conflicts_with_all = ["shards", "gguf_ptq1_expert", "gguf_ptq1_expert_id"]
     )]
     gguf_expert_cache: bool,
     /// An authenticated layer-39 PTQ1_0 sidecar for GSQ-RCO.
@@ -58,6 +62,12 @@ struct Args {
         value_parser = clap::value_parser!(u32).range(1..)
     )]
     gguf_context: Option<u32>,
+    /// CPU GSQ-RCO with up to 65,536 positions, 64-token chunks and an 8 GiB payload limit.
+    #[arg(long, requires_all = ["gguf_gsq_rco", "gguf_context"], conflicts_with = "gguf_ptq1_expert")]
+    gguf_long: bool,
+    /// UTF-8 sources separated by blank lines. Use --prompt for the question.
+    #[arg(long, requires = "gguf_long")]
+    document_file: Option<PathBuf>,
     /// BF16 prompt plus generation positions (32 through 48). The default is 32.
     #[arg(
         long,
@@ -287,12 +297,57 @@ fn run_generation(
     })
 }
 
-fn main() -> anyhow::Result<()> {
-    let args = Args::parse();
+fn check_cache_device(args: &Args) -> anyhow::Result<()> {
     anyhow::ensure!(
         !args.gguf_expert_cache || args.device == "cpu",
-        "--gguf-expert-cache requires Q4_K_M on CPU"
+        "--gguf-expert-cache requires a base GGUF on CPU"
     );
+    Ok(())
+}
+
+fn open_base_gguf(
+    args: &Args,
+    directory: &Path,
+    limits: gguf_text::Limits,
+) -> candle::Result<gguf_text::Model> {
+    match (args.gguf_gsq_rco, args.gguf_expert_cache) {
+        (true, true) => gguf_text::Model::open_gsq_rco_cached(directory, limits),
+        (true, false) => gguf_text::Model::open_gsq_rco(directory, limits),
+        (false, true) => gguf_text::Model::open_released_cached(directory, limits),
+        (false, false) => gguf_text::Model::open_released(directory, limits),
+    }
+}
+
+fn gguf_limits(args: &Args, context: usize) -> anyhow::Result<gguf_text::Limits> {
+    let (chunk, bytes) = if args.gguf_long {
+        anyhow::ensure!(
+            args.device == "cpu" && args.gguf_gsq_rco && args.gguf_ptq1_expert.is_none(),
+            "--gguf-long requires the base GSQ-RCO profile on CPU"
+        );
+        anyhow::ensure!(
+            (1..=MAX_LONG_CONTEXT).contains(&context),
+            "--gguf-long requires --gguf-context between 1 and {MAX_LONG_CONTEXT}"
+        );
+        (64, 8usize << 30)
+    } else {
+        (GGUF_CHUNK_TOKENS, GGUF_MAX_BYTES)
+    };
+    Ok(gguf_text::Limits {
+        max_tokens: context,
+        max_chunk_tokens: chunk.min(context),
+        max_bytes: bytes,
+    })
+}
+
+fn main() -> anyhow::Result<()> {
+    let args = Args::parse();
+    let limit = args.max_new_tokens as usize;
+    let context_limit = args
+        .gguf_context
+        .or(args.bf16_context)
+        .map_or(GENERATION_CONTEXT, |n| n as usize);
+    let gguf_limits = gguf_limits(&args, context_limit)?;
+    check_cache_device(&args)?;
     if args.device == "cuda" {
         anyhow::ensure!(
             args.gguf_dir.is_some() && args.gguf_ptq1_expert.is_none(),
@@ -308,22 +363,28 @@ fn main() -> anyhow::Result<()> {
         &args.vocab,
         &args.inputs.join("checkpoint/tokenizer_config.json"),
     )?;
-    let input = tokenizer.encode_prompt(
-        &json!({
-            "messages": [{"role": "user", "content": args.prompt}],
-            "enable_thinking": false,
-        })
-        .to_string(),
-    )?;
-    let limit = args.max_new_tokens as usize;
-    let context_limit = args
-        .gguf_context
-        .or(args.bf16_context)
-        .map_or(GENERATION_CONTEXT, |n| n as usize);
-    let gguf_limits = gguf_text::Limits {
-        max_tokens: context_limit,
-        max_chunk_tokens: GGUF_CHUNK_TOKENS.min(context_limit),
-        max_bytes: GGUF_MAX_BYTES,
+    let encode = |message: &str| -> anyhow::Result<_> {
+        Ok(tokenizer.encode_prompt(
+            &json!({
+                "messages": [{"role": "user", "content": message}],
+                "enable_thinking": false,
+            })
+            .to_string(),
+        )?)
+    };
+    let (input, evidence) = if let Some(path) = &args.document_file {
+        let (tokens, evidence) = document::encode(
+            &read_pin(path, document::MAX_BYTES)
+                .with_context(|| format!("reading {}", path.display()))?,
+            &args.prompt,
+            context_limit
+                .checked_sub(limit)
+                .context("generation exceeds the context limit")?,
+            encode,
+        )?;
+        (tokens, Some(evidence))
+    } else {
+        (encode(&args.prompt)?, None)
     };
     let serial_model = if args.shards.is_some() {
         let mut model = serial::Model::released_for_generation_with_context(
@@ -376,12 +437,8 @@ fn main() -> anyhow::Result<()> {
                 args.gguf_ptq1_expert_id
                     .unwrap_or(gguf_text::Ptq1ExpertProfile::Expert90),
             )?
-        } else if args.gguf_gsq_rco {
-            gguf_text::Model::open_gsq_rco(directory, gguf_limits)?
-        } else if args.gguf_expert_cache {
-            gguf_text::Model::open_released_cached(directory, gguf_limits)?
         } else {
-            gguf_text::Model::open_released(directory, gguf_limits)?
+            open_base_gguf(&args, directory, gguf_limits)?
         };
         #[cfg(feature = "cuda")]
         if args.device == "cuda" {
@@ -509,6 +566,26 @@ fn main() -> anyhow::Result<()> {
             "decode_dispatches": stats.ternary_decode_dispatches,
         });
     }
+    if args.gguf_long {
+        let prefill_ms = first
+            .timings
+            .first()
+            .copied()
+            .context("missing prefill measurement")?;
+        let decode_ms = first.timings[1..].iter().sum::<u128>();
+        let rate = |n: usize, ms: u128| (ms > 0).then(|| n as f64 * 1000. / ms as f64);
+        report["long_context"] = json!({
+            "kv_storage": "f32",
+            "payload_limit_bytes": gguf_limits.max_bytes,
+            "prompt_tokens": input.len(),
+            "time_to_first_token_ms": metadata_ms + authentication_ms + prefill_ms,
+            "prefill_tokens_per_second": rate(input.len(),prefill_ms),
+            "decode_tokens_per_second": rate(first.timings.len() - 1,decode_ms),
+        });
+    }
+    if let Some(evidence) = evidence {
+        report["document"] = evidence.report(&text);
+    }
     println!("{report}");
     Ok(())
 }
@@ -518,7 +595,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn expert_cache_requires_q4() {
+    fn long_context_is_explicit_cpu_gsq_only() {
+        let parse = |flags: &[&str]| {
+            Args::try_parse_from(
+                [
+                    "qwen4",
+                    "--inputs",
+                    "inputs",
+                    "--vocab",
+                    "vocab",
+                    "--prompt",
+                    "Hi",
+                    "--gguf-dir",
+                    "weights",
+                ]
+                .into_iter()
+                .chain(flags.iter().copied()),
+            )
+        };
+        let normal = parse(&["--gguf-context", "512"]).unwrap();
+        let small = gguf_limits(&normal, 512).unwrap();
+        assert_eq!((small.max_chunk_tokens, small.max_bytes), (5, 5 << 30));
+        assert!(parse(&["--gguf-long", "--gguf-context", "512"]).is_err());
+        assert!(parse(&["--gguf-long", "--gguf-gsq-rco"]).is_err());
+        assert!(parse(&["--document-file", "missing"]).is_err());
+        let mode = ["--gguf-long", "--gguf-context", "65536", "--gguf-gsq-rco"];
+        let mut long = parse(&mode).unwrap();
+        let cap = gguf_limits(&long, 65536).unwrap();
+        assert_eq!((cap.max_chunk_tokens, cap.max_bytes), (64, 8 << 30));
+        assert_eq!(gguf_limits(&long, 42).unwrap().max_chunk_tokens, 42);
+        assert!(gguf_limits(&long, 65537).is_err());
+        long.device = "cuda".into();
+        assert!(gguf_limits(&long, 512).is_err());
+        assert!(parse(&[mode.as_slice(), &["--gguf-ptq1-expert", "sidecar"]].concat()).is_err());
+        assert!(parse(&[mode.as_slice(), &["--retrieve"]].concat()).is_err());
+        assert!(
+            parse(&[mode.as_slice(), &["--document-file", "doc", "--retrieve"]].concat()).is_err()
+        );
+    }
+
+    #[test]
+    fn expert_cache_requires_base_cpu_gguf() {
         let args = [
             "qwen4",
             "--inputs",
@@ -529,12 +646,48 @@ mod tests {
             "Hi",
             "--gguf-expert-cache",
         ];
-        assert!(Args::try_parse_from(args.into_iter().chain(["--gguf-dir", "weights"])).is_ok());
+        let q4 = Args::try_parse_from(args.into_iter().chain(["--gguf-dir", "weights"])).unwrap();
+        assert!(q4.gguf_expert_cache && !q4.gguf_gsq_rco && check_cache_device(&q4).is_ok());
+        let gsq = Args::try_parse_from(args.into_iter().chain([
+            "--gguf-dir",
+            "weights",
+            "--gguf-gsq-rco",
+        ]))
+        .unwrap();
+        assert!(gsq.gguf_expert_cache && gsq.gguf_gsq_rco && check_cache_device(&gsq).is_ok());
+        let Err(error) = open_base_gguf(
+            &gsq,
+            Path::new("cache-admission-must-not-open"),
+            gguf_text::Limits {
+                max_tokens: 32,
+                max_chunk_tokens: 5,
+                max_bytes: 1 << 30,
+            },
+        ) else {
+            panic!("accepted a GSQ-RCO cache without its memory reserve")
+        };
+        assert!(error
+            .to_string()
+            .contains("GSQ-RCO committed and staged experts"));
+        let cuda = Args::try_parse_from(args.into_iter().chain([
+            "--gguf-dir",
+            "weights",
+            "--gguf-gsq-rco",
+            "--device",
+            "cuda",
+        ]))
+        .unwrap();
+        assert!(check_cache_device(&cuda).is_err());
         assert!(Args::try_parse_from(args.into_iter().chain(["--shards", "weights"])).is_err());
         for extra in [
-            &["--gguf-gsq-rco"][..],
-            &["--gguf-ptq1-expert", "sidecar"],
-            &["--gguf-ptq1-expert-id", "90"],
+            &["--gguf-gsq-rco", "--gguf-ptq1-expert", "sidecar"][..],
+            &[
+                "--gguf-gsq-rco",
+                "--gguf-ptq1-expert",
+                "sidecar",
+                "--gguf-ptq1-expert-id",
+                "90",
+            ],
         ] {
             assert!(Args::try_parse_from(
                 args.into_iter()

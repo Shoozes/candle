@@ -56,16 +56,49 @@ pub(super) fn dot(a: &[f32], b: &[f32]) -> f32 {
             *sum = left.mul_add(*right, *sum);
         }
     }
-    let vectors = std::array::from_fn::<_, 8, _>(|i| {
-        (lanes[i] + lanes[i + 16]) + (lanes[i + 8] + lanes[i + 24])
-    });
-    let fold = std::array::from_fn::<_, 4, _>(|i| vectors[i] + vectors[i + 4]);
-    let sum = (fold[0] + fold[1]) + (fold[2] + fold[3]);
+    let sum = fold_dot_lanes(|i| lanes[i]);
     tails
         .0
         .iter()
         .zip(tails.1)
         .fold(sum, |sum, (a, b)| a.mul_add(*b, sum))
+}
+
+#[inline]
+pub(super) fn fold_dot_lanes(lane: impl Fn(usize) -> f32) -> f32 {
+    let vectors =
+        std::array::from_fn::<_, 8, _>(|i| (lane(i) + lane(i + 16)) + (lane(i + 8) + lane(i + 24)));
+    let fold = std::array::from_fn::<_, 4, _>(|i| vectors[i] + vectors[i + 4]);
+    (fold[0] + fold[1]) + (fold[2] + fold[3])
+}
+
+#[inline]
+fn sum_block(block: &[f32]) -> f64 {
+    let part = std::array::from_fn::<_, 4, _>(|i| block[i] + block[i + 4]);
+    f64::from((part[0] + part[2]) + (part[1] + part[3]))
+}
+
+/// Only selected positions are consumed. Empty groups of eight contribute
+/// exactly +0, while occupied groups keep their original ggml lane numbers.
+/// The caller supplies sorted, unique positions with finite scores.
+pub(super) fn selected_softmax(row: &mut [f32], selected: &[u32]) {
+    let max = selected
+        .iter()
+        .fold(f32::NEG_INFINITY, |m, &i| m.max(row[i as usize]));
+    let mut total = 0.0;
+    for group in selected.chunk_by(|a, b| a / 8 == b / 8) {
+        let mut block = [0f32; 8];
+        for &i in group {
+            let x = &mut row[i as usize];
+            *x = ggml_avx2_exp(*x - max);
+            block[i as usize % 8] = *x;
+        }
+        total += sum_block(&block);
+    }
+    let inv = (1.0 / total) as f32;
+    for &i in selected {
+        row[i as usize] *= inv;
+    }
 }
 
 pub(super) fn softmax(row: &mut [f32]) {
@@ -76,8 +109,7 @@ pub(super) fn softmax(row: &mut [f32]) {
         for x in &mut *block {
             *x = ggml_avx2_exp(*x - max);
         }
-        let part = std::array::from_fn::<_, 4, _>(|i| block[i] + block[i + 4]);
-        total += f64::from((part[0] + part[2]) + (part[1] + part[3]));
+        total += sum_block(block);
     }
     for x in blocks.into_remainder() {
         *x = (*x - max).exp();

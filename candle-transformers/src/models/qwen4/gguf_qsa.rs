@@ -199,6 +199,7 @@ impl Layer {
                 key_norm: key_norm.read_f32(parts)?,
                 indexer,
             },
+            attention::paged::enabled(parts.is_gsq_rco(), max_tokens),
         )?;
         Ok(Self {
             mix,

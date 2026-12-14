@@ -2,14 +2,29 @@
 
 See [STATUS.md](STATUS.md) for completed work and proof.
 
-## First. Qualify an opt-in GSQ-RCO CPU expert cache
+## 1. Decide F16 KV storage on CPU
 
-Use the [512 MiB screen](HYBRID.md#gsq-rco-cache-and-offload-screens) to add
-bounded per-layer admission. Preserve the uncached default and Q4_K_M
-cache contract. Prove the public cache option, exact 480+32 generation,
-reset, rollback and packed residency on counting and museum under a
-5 GiB Windows Job. Require at least 5% median gain on counting and at
-most 3% regression on museum.
+Check the [existing run](D:/Compact_Evidence/candle/runs/qwen4-gsq-long-eee5ec7e-20261213-01/continuation.log)
+before launching anything. Require all 12 full-input answers and citations,
+honest missing answers, exact reset and at least 10% lower 32K peak Job
+memory under 8 GiB. Keep F32 as default and CUDA held. Bind any passing
+option to a production CLI replay before adoption.
+
+## 2. Measure daily question latency
+
+Compare cold launch with reusing an authenticated model across questions.
+Require fresh-session logits after each reset, no retained evidence from
+the preceding question and peak Job memory under 8 GiB. Report median
+time to first token and completion on the same document and code set.
+If warm latency still exceeds ten seconds to first token, compare a smaller
+local model against the same answer and citation standard.
+
+## 3. Isolate expert setup cost
+
+Separate allocation, packed construction and validation from reads on
+the [real 32K workload](LONG_CONTEXT.md#measured-cpu-results). Advance
+a change only with repeatable full-prompt savings, exact logits, routes,
+rollback and reset within 8 GiB.
 
 ## Independent. Prepare the Candle instruction study
 
@@ -39,3 +54,7 @@ AI-edited: 2026-12-13 | agent=Codex/root | task=cleanup | change=queue routed pr
 AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=close routed prefill profiling and record its next gate
 AI-edited: 2026-12-13 | agent=Codex/root | task=cleanup | change=pin the IQ2_S production qualification and replay gates
 AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=queue GSQ-RCO opt-in cache qualification after the IQ2_S closeout
+AI-edited: 2026-12-13 | agent=Codex/root | task=review-recheck-cleanup | change=bound public GSQ-RCO cache admission and qualification
+AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=retire the qualified GSQ-RCO CPU cache batch
+AI-edited: 2026-12-14 | agent=Codex/root | task=cleanup | change=order unresolved CPU qualification and latency tasks
+AI-edited: 2026-12-14 | agent=Codex/root | task=closeout | change=retire 64K and retrieval gates

@@ -31,6 +31,7 @@ const SLOTS: &str = include_str!("gsq_rco_slots.tsv");
 pub(super) struct Bindings {
     pub blocks: usize,
     pub largest_expert_bytes: usize,
+    pub layer_expert_bytes: [usize; TEXT_BLOCKS],
 }
 
 pub(super) fn pins(directory: &Path) -> Result<[PartPin; 2]> {
@@ -158,11 +159,15 @@ pub(super) fn bind<'a>(directories: impl Iterator<Item = &'a Directory>) -> Resu
     if required != REQUIRED || mtp != MTP || expert_bytes.iter().any(|lanes| lanes.contains(&0)) {
         bail!("Qwen4 GSQ-RCO: incomplete decoder, routed expert, or MTP inventory")
     }
-    let largest_expert_bytes = expert_bytes.iter().try_fold(0usize, |largest, lanes| {
-        Ok::<_, Error>(largest.max(memory::sum(lanes)?))
-    })?;
+    let mut layer_expert_bytes = [0; TEXT_BLOCKS];
+    let mut largest_expert_bytes = 0;
+    for (size, lanes) in layer_expert_bytes.iter_mut().zip(expert_bytes) {
+        *size = memory::sum(&lanes)?;
+        largest_expert_bytes = largest_expert_bytes.max(*size);
+    }
     Ok(Bindings {
         blocks: TEXT_BLOCKS,
         largest_expert_bytes,
+        layer_expert_bytes,
     })
 }

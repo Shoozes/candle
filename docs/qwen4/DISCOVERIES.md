@@ -17,6 +17,7 @@ the [status](STATUS.md) states which Candle behavior is actually qualified.
 | Huge table does not imply huge per-token payload | PLE holds40,960,917,504 BF16 bytes;16 selected rows total4096 bytes | Add bounded lazy row access and explicit cache metrics. No speed/RSS claim until measured |
 | Qwen4 normalization is not one uniform RMSNorm | Pinned HF: grouped norms use FP32 `(1+w)`; GDN gated norm uses direct weight | Keep distinct APIs/fixtures and preserve cast order; MLX folding may change low-precision rounding |
 | QSA must select keys in the test | llama.cpp's model fixture deliberately uses top_k131072; some backend tests use prerelease GQA12 | Tiny selection budget plus actualGQA8 fixtures must exceed budget and compare selected attention |
+| Padded value reductions dominate near 32K | At chunk 64 and 32,700 seeded positions, GSQ-RCO CPU KV append took 0.123 s and ranking 0.109 s. Value reduction fell from 12.79 to 0.41 s. [Profile and exact checks](D:/Compact_Evidence/candle/runs/qwen4-gsq-rco-qsa-32k-eee5ec7e-20261213-01/summary.json). | Keep selected values in their original 32 partial-sum lanes and preserve masked-zero transitions and the final fold. Replay exact logits, ordered routes, reset and rollback at the long boundary. |
 | Compression needs raw unrotated indexer keys | Pinned HF/SGLang eager reference averages complete groups in FP32 before cast/norm/group-start RoPE | Do not pool already-rotated keys. Keep unfinished tail and raw cache independently testable |
 | Zero PLE convolution can hide a missing implementation | Inspected official reference test randomizes convolution weights | Use nonzero convolution fixtures before claiming full PLE parity |
 | Cache bugs are model errors | vLLM44693d51 fixes speculative raw-key ring overwrite; SGLangfaa190e2 fixes padded verify-row state corruption | Preserve rejected-draft rollback and padded-row isolation tests when adding MTP/batching |
@@ -161,3 +162,4 @@ Do not replace a historical receipt with a later source label.
 
 ---
 AI-edited: 2026-12-12T04:19:21-05:00 | agent=Codex/root | task=docs | change=record the qualified shared gate and up upload
+AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record the 32K GSQ-RCO attention bottleneck and exact sparse reduction

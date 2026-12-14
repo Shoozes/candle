@@ -565,6 +565,20 @@ The largest eligible offload, the Q8_0 residual mixers, accounted for
 compute. The Q6_K GDN outputs and Q8_0 PLE projections were smaller.
 [Offload screen](D:/Compact_Evidence/candle/runs/qwen4-iq2-s-production-a018843d-20261213-01/offload-screen.json).
 
+### GSQ-RCO CPU expert cache
+
+Use `gguf_text::Model::open_gsq_rco_cached` or add both `--gguf-gsq-rco` and
+`--gguf-expert-cache` to the pinned CPU GGUF example. The 512 MiB policy
+sizes each layer from authenticated packed spans and charges both cache
+copies. The default remains uncached, with no sidecar or CUDA admission.
+
+In one Windows CPU release build at `eee5ec7e`, alternating cache-off and
+cache-on pairs on frozen 480+32 moved median generation from
+76.70 to 70.31 s (8.33% lower) for counting and 80.14 to 78.53 s (2.01% lower) for museum.
+Both retained exact decisions, routes, reset and refusal rollback. Packed
+reads avoided matched cache hits. Peak Job memory was 2.92 GiB.
+[Public cache proof](D:/Compact_Evidence/candle/runs/qwen4-gsq-rco-public-cache-eee5ec7e-20261213-01/runtime-verdict.json).
+
 ### Routed expert reuse on Windows CPU
 
 The [measurement receipt](D:/Compact_Evidence/candle/runs/qwen4-expert-reuse-064f5dc0-20261211/verification.json)
@@ -653,8 +667,8 @@ to the CPU example with `--gguf-dir`. Build with
 `cargo build --release --locked --offline -j 2 -p candle-examples --example qwen4`.
 Use the bounded Job above with `--device cpu`, eight Rayon threads,
 `--gguf-context 512 --max-new-tokens 32 --verify-reset` and fresh logit
-and Job paths per run. The default remains uncached. The option is specific
-to the authenticated Q4_K_M CPU split.
+and Job paths per run. The default remains uncached. This profile uses the
+1 GiB policy for the authenticated Q4_K_M CPU split.
 
 Each session keeps up to 15 packed gate, up and down triples per layer
 using the frequency policy above. The 1 GiB budget includes the 1,012.5 MiB
@@ -694,7 +708,7 @@ saved 673 ms. Clearing the cache raised reset time from 2 to 107 ms,
 leaving the reset-plus-generation totals effectively tied at 84.051 s
 off and 84.056 s on. Counting reset took 3 ms off and 79 ms on.
 One pair per prompt on a shared host gives limited timing evidence.
-This result supports neither a default change nor expansion to GSQ-RCO.
+This comparison supports keeping the Q4_K_M cache opt-in.
 
 The forced CPU test with `QWEN4_EXPERT_CACHE=1` and `QWEN4_PROFILE=q4`
 matched pinned ggml at 6 and 30 tokens, then matched the frozen 512-position
@@ -794,3 +808,4 @@ AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record IQ4_XS CPU 
 AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record post-IQ4 routed prefill attribution and the IQ2_S screen
 AI-edited: 2026-12-13 | agent=Codex/root | task=cleanup | change=trim retired timing guidance and clarify the IQ2_S screen
 AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record IQ2_S qualification and measured GSQ-RCO follow-ups
+AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record the qualified public GSQ-RCO CPU cache and 5 GiB gate

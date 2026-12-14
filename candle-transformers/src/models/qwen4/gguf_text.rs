@@ -75,7 +75,7 @@ impl Limits {
 }
 
 pub struct Model {
-    expert_cache: Option<cache::Plan>,
+    expert_cache: Option<Vec<cache::Plan>>,
     prefix: Prefix,
     head: Head,
     limits: Limits,
@@ -122,7 +122,18 @@ impl Model {
     /// Authenticate the pinned GSQ-RCO and BF16 PLE pair and load its 40 CPU text blocks.
     /// The MTP spans are verified during admission and are excluded from text execution.
     pub fn open_gsq_rco(directory: &Path, limits: Limits) -> Result<Self> {
-        Self::open_gsq_rco_profile(directory, limits, None)
+        Self::open_gsq_rco_profile(directory, limits, None, false)
+    }
+
+    /// Open the authenticated GSQ-RCO CPU pair with a 512 MiB session-local
+    /// packed routed-expert cache. Reset drops every resident expert and rank.
+    pub fn open_gsq_rco_cached(directory: &Path, limits: Limits) -> Result<Self> {
+        if limits.max_bytes <= 2 * cache::GSQ_RCO_BUDGET {
+            bail!(
+                "qwen4 expert cache: insufficient memory for GSQ-RCO committed and staged experts"
+            )
+        }
+        Self::open_gsq_rco_profile(directory, limits, None, true)
     }
 
     /// Load the exact GSQ-RCO parent with the authenticated layer-39 expert-90
@@ -161,6 +172,7 @@ impl Model {
                 ..limits
             },
             Some(replacement),
+            false,
         )?;
         model.memory.fixed_weight_bytes += gguf_ternary::BYTES;
         model.memory.required_bytes += gguf_ternary::BYTES;
@@ -172,6 +184,7 @@ impl Model {
         directory: &Path,
         limits: Limits,
         replacement: Option<gguf_ternary::Replacement>,
+        cached: bool,
     ) -> Result<Self> {
         Self::check_limits(limits)?;
         let pins = gguf_gsq_rco::pins(directory)?;
@@ -201,7 +214,7 @@ impl Model {
             limits,
             Some(bindings),
             Some(startup),
-            false,
+            cached,
         )?;
         if let Some((identity, weight)) = admitted {
             model
@@ -230,14 +243,12 @@ impl Model {
         let spec = table
             .as_ref()
             .ok_or_else(|| Error::msg("qwen4 GGUF text: missing PLE table"))?;
-        if cached && bindings.is_some() {
-            bail!("qwen4 expert cache requires the released Q4_K_M split")
-        }
-        let mut plan = SplitPlan::locate(&parts, spec, limits, bindings)?;
-        let expert_cache = if cached {
-            Some(plan.reserve_cache(limits.max_bytes)?)
+        let mut plan = SplitPlan::locate(&parts, spec, limits, bindings.as_ref())?;
+        let (expert_cache, cache_budget) = if cached {
+            let (layers, budget) = plan.reserve_cache(limits.max_bytes, bindings.as_ref())?;
+            (Some(layers), budget)
         } else {
-            None
+            (None, 0)
         };
         let mut prefix = Prefix::from_budgeted_split(
             (parts, table),
@@ -255,11 +266,11 @@ impl Model {
         )?;
         if cached {
             memory.committed_cache_bytes =
-                memory::sum(&[memory.committed_cache_bytes, cache::BUDGET])?;
+                memory::sum(&[memory.committed_cache_bytes, cache_budget])?;
             memory.tentative_cache_bytes =
-                memory::sum(&[memory.tentative_cache_bytes, cache::BUDGET])?;
+                memory::sum(&[memory.tentative_cache_bytes, cache_budget])?;
             memory.required_bytes =
-                memory::sum(&[memory.required_bytes, cache::BUDGET, cache::BUDGET])?;
+                memory::sum(&[memory.required_bytes, cache_budget, cache_budget])?;
         }
         let head = plan.head.load(prefix.retained_parts())?;
         Ok(Self {
@@ -289,7 +300,7 @@ impl Model {
 
     pub fn start(&mut self) -> Result<Session<'_>> {
         Ok(Session {
-            decoder: self.prefix.start_with_cache(self.expert_cache)?,
+            decoder: self.prefix.start_with_cache(self.expert_cache.as_deref())?,
             head: &self.head,
             projections: OutputProjectionStats::default(),
             limits: self.limits,
@@ -310,13 +321,34 @@ struct SplitPlan {
 }
 
 impl SplitPlan {
-    fn reserve_cache(&mut self, ceiling: usize) -> Result<cache::Plan> {
-        let plan = cache::Plan::new(self.memory.blocks, self.expert_count, self.bytes_per_expert)?;
+    fn reserve_cache(
+        &mut self,
+        ceiling: usize,
+        bindings: Option<&gguf_gsq_rco::Bindings>,
+    ) -> Result<(Vec<cache::Plan>, usize)> {
+        let (layers, budget) = match bindings {
+            Some(bindings) => (
+                cache::Plan::for_layers(
+                    self.expert_count,
+                    bindings.layer_expert_bytes.into_iter(),
+                    cache::GSQ_RCO_BUDGET,
+                )?,
+                cache::GSQ_RCO_BUDGET,
+            ),
+            None => (
+                cache::Plan::for_layers(
+                    self.expert_count,
+                    std::iter::repeat_n(self.bytes_per_expert, self.memory.blocks),
+                    cache::Q4_BUDGET,
+                )?,
+                cache::Q4_BUDGET,
+            ),
+        };
         // Loading the packed head finishes before any session starts. Reserve
         // the larger of that startup scratch and the worst-case forward where
         // every resident expert is replaced and both generations coexist.
         let head = &mut self.head;
-        let copies = memory::product(&[2, cache::BUDGET])?;
+        let copies = memory::product(&[2, budget])?;
         let workspace = head
             .workspace_bytes
             .max(memory::sum(&[head.forward_workspace, copies])?);
@@ -326,14 +358,14 @@ impl SplitPlan {
                 Error::msg("qwen4 expert cache: insufficient memory for head and staged experts")
             })?;
         head.workspace_bytes = workspace - copies;
-        Ok(plan)
+        Ok((layers, budget))
     }
 
     fn locate(
         parts: &gguf_split::Parts,
         table: &gguf_split::Table,
         limits: Limits,
-        bindings: Option<gguf_gsq_rco::Bindings>,
+        bindings: Option<&gguf_gsq_rco::Bindings>,
     ) -> Result<Self> {
         let metadata = &parts[0].1;
         let dim = |name| memory::dimension(metadata, name);

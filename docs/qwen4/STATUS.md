@@ -2,6 +2,10 @@
 
 ## Current boundary
 
+See [GSQ-RCO long-context CPU](LONG_CONTEXT.md) for the separate 8 GiB
+profile, document questions, memory limits and measured Windows results.
+The 512-position GPU qualification below has its own execution boundary.
+
 The [Windows CPU and hybrid RTX 4090 profile](HYBRID.md) runs the two
 authenticated GGUF formats through 40 text blocks. Q4_K_M and GSQ-RCO
 each matched their own CPU logits and ordered routes across 512 positions.
@@ -1527,3 +1531,4 @@ AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=distinguish the CP
 AI-edited: 2026-12-12 | agent=Codex/root | task=work | change=record RTX 4090 decision-only projection proof
 AI-edited: 2026-12-12 | agent=Codex/root | task=work | change=record paired Qwen4 Windows timings
 AI-edited: 2026-12-12 | agent=Codex/root | task=work | change=close GSQ-RCO paired timing
+AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=link separate GSQ-RCO long-context CPU evidence

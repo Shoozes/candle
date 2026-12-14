@@ -1,4 +1,4 @@
-use super::super::attention::gguf_reduction_width;
+use super::super::attention::{gguf_reduction_width, paged};
 use super::gguf_split::Parts;
 use super::{gguf_ple_rows, gguf_ple_weights, ngram, Limits};
 use candle::quantized::gguf_file::{Directory, Value};
@@ -102,6 +102,7 @@ pub(in crate::models::qwen4) fn admit(
         ple_cache,
         product(&[memory.blocks - indexed_blocks, recurrent_cache])?,
     ])?;
+    let mut tentative = cache;
 
     // Charge the outer residual, the current block's hyper-connection inputs,
     // RMS (including F64 accumulation), intermediate gates, and residual merge.
@@ -155,12 +156,25 @@ pub(in crate::models::qwen4) fn admit(
             let slots = sum(&[budget, group - 1])?;
             let pools = sequence / group;
             let tail = sequence.min(group - 1);
-            let index_cache = sum(&[
-                f32s(&[pools, index_width])?,
-                f32s(&[tail, tail_width])?,
+            let pool_cache = sum(&[f32s(&[pools, index_width])?, f32s(&[tail, tail_width])?])?;
+            let (staged_rows, directory) = if paged::enabled(parts.is_gsq_rco(), sequence) {
+                // Shared sealed pages are never duplicated. Allow a new partial
+                // page, both reference tables and page/allocator metadata.
+                (
+                    sequence.min(sum(&[chunk, paged::ROWS - 1])?),
+                    product(&[sequence.div_ceil(paged::ROWS), 192])?,
+                )
+            } else {
+                (sequence, 0)
+            };
+            let index_cache = sum(&[pool_cache, directory, f32s(&[2, staged_rows, kv_width])?])?;
+            cache = sum(&[
+                cache,
+                pool_cache,
+                directory,
                 f32s(&[2, sequence, kv_width])?,
             ])?;
-            cache = sum(&[cache, index_cache])?;
+            tentative = sum(&[tentative, index_cache])?;
             // Cover the append/rotation buffers, per-chunk IDs and per-row
             // scores, and K/V gather and masked reduction at maximum visibility.
             let qsa_workspace = sum(&[
@@ -183,7 +197,7 @@ pub(in crate::models::qwen4) fn admit(
     // converted/concatenated tensor. It runs before any session caches exist.
     let load_workspace = product(&[2, largest_block])?.max(1024 * 1024);
     let peak_workspace_bytes = sum(&[common, workspace])?.max(load_workspace);
-    let required_bytes = sum(&[fixed_weight_bytes, cache, cache, peak_workspace_bytes])?;
+    let required_bytes = sum(&[fixed_weight_bytes, cache, tentative, peak_workspace_bytes])?;
     if required_bytes > memory.max_bytes {
         bail!(
             "qwen4 GGUF memory: prefix requires {required_bytes} bytes, budget is {}",
@@ -194,7 +208,7 @@ pub(in crate::models::qwen4) fn admit(
         MemoryPlan {
             fixed_weight_bytes,
             committed_cache_bytes: cache,
-            tentative_cache_bytes: cache,
+            tentative_cache_bytes: tentative,
             peak_workspace_bytes,
             required_bytes,
             max_chunk_tokens: chunk,

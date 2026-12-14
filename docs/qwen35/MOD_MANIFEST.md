@@ -74,6 +74,11 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 
 ## Qwen4 additions
 
+- `candle-examples/examples/qwen4/document.rs`
+- `candle-examples/examples/qwen4/document_tests.rs`
+- `candle-transformers/src/models/qwen4/gguf_kv.rs`
+- `docs/qwen4/LONG_CONTEXT.md`
+
 - `candle-kernels/src/qwen4.cu`
 - `candle-transformers/src/models/qwen4/gguf_expert_cache.rs`
 - `candle-transformers/src/models/qwen4/gguf_generation.rs`
@@ -240,3 +245,4 @@ AI-edited: 2026-12-11 | agent=Codex/root | task=qwen4-hybrid | change=register t
 AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=register the Qwen4 CPU expert reuse analysis and tests
 AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=register the session-local Q4_K_M CPU expert cache
 AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=register the Qwen4 GGUF CPU generation path
+AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=register the long-context CPU sources and replay guide

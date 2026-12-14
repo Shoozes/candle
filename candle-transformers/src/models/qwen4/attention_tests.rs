@@ -5,6 +5,33 @@ use serde_json::Value;
 #[path = "attention_probe_tests.rs"]
 mod probe;
 
+#[test]
+fn sparse_softmax_preserves_ggml_blocks_across_masks() {
+    for width in [32, 96, 2048, 8192, 32768, 65536] {
+        for step in [2, 3, 7, 8, 21, 129, 4096] {
+            let ids: Vec<_> = (0..width as u32)
+                .filter(|&i| (i * 133 + (i >> 2)) % step == 0 || i + 1 == width as u32)
+                .collect();
+            let mut full = vec![f32::NEG_INFINITY; width];
+            for (j, &i) in ids.iter().enumerate() {
+                full[i as usize] = match j % 29 {
+                    0 => -0.0,
+                    1 => f32::MIN,
+                    2 => -87.0,
+                    3 => f32::from_bits(1),
+                    _ => ((i * 227) % 1009) as f32 / 64.0 - 13.0,
+                };
+            }
+            let mut sparse = full.clone();
+            selected_softmax(&mut sparse, &ids);
+            softmax(&mut full);
+            for i in ids {
+                assert_eq!(sparse[i as usize].to_bits(), full[i as usize].to_bits());
+            }
+        }
+    }
+}
+
 fn fixture() -> Value {
     serde_json::from_str(include_str!(
         "../../../../tests/fixtures/qwen4/attention-golden.json"
@@ -181,16 +208,16 @@ fn qwen4_attention_rejected_continuation_preserves_selected_and_main_state() {
         vec(&run(&mut candidate, 0, 7)),
         vec(&run(&mut control, 0, 7))
     );
-    let keys = vec(&candidate.kv.as_ref().unwrap().key);
+    let keys = vec(candidate.kv.as_ref().unwrap().tensors().0);
     assert!(candidate.forward(&inputs, &cos, &sin).is_err());
-    assert_eq!(vec(&candidate.kv.as_ref().unwrap().key), keys);
+    assert_eq!(vec(candidate.kv.as_ref().unwrap().tensors().0), keys);
     assert_eq!(
         vec(&run(&mut candidate, 7, 8)),
         vec(&run(&mut control, 7, 8))
     );
     assert_eq!(
-        vec(&candidate.kv.unwrap().value),
-        vec(&control.kv.unwrap().value)
+        vec(candidate.kv.unwrap().tensors().1),
+        vec(control.kv.unwrap().tensors().1)
     );
 }
 
@@ -309,6 +336,57 @@ fn gguf_sparse_attention_distinguishes_heads_and_kv_banks_at_32_positions() -> R
             .map(f32::to_bits)
             .collect::<Vec<_>>();
         assert_eq!(actual, expected, "{visible} visible positions");
+    }
+    Ok(())
+}
+
+#[test]
+fn sparse_value_tiles_match_padded_dot_with_gaps_and_signed_zero() -> Result<()> {
+    let width = 19;
+    for visible in [31, 32, 33, 97, 32764] {
+        let padded = gguf_reduction_width(visible)?;
+        let chosen: Vec<u32> = (0..visible as u32)
+            .filter(|&pos| pos < 34 || pos % 101 == 0 || pos as usize + 2 >= visible)
+            .collect();
+        let mut probabilities = vec![0.0; padded];
+        let mut values = Vec::with_capacity(chosen.len() * width);
+        for &pos in &chosen {
+            probabilities[pos as usize] = if pos % 3 == 0 { 0.125 } else { 0.25 };
+            for channel in 0..width {
+                values.push(match (channel + pos as usize) % 11 {
+                    0 => 1.0e10,
+                    1 => -1.0e10,
+                    2 => f32::from_bits(0x8000_0001),
+                    3 => -0.0,
+                    4 => 0.0,
+                    _ => (pos as f32 - channel as f32) / 16.0,
+                });
+            }
+        }
+        let mut actual = Vec::new();
+        let mut scratch = vec![0.0; padded];
+        sparse_gguf_values(
+            &values,
+            &chosen,
+            &probabilities,
+            width,
+            &mut scratch,
+            &mut actual,
+        );
+        let expected: Vec<_> = (0..width)
+            .map(|channel| {
+                let mut column = vec![0.0; padded];
+                for (&position, row) in chosen.iter().zip(values.chunks_exact(width)) {
+                    column[position as usize] = row[channel];
+                }
+                dot(&column, &probabilities).to_bits()
+            })
+            .collect();
+        assert_eq!(
+            actual.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            expected,
+            "{visible} visible positions"
+        );
     }
     Ok(())
 }

@@ -117,6 +117,11 @@ fn gsq_rco_binds_complete_inventory_without_model_payloads() -> Result<()> {
     let bindings = parts.bind_gsq_rco()?;
     assert_eq!(bindings.blocks, 40);
     assert_eq!(bindings.largest_expert_bytes, 1_351_680);
+    assert_eq!(bindings.layer_expert_bytes[..2], [991_232, 729_088]);
+    assert_eq!(
+        bindings.layer_expert_bytes.iter().copied().max(),
+        Some(bindings.largest_expert_bytes)
+    );
 
     let table_dir = &parts[1].1;
     let entry = &table_dir.tensor_infos[gguf_split::TABLE];
@@ -128,12 +133,17 @@ fn gsq_rco_binds_complete_inventory_without_model_payloads() -> Result<()> {
         width,
         bf16: true,
     };
+    #[cfg(target_pointer_width = "64")]
+    check_long_context_plans(&parts, &table, &bindings)?;
     let limits = Limits {
         max_tokens: 128,
         max_chunk_tokens: 6,
         max_bytes: 5 * 1024 * 1024 * 1024,
     };
-    let plan = SplitPlan::locate(&parts, &table, limits, Some(bindings))?;
+    let mut plan = SplitPlan::locate(&parts, &table, limits, Some(&bindings))?;
+    assert!(plan
+        .reserve_cache(cache::GSQ_RCO_BUDGET, Some(&bindings))
+        .is_err());
     assert_eq!(plan.decoder.selected_expert_bytes, 6 * 8 * 1_351_680);
     assert_eq!(plan.rows.max_decoded_bytes, 6 * 16 * 128 * size_of::<f32>());
     let (memory, interval) = memory::admit(
@@ -171,5 +181,54 @@ fn gsq_rco_binds_complete_inventory_without_model_payloads() -> Result<()> {
     )?;
     assert_eq!(reader.layout().row_width(), 128);
     println!("verified required=882 mtp=30 blocks=40 header_bytes={read_bytes} projected_startup_bytes={startup} selected_expert_bytes={} memory={total:?}", plan.decoder.selected_expert_bytes);
+    Ok(())
+}
+
+// This only reads directory metadata. A fitting plan still needs a bounded
+// real prompt, and larger planning ceilings never allocate a session.
+#[cfg(target_pointer_width = "64")]
+fn check_long_context_plans(
+    parts: &gguf_split::Parts,
+    table: &gguf_split::Table,
+    bindings: &gguf_gsq_rco::Bindings,
+) -> Result<()> {
+    for context in [32_768, 65_536, 131_072, 262_144] {
+        for cached in [false, true] {
+            let estimate = |max_bytes| -> Result<usize> {
+                let limits = Limits {
+                    max_tokens: context,
+                    max_chunk_tokens: 64,
+                    max_bytes,
+                };
+                limits.validate_generation(context - 32, 32)?;
+                let mut plan = SplitPlan::locate(parts, table, limits, Some(bindings))?;
+                let budget = if cached {
+                    plan.reserve_cache(max_bytes, Some(bindings))?.1
+                } else {
+                    0
+                };
+                let (prefix, _) = memory::admit(
+                    parts,
+                    plan.decoder,
+                    plan.memory,
+                    &plan.hash,
+                    plan.hash_limits,
+                    &plan.rows,
+                    &plan.ple,
+                )?;
+                let total = plan.head.total_memory(prefix)?;
+                memory::sum(&[total.required_bytes, budget, budget])
+            };
+            let required = estimate(64 << 30)?;
+            assert_eq!(estimate(required)?, required);
+            assert!(estimate(required - 1).is_err());
+            let fits = estimate(8 << 30).is_ok();
+            assert_eq!(fits, required <= 8 << 30);
+            if context <= 65_536 {
+                assert!(fits, "GSQ-RCO plan exceeds 8 GiB at {context}");
+            }
+            println!("gsq_plan context={context} chunk=64 cached={cached} bytes={required} fits_8gib={fits}");
+        }
+    }
     Ok(())
 }

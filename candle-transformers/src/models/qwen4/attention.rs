@@ -1,10 +1,13 @@
 //! CPU grouped-query attention over the tokens selected by the QSA indexer.
 
 use super::bf16_projection::Projection;
-use super::gguf_router::{dot, softmax};
+use super::gguf_router::{dot, fold_dot_lanes, selected_softmax, softmax};
 use super::layer_math::{check_cpu_tensor, sigmoid, Geometry, GroupedRmsNorm};
 use super::qsa;
 use candle::{bail, DType, Device, Error, Result, Tensor};
+
+#[path = "gguf_kv.rs"]
+pub(super) mod paged;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
@@ -39,6 +42,7 @@ pub struct Layer {
     config: Config,
     dtype: DType,
     gguf: bool,
+    paged: bool,
     query_width: usize,
     query_gate: Projection,
     key: Projection,
@@ -50,9 +54,36 @@ pub struct Layer {
 }
 
 #[derive(Clone)]
-struct Kv {
-    key: Tensor,
-    value: Tensor,
+enum Kv {
+    Dense { key: Tensor, value: Tensor },
+    Paged(paged::Pages),
+}
+
+impl Kv {
+    fn len(&self) -> usize {
+        match self {
+            Self::Dense { key, .. } => key.dims()[0],
+            Self::Paged(pages) => pages.len,
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Dense { key, value } => [key, value]
+                .into_iter()
+                .map(|t| t.elem_count() * t.dtype().size_in_bytes())
+                .sum(),
+            Self::Paged(pages) => pages.bytes(),
+        }
+    }
+
+    #[cfg(test)]
+    fn tensors(&self) -> (&Tensor, &Tensor) {
+        match self {
+            Self::Dense { key, value } => (key, value),
+            Self::Paged(pages) => pages.tensors(),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -70,20 +101,12 @@ pub(super) struct Cache {
 
 impl Cache {
     pub(super) fn bytes(&self) -> usize {
-        self.kv.as_ref().map_or(0, |kv| {
-            [&kv.key, &kv.value]
-                .into_iter()
-                .map(|t| t.elem_count() * t.dtype().size_in_bytes())
-                .sum()
-        }) + self.indexer.bytes()
+        self.kv.as_ref().map_or(0, Kv::bytes) + self.indexer.bytes()
     }
 
     #[cfg(test)]
     pub(super) fn tensors(&self) -> (Option<(&Tensor, &Tensor)>, &qsa::Cache) {
-        (
-            self.kv.as_ref().map(|kv| (&kv.key, &kv.value)),
-            &self.indexer,
-        )
+        (self.kv.as_ref().map(Kv::tensors), &self.indexer)
     }
 }
 
@@ -105,7 +128,7 @@ impl Layer {
         )
     }
 
-    pub(super) fn from_gguf(config: Config, weights: GgufWeights) -> Result<Self> {
+    pub(super) fn from_gguf(config: Config, weights: GgufWeights, paged: bool) -> Result<Self> {
         let dtype = DType::F32;
         let (query_width, _, _) = widths(config, dtype)?;
         let geometry = Geometry::new(1, config.head_width, dtype)?;
@@ -115,6 +138,7 @@ impl Layer {
             config,
             dtype,
             gguf: true,
+            paged,
             query_width,
             query_gate: weights.query_gate,
             key: weights.key,
@@ -170,6 +194,7 @@ impl Layer {
             config,
             dtype,
             gguf: false,
+            paged: false,
             query_width,
             query_gate: projection(&weights.query_gate)?,
             key: projection(&weights.key)?,
@@ -213,10 +238,7 @@ impl State<'_> {
 
     #[cfg(test)]
     pub(super) fn cache_tensors(&self) -> (Option<(&Tensor, &Tensor)>, &qsa::State<'_>) {
-        (
-            self.kv.as_ref().map(|kv| (&kv.key, &kv.value)),
-            &self.indexer,
-        )
+        (self.kv.as_ref().map(Kv::tensors), &self.indexer)
     }
 
     pub fn reset(&mut self) {
@@ -224,7 +246,7 @@ impl State<'_> {
     }
 
     pub(super) fn position(&self) -> usize {
-        self.kv.as_ref().map_or(0, |kv| kv.key.dims()[0])
+        self.kv.as_ref().map_or(0, Kv::len)
     }
 
     pub fn forward(&mut self, hidden: &Tensor, cos: &Tensor, sin: &Tensor) -> Result<Tensor> {
@@ -284,25 +306,37 @@ impl State<'_> {
             .value
             .forward(hidden)?
             .reshape((n, c.kv_heads, c.head_width))?;
-        let append = |new: Tensor, old: Option<&Tensor>| -> Result<Tensor> {
-            let all = match old {
-                Some(old) => Tensor::cat(&[old, &new], 0)?,
-                None => new,
-            };
-            Ok(all.detach())
-        };
-        let next_kv = Kv {
-            key: append(key, self.kv.as_ref().map(|kv| &kv.key))?,
-            value: append(value, self.kv.as_ref().map(|kv| &kv.value))?,
+        let next_kv = match &self.kv {
+            Some(Kv::Paged(history)) => {
+                Kv::Paged(paged::Pages::append(Some(history), &key, &value)?)
+            }
+            None if layer.paged => Kv::Paged(paged::Pages::append(None, &key, &value)?),
+            Some(Kv::Dense { key: k, value: v }) => Kv::Dense {
+                key: Tensor::cat(&[k, &key], 0)?.detach(),
+                value: Tensor::cat(&[v, &value], 0)?.detach(),
+            },
+            None => Kv::Dense {
+                key: key.detach(),
+                value: value.detach(),
+            },
         };
         observe("query", &query)?;
         observe("gate", &gate)?;
-        observe("keys", &next_kv.key)?;
-        observe("values", &next_kv.value)?;
+        if let Kv::Dense { key, value } = &next_kv {
+            observe("keys", key)?;
+            observe("values", value)?;
+        }
         let mut context = Vec::new();
+        let mut gathered = paged::Selection::default();
         context.try_reserve_exact(n).map_err(Error::wrap)?;
         for (offset, ids) in ids.to_vec2::<i32>()?.into_iter().enumerate() {
-            context.push(layer.attend(&query.get(offset)?, &next_kv, ids, past + offset + 1)?);
+            context.push(layer.attend(
+                &query.get(offset)?,
+                &next_kv,
+                ids,
+                past + offset + 1,
+                &mut gathered,
+            )?);
         }
         let context = Tensor::stack(&context, 0)?;
         observe("context", &context)?;
@@ -316,7 +350,14 @@ impl State<'_> {
 }
 
 impl Layer {
-    fn attend(&self, query: &Tensor, kv: &Kv, indices: Vec<i32>, visible: usize) -> Result<Tensor> {
+    fn attend(
+        &self,
+        query: &Tensor,
+        kv: &Kv,
+        indices: Vec<i32>,
+        visible: usize,
+        gathered: &mut paged::Selection,
+    ) -> Result<Tensor> {
         let c = self.config;
         let mut selected = Vec::new();
         selected
@@ -336,6 +377,16 @@ impl Layer {
         if selected.is_empty() || selected.windows(2).any(|pair| pair[0] == pair[1]) {
             bail!("qwen4 attention: empty or duplicate selection")
         }
+        let q = query
+            .reshape((c.kv_heads, c.query_heads / c.kv_heads, c.head_width))?
+            .to_dtype(DType::F32)?;
+        let (key, value) = match kv {
+            Kv::Dense { key, value } => (key, value),
+            Kv::Paged(pages) => {
+                pages.gather(&selected, gathered)?;
+                return attend_gguf_rows(&q, &gathered.keys, &gathered.values, &selected, visible);
+            }
+        };
         let selection = Tensor::new(selected.as_slice(), &Device::Cpu)?;
         let gather = |tensor: &Tensor| {
             tensor
@@ -343,11 +394,8 @@ impl Layer {
                 .transpose(0, 1)?
                 .to_dtype(DType::F32)
         };
-        let q = query
-            .reshape((c.kv_heads, c.query_heads / c.kv_heads, c.head_width))?
-            .to_dtype(DType::F32)?;
-        let k = gather(&kv.key)?;
-        let v = gather(&kv.value)?;
+        let k = gather(key)?;
+        let v = gather(value)?;
         if self.gguf {
             return attend_gguf(&q, &k, &v, &selected, visible);
         }
@@ -393,15 +441,25 @@ fn attend_gguf(
     selected: &[u32],
     visible: usize,
 ) -> Result<Tensor> {
-    let (_, per_head, width) = query.dims3()?;
-    let queries = query.flatten_all()?.to_vec1::<f32>()?;
     let keys = key.flatten_all()?.to_vec1::<f32>()?;
     let values = value.flatten_all()?.to_vec1::<f32>()?;
+    attend_gguf_rows(query, &keys, &values, selected, visible)
+}
+
+fn attend_gguf_rows(
+    query: &Tensor,
+    keys: &[f32],
+    values: &[f32],
+    selected: &[u32],
+    visible: usize,
+) -> Result<Tensor> {
+    let (_, per_head, width) = query.dims3()?;
+    let queries = query.flatten_all()?.to_vec1::<f32>()?;
     // The padded ggml cache keeps partial rows in the AVX2 reduction. Masked
     // slots make every later 32-position block neutral for softmax and the dot.
     let reduction_width = gguf_reduction_width(visible)?;
     let mut probabilities = vec![0f32; reduction_width];
-    let mut column = vec![0f32; reduction_width];
+    let mut scratch = vec![0f32; reduction_width];
     let mut output = Vec::new();
     output
         .try_reserve_exact(queries.len())
@@ -413,22 +471,88 @@ fn attend_gguf(
         .zip(keys.chunks_exact(bank_width))
         .zip(values.chunks_exact(bank_width))
     {
+        let finite_values = values.iter().all(|value| value.is_finite());
         for query in queries.chunks_exact(width) {
             probabilities.fill(f32::NEG_INFINITY);
             for (&position, key) in selected.iter().zip(keys.chunks_exact(width)) {
                 probabilities[position as usize] = dot(key, query) * scale;
             }
-            // Keep logical positions for both the softmax reduction and the value dot.
-            softmax(&mut probabilities);
-            for channel in 0..width {
-                for (&position, value) in selected.iter().zip(values.chunks_exact(width)) {
-                    column[position as usize] = value[channel];
+            let finite_scores = selected
+                .iter()
+                .all(|&position| probabilities[position as usize].is_finite());
+            if finite_scores && finite_values && selected.len() <= reduction_width / 4 {
+                selected_softmax(&mut probabilities, selected);
+            } else {
+                softmax(&mut probabilities);
+            }
+            if finite_scores && finite_values {
+                sparse_gguf_values(
+                    values,
+                    selected,
+                    &probabilities,
+                    width,
+                    &mut scratch,
+                    &mut output,
+                );
+            } else {
+                // Preserve the dense arithmetic for exceptional values and scores.
+                scratch.fill(0.0);
+                for channel in 0..width {
+                    for (&position, value) in selected.iter().zip(values.chunks_exact(width)) {
+                        scratch[position as usize] = value[channel];
+                    }
+                    output.push(dot(&scratch, &probabilities));
                 }
-                output.push(dot(&column, &probabilities));
             }
         }
     }
     Tensor::from_vec(output, query.elem_count(), &Device::Cpu)
+}
+
+fn sparse_gguf_values(
+    values: &[f32],
+    selected: &[u32],
+    probabilities: &[f32],
+    width: usize,
+    scratch: &mut [f32],
+    output: &mut Vec<f32>,
+) {
+    // Process channels in tiles so the existing padded-column budget also
+    // covers the 32 accumulators per channel. Each lane sees its selected
+    // positions in the same order as the dense ggml value dot.
+    let max_tile = (scratch.len() / 32).min(width);
+    for start in (0..width).step_by(max_tile) {
+        let tile = max_tile.min(width - start);
+        let lanes = &mut scratch[..32 * tile];
+        lanes.fill(0.0);
+        let mut next = [0; 32];
+        for (&position, row) in selected.iter().zip(values.chunks_exact(width)) {
+            let position = position as usize;
+            let lane = position % 32;
+            let sums = &mut lanes[lane * tile..(lane + 1) * tile];
+            if position > next[lane] {
+                // Masked +0 products leave nonzero sums alone and clear -0.
+                for sum in &mut *sums {
+                    *sum += 0.0;
+                }
+            }
+            let factor = probabilities[position];
+            for (sum, &value) in sums.iter_mut().zip(&row[start..start + tile]) {
+                *sum = value.mul_add(factor, *sum);
+            }
+            next[lane] = position + 32;
+        }
+        for (lane, &position) in next.iter().enumerate() {
+            if position < probabilities.len() {
+                for sum in &mut lanes[lane * tile..(lane + 1) * tile] {
+                    *sum += 0.0;
+                }
+            }
+        }
+        for channel in 0..tile {
+            output.push(fold_dot_lanes(|lane| lanes[lane * tile + channel]));
+        }
+    }
 }
 
 pub(super) fn gguf_reduction_width(visible: usize) -> Result<usize> {
