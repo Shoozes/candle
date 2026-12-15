@@ -95,6 +95,63 @@ impl MixerState<'_> {
 
 impl Prefix {
     #[cfg(feature = "cuda")]
+    pub(super) fn routed_costs(&self) -> Result<Vec<usize>> {
+        let mut grids = std::collections::HashSet::new();
+        std::iter::once(&self.experts)
+            .chain(self.following.iter().map(|b| &b.experts))
+            .map(|layer| layer.routed_cost(&mut grids))
+            .collect()
+    }
+
+    #[cfg(feature = "cuda")]
+    pub(super) fn stream_costs(&self) -> Result<(Vec<usize>, usize, usize)> {
+        let mut grids = std::collections::HashSet::new();
+        let mut codes = 0;
+        let mut slot = 0;
+        let mut banks = Vec::new();
+        for layer in std::iter::once(&self.experts).chain(self.following.iter().map(|b| &b.experts))
+        {
+            let bytes = layer.matrix_bytes();
+            let bank = memory::sum(&bytes)?;
+            let extra = layer
+                .routed_cost(&mut grids)?
+                .checked_sub(bank)
+                .ok_or_else(|| candle::Error::msg("qwen4 CUDA: invalid grid estimate"))?;
+            codes = memory::sum(&[codes, extra])?;
+            slot = slot.max(bytes.into_iter().max().unwrap_or(0));
+            banks.push(bank);
+        }
+        Ok((banks, codes, slot))
+    }
+
+    #[cfg(feature = "cuda")]
+    pub(super) fn offload_routed(
+        &mut self,
+        gpu: &std::sync::Arc<super::gguf_hybrid::Hybrid>,
+        layers: usize,
+        slot: usize,
+    ) -> Result<()> {
+        if slot > 0 {
+            super::gguf_hybrid::routed::reserve_stream(gpu, slot)?;
+        }
+        self.attention.offload(gpu)?;
+        let parts = self.attention.borrow_split();
+        let mut grids = super::gguf_hybrid::routed::Grids::new();
+        self.experts
+            .offload_routed(gpu, &mut grids, parts, layers > 0, slot > 0)?;
+        for (i, block) in self.following.iter_mut().enumerate() {
+            match &mut block.attention {
+                Mixer::Recurrent(layer) => layer.offload(gpu)?,
+                Mixer::Qsa(layer) => layer.offload(gpu)?,
+            }
+            block
+                .experts
+                .offload_routed(gpu, &mut grids, parts, i + 1 < layers, slot > 0)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "cuda")]
     pub(super) fn offload(
         &mut self,
         gpu: &std::sync::Arc<super::gguf_hybrid::Hybrid>,
@@ -430,7 +487,35 @@ impl ForwardAccounting {
     }
 }
 
-impl State<'_> {
+// A checkpoint is private to the borrowing text session. None of the
+// authenticated readers, weights or expert dispatch counts is rewound.
+pub(super) struct Checkpoint<'a> {
+    first: gguf_gdn::RecurrentState<'a>,
+    ple: ple::Snapshot<'a>,
+    following: Vec<(MixerState<'a>, &'a gguf_moe::Layer)>,
+    position: usize,
+}
+
+impl<'a> State<'a> {
+    pub(super) fn checkpoint(&self) -> Checkpoint<'a> {
+        Checkpoint {
+            first: self.attention.snapshot(),
+            ple: self.ple.snapshot(),
+            following: self.following.clone(),
+            position: self.position(),
+        }
+    }
+
+    pub(super) fn resume(&mut self, checkpoint: &Checkpoint<'a>) {
+        self.attention.restore(&checkpoint.first);
+        self.ple.restore(&checkpoint.ple);
+        self.following.clone_from(&checkpoint.following);
+        self.forward = ForwardAccounting {
+            position: checkpoint.position,
+            ..Default::default()
+        };
+    }
+
     /// Return the wide residual at the end of this prefix and commit its causal states together.
     pub fn forward(&mut self, tokens: &[u32]) -> Result<Tensor> {
         self.forward_observed(tokens, |_, _, _| {})

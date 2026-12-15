@@ -1,30 +1,66 @@
 # Qwen4 implementation queue
 
-See [STATUS.md](STATUS.md) for completed work and proof.
+See [status](STATUS.md) for completed work. Keep F32 as the default.
 
-## 1. Decide F16 KV storage on CPU
+## 1. Reduce first-token latency on a fresh document
 
-Check the [existing run](D:/Compact_Evidence/candle/runs/qwen4-gsq-long-eee5ec7e-20261213-01/continuation.log)
-before launching anything. Require all 12 full-input answers and citations,
-honest missing answers, exact reset and at least 10% lower 32K peak Job
-memory under 8 GiB. Keep F32 as default and CUDA held. Bind any passing
-option to a production CLI replay before adoption.
+Open `workflow__qwen4_cuda_prefill`. Use [the F32 baseline](RESIDENT_CUDA.md#final-f32-controls-on-this-build)
+and [the 12-case replay](RESIDENT_CUDA.md#reproduce-the-comparison). Keep
+one authenticated load, all 40 expert layers resident and prefix reuse off.
 
-## 2. Measure daily question latency
+1. Profile `dev-blocks` at 5,048 prompt tokens. Separate GPU work, waits
+   and host copies for GDN and residual gates. Compare expert dispatch
+   and attention. Screen one change at the largest measured cost.
+2. Require three alternating uninstrumented prefill wins with identical
+   decision logits, routes, host sigmoid rounding, rollback and reset.
+   Stop if the win fails to repeat.
+3. Recheck all 12 fresh inputs and the 32K and 64K controls. Verify
+   memory and release under the 20 GiB Windows Job. Report progress toward
+   a ten-second median to first token and sustain 30 tokens/s on code.
 
-Compare cold launch with reusing an authenticated model across questions.
-Require fresh-session logits after each reset, no retained evidence from
-the preceding question and peak Job memory under 8 GiB. Report median
-time to first token and completion on the same document and code set.
-If warm latency still exceeds ten seconds to first token, compare a smaller
-local model against the same answer and citation standard.
+## 2. Improve short-answer accuracy
 
-## 3. Isolate expert setup cost
+Freeze new arithmetic and coding cases. Grade [uncited integers](RESIDENT_CUDA.md#short-answer-controls)
+separately from [single cited values](RESIDENT_CUDA.md#single-value-document-answers).
+Keep raw answers, EOS and truncation. Separate operator errors from
+formatting and greedy IDs from batch-size or tie effects. Require more
+exact answers without losing correct values, citations or abstentions.
 
-Separate allocation, packed construction and validation from reads on
-the [real 32K workload](LONG_CONTEXT.md#measured-cpu-results). Advance
-a change only with repeatable full-prompt savings, exact logits, routes,
-rollback and reset within 8 GiB.
+## 3. Check long-document recall before increasing context
+
+Use [both F32 placements](RESIDENT_CUDA.md#streaming-packed-experts).
+Freeze cited questions on both sides of 64K, including late distractors,
+two-source answers and missing facts. Verify answers, source IDs, exact reset
+and prefix hits. At 128K keep the 20 GiB Job and 2 GiB VRAM reserve.
+Separate reads, staging and QSA time. Reject speed gains that lower scores.
+
+Only then consider native 256K. Start with [Q8_0 blocks](D:/Compact_Evidence/candle/runs/qwen4-adaptive-9fbc2995-20261215-01/byte-block.json)
+and [frozen questions](D:/Compact_Evidence/candle/runs/qwen4-adaptive-9fbc2995-20261215-01/byte-frozen.json).
+Verify wider group indices, CPU block bytes, CUDA attention parity and
+the [8 GiB estimate](D:/Compact_Evidence/candle/runs/qwen4-adaptive-9fbc2995-20261215-01/compact/decision.json)
+before grading. Require correct citations near tokens 40,243 and 258,439
+and exact reset. [External timing](RESIDENT_CUDA.md#native-128k-on-the-rtx-4090) is a separate result.
+
+## 4. Finish F16 qualification through 64K
+
+Repeat the [F16 controls](RESIDENT_CUDA.md#choosing-kv-precision) on the
+current build. Check the 12 original and 13 cited-integer cases, 32K
+and 64K against F16 CPU logits. Report F32 answer, citation and abstention
+differences separately. Require exact reset and release, at least 10%
+lower peak Job memory on paired 32K CPU runs under 8 GiB and continued
+refusal above 64K after the 128K citation miss.
+
+## 5. Measure CPU latency and isolate expert setup
+
+Compare cold launch and one authenticated load on the same document and
+code set under 8 GiB. Require fresh-session logits and isolated evidence
+after reset. Report median first-token and completion times. If the warm
+first token exceeds ten seconds, compare a smaller local model at the
+same answer and citation standard.
+
+On the [32K workload](LONG_CONTEXT.md#measured-cpu-results), separate
+allocation, packed construction and validation from reads. Require repeatable
+full-prompt savings with exact logits, routes, rollback and reset under 8 GiB.
 
 ## Independent. Prepare the Candle instruction study
 
@@ -40,21 +76,4 @@ The Apple SDK host is the missing prerequisite. Run
 with both encoder error propagations present.
 
 ---
-AI-edited: 2026-12-12T04:19:21-05:00 | agent=Codex/root | task=docs | change=record the qualified shared gate and up upload
-AI-edited: 2026-12-12 | agent=Codex/root | task=qwen4-optimization | change=record placement and scheduling proof and queue packed IQ profiling
-AI-edited: 2026-12-12 | agent=Codex/root | task=qwen4-optimization | change=record qualified IQ3_S quartet unpacking
-AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record fused IQ3_S qualification
-AI-edited: 2026-12-13 | agent=Codex/root | task=cleanup | change=bound the next GSQ-RCO CPU profiling and acceptance pass
-AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record GSQ-RCO packed expert loading measurements
-AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record GSQ-RCO expert read attribution and screen
-AI-edited: 2026-12-13 | agent=ChatGPT/root | task=review-recheck-cleanup | change=separate attribution completion from optimization acceptance and include probe overhead
-AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=queue the screened IQ4_XS packed-dot candidate
-AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=close the IQ4_XS runtime gate
-AI-edited: 2026-12-13 | agent=Codex/root | task=cleanup | change=queue routed prefill profiling after AVX2 IQ4_XS
-AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=close routed prefill profiling and record its next gate
-AI-edited: 2026-12-13 | agent=Codex/root | task=cleanup | change=pin the IQ2_S production qualification and replay gates
-AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=queue GSQ-RCO opt-in cache qualification after the IQ2_S closeout
-AI-edited: 2026-12-13 | agent=Codex/root | task=review-recheck-cleanup | change=bound public GSQ-RCO cache admission and qualification
-AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=retire the qualified GSQ-RCO CPU cache batch
-AI-edited: 2026-12-14 | agent=Codex/root | task=cleanup | change=order unresolved CPU qualification and latency tasks
-AI-edited: 2026-12-14 | agent=Codex/root | task=closeout | change=retire 64K and retrieval gates
+AI-edited: 2026-12-15T17:33:53-05:00 | agent=Codex/root | task=docs | change=prioritize reproducible fresh document prefill and trim follow-ups

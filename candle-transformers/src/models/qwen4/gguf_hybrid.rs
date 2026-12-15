@@ -1,21 +1,52 @@
 //! Packed GGUF CUDA operations with synchronous CPU session boundaries.
+#[path = "gguf_dense_cuda.rs"]
+pub(super) mod dense;
+#[path = "gguf_q8_cuda.rs"]
+mod q8;
+#[path = "gguf_routed_cuda.rs"]
+pub(super) mod routed;
+#[path = "gguf_scan_cuda.rs"]
+mod scan;
 #[cfg(test)]
 #[path = "gguf_hybrid_tests.rs"]
 mod tests;
 use super::{bf16_projection::Projection, ngram};
 use candle::cuda::{
-    cudarc::driver::{LaunchConfig, PushKernelArg},
+    cudarc::driver::{
+        CudaSlice, CudaView, CudaViewMut, DeviceRepr, LaunchConfig, PushKernelArg, ValidAsZeroBits,
+    },
     kernels,
 };
 use candle::quantized::{GgmlDType, QMatMul, QStorage, QTensor};
-use candle::{bail, CpuStorage, DType, Device, Error, Result, Storage, Tensor};
+use candle::{bail, CpuStorage, CudaDevice, DType, Device, Error, Result, Storage, Tensor};
 use std::sync::{Arc, Mutex};
+
+pub(super) const RESIDENT_CONTEXT: usize = super::gguf_text::MAX_RESIDENT_CONTEXT;
+pub(super) const WEIGHT_LIMIT: usize = 16 << 30;
 
 /// Completed GPU work, including any discarded chunk and reset replay.
 /// Transfer counters cover payloads, excluding driver bookkeeping.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct CudaStats {
+    /// Quantized weights. Add scalar and grid bytes for static residency.
     pub resident_packed_bytes: usize,
+    pub resident_scalar_bytes: usize,
+    /// Subset of the resident payload used by the routed IQ projections.
+    pub resident_routed_bytes: usize,
+    pub resident_grid_bytes: usize,
+    /// Mixer and router weights (a subset of packed plus scalar bytes).
+    pub resident_dense_bytes: usize,
+    pub dense_projections: u64,
+    pub residual_projections: u64,
+    pub qsa_batches: u64,
+    pub kv_upload_bytes: u64,
+    pub recurrent_scans: u64,
+    pub gdn_convolutions: u64,
+    pub routed_batches: u64,
+    pub routed_selections: u64,
+    /// Subset of routed work using the temporary packed matrix slot.
+    pub streamed_batches: u64,
+    pub streamed_weight_bytes: u64,
     pub shared_projections: u64,
     pub shared_gate_up_uploads: u64,
     pub q8_heads: u64,
@@ -28,8 +59,65 @@ pub struct CudaStats {
 
 #[derive(Debug)]
 pub(super) struct Hybrid {
-    device: Device,
+    pub(super) device: Device,
+    // Only scratch, never a KV cache. Every active element is overwritten
+    // before use. One allocation serves all layers on the model stream.
+    pub(super) attention_scores: Mutex<Option<CudaSlice<f32>>>,
+    pairs: Mutex<q8::Buffers>,
+    dense: Mutex<dense::Buffers>,
+    routed: Mutex<routed::Buffers>,
     stats: Mutex<CudaStats>,
+}
+
+// Reuse one allocation per scratch slot on this model's stream. Pass
+// only the active view to kernels and readbacks after a larger prefill.
+fn ensure<'a, T: DeviceRepr + ValidAsZeroBits>(
+    slot: &'a mut Option<CudaSlice<T>>,
+    dev: &CudaDevice,
+    size: usize,
+) -> Result<&'a mut CudaSlice<T>> {
+    if slot.as_ref().is_none_or(|x| x.len() < size) {
+        *slot = Some(dev.alloc_zeros::<T>(size)?);
+    }
+    slot.as_mut()
+        .ok_or_else(|| Error::msg("qwen4 CUDA: missing workspace"))
+}
+
+fn scratch<'a, T: DeviceRepr + ValidAsZeroBits>(
+    slot: &'a mut Option<CudaSlice<T>>,
+    dev: &CudaDevice,
+    size: usize,
+) -> Result<CudaViewMut<'a, T>> {
+    Ok(ensure(slot, dev, size)?.slice_mut(..size))
+}
+fn stage<'a, T: DeviceRepr + ValidAsZeroBits + 'static>(
+    slot: &'a mut Option<CudaSlice<T>>,
+    dev: &CudaDevice,
+    data: &[T],
+) -> Result<CudaView<'a, T>> {
+    let out = ensure(slot, dev, data.len())?;
+    dev.memcpy_htod(data, &mut out.slice_mut(..data.len()))?;
+    Ok(out.slice(..data.len()))
+}
+fn stage_input<'a>(
+    slot: &'a mut Option<CudaSlice<f32>>,
+    dev: &CudaDevice,
+    xs: &Tensor,
+) -> Result<CudaView<'a, f32>> {
+    let input = xs.contiguous()?;
+    let (storage, layout) = input.storage_and_layout();
+    let (Storage::Cpu(CpuStorage::F32(values)), Some((start, end))) =
+        (&*storage, layout.contiguous_offsets())
+    else {
+        bail!("qwen4 CUDA: expected contiguous F32 CPU input")
+    };
+    let Some(data) = values.get(start..end) else {
+        bail!("qwen4 CUDA: truncated input")
+    };
+    if data.iter().any(|v| !v.is_finite()) {
+        bail!("qwen4 CUDA: nonfinite input")
+    }
+    stage(slot, dev, data)
 }
 
 impl Hybrid {
@@ -37,11 +125,15 @@ impl Hybrid {
         device.as_cuda_device()?;
         Ok(Arc::new(Self {
             device: device.clone(),
+            attention_scores: Mutex::default(),
+            pairs: Mutex::default(),
+            dense: Mutex::default(),
+            routed: Mutex::default(),
             stats: Mutex::default(),
         }))
     }
 
-    fn update(&self, apply: impl FnOnce(&mut CudaStats)) {
+    pub(super) fn update(&self, apply: impl FnOnce(&mut CudaStats)) {
         apply(&mut self.stats.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
@@ -49,7 +141,33 @@ impl Hybrid {
         *self.stats.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    // The single-owner placement phase ends before any inference begins.
+    pub(super) fn check_upload(&self, bytes: usize) -> Result<()> {
+        let stats = self.snapshot();
+        if bytes
+            > WEIGHT_LIMIT
+                .saturating_sub(stats.resident_packed_bytes)
+                .saturating_sub(stats.resident_scalar_bytes)
+                .saturating_sub(stats.resident_grid_bytes)
+        {
+            bail!("qwen4 CUDA: resident weights and codebooks exceed the 16 GiB limit")
+        }
+        Ok(())
+    }
+
     pub(super) fn upload(self: &Arc<Self>, projection: &mut Projection, head: bool) -> Result<()> {
+        let packed = self.upload_packed(projection, head)?;
+        *projection = Projection::Cuda(packed, self.clone(), head);
+        Ok(())
+    }
+
+    pub(super) fn upload_residual(self: &Arc<Self>, projection: &mut Projection) -> Result<()> {
+        let packed = self.upload_packed(projection, false)?;
+        *projection = Projection::CudaResidual(packed, self.clone());
+        Ok(())
+    }
+
+    fn upload_packed(&self, projection: &Projection, head: bool) -> Result<QMatMul> {
         let Projection::Gguf(QMatMul::QTensor(source)) = projection else {
             bail!("qwen4 CUDA: expected a packed GGUF projection")
         };
@@ -68,14 +186,14 @@ impl Hybrid {
         {
             bail!("qwen4 CUDA: inconsistent packed dimensions")
         }
+        self.check_upload(bytes)?;
         let storage = QStorage::from_data(source.data()?, &self.device, dtype)?;
         let gpu = QTensor::new(storage, source.shape().clone())?;
-        *projection = Projection::Cuda(QMatMul::QTensor(Arc::new(gpu)), self.clone(), head);
         self.update(|s| {
             s.resident_packed_bytes += bytes;
             s.upload_bytes += bytes as u64;
         });
-        Ok(())
+        Ok(QMatMul::QTensor(Arc::new(gpu)))
     }
 
     fn projection_weight<'a>(weight: &'a QMatMul, xs: &Tensor) -> Result<&'a QTensor> {
@@ -135,6 +253,17 @@ impl Hybrid {
             Ok(out)
         };
         Ok((project(gate)?, project(up)?))
+    }
+
+    pub(super) fn residual(&self, weight: &QMatMul, xs: &Tensor) -> Result<Tensor> {
+        let input = Self::compact_cpu_input(xs)?.to_device(&self.device)?;
+        let result = weight.forward_ggml_q8_0(&input)?.to_device(&Device::Cpu)?;
+        self.update(|s| {
+            s.residual_projections += 1;
+            s.upload_bytes += xs.elem_count() as u64 * 4;
+            s.download_bytes += result.elem_count() as u64 * 4;
+        });
+        Ok(result)
     }
 
     pub(super) fn project(&self, weight: &QMatMul, head: bool, xs: &Tensor) -> Result<Tensor> {

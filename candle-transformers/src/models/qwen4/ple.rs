@@ -429,7 +429,15 @@ impl<'layout, R: BorrowMut<RowReader<'layout>>> State<'_, 'layout, R> {
     }
 }
 
-impl PackedState<'_, '_> {
+impl<'reader> PackedState<'_, 'reader> {
+    pub(super) fn snapshot(&self) -> Snapshot<'reader> {
+        self.inner.snapshot()
+    }
+
+    pub(super) fn restore(&mut self, state: &Snapshot<'reader>) {
+        self.inner.restore(state.clone());
+    }
+
     #[cfg(test)]
     pub(super) fn cache_tensors(&self) -> (&[u32], &Tensor) {
         self.inner.cache_tensors()

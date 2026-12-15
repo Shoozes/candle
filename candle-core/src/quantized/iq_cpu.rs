@@ -8,6 +8,26 @@ use std::marker::PhantomData;
 
 pub(super) const GROUP: usize = 32;
 
+#[cfg(feature = "cuda")]
+impl GgmlDType {
+    /// Byte-exact ggml lookup table for a packed IQ kernel. This does not
+    /// enable general-purpose CUDA storage or quantization for IQ tensors.
+    pub fn iq_grid_bytes(self) -> Result<Vec<u8>> {
+        match self {
+            Self::Iq1M => Ok(include_bytes!("iq_codebooks/iq1_m.bin").to_vec()),
+            Self::Iq2Xxs => Ok(include_bytes!("iq_codebooks/iq2_xxs.bin").to_vec()),
+            Self::Iq2Xs => Ok(include_bytes!("iq_codebooks/iq2_xs.bin").to_vec()),
+            Self::Iq2S => Ok(include_bytes!("iq_codebooks/iq2_s.bin").to_vec()),
+            Self::Iq3Xxs => Ok(super::iq3_xxs::GRID
+                .iter()
+                .flat_map(|x| x.to_le_bytes())
+                .collect()),
+            Self::Iq3S => Ok(include_bytes!("iq_codebooks/iq3_s.bin").to_vec()),
+            _ => crate::bail!("no IQ product grid for {self:?}"),
+        }
+    }
+}
+
 pub(super) struct Group {
     pub values: [i32; GROUP],
     pub scales: [i32; 2],

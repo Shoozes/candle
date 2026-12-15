@@ -27,6 +27,15 @@ pub(super) fn scores(input: &Tensor, weight: &Tensor) -> Result<(Tensor, Tensor)
             .zip(weights.par_chunks_exact(width))
             .for_each(|(out, w)| *out = dot(row, w));
     }
+    probabilities(logits, rows, experts)
+}
+
+pub(super) fn probabilities(
+    logits: Vec<f32>,
+    rows: usize,
+    experts: usize,
+) -> Result<(Tensor, Tensor)> {
+    let count = logits.len();
     let mut probabilities = Vec::new();
     probabilities
         .try_reserve_exact(count)

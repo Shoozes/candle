@@ -12,6 +12,28 @@ const TOP_K: usize = 3;
 const INTERMEDIATE: usize = 2;
 const SHARED: usize = 3;
 
+#[test]
+fn gguf_router_orders_equal_winners_and_cutoff_ties_by_id() -> Result<()> {
+    // A higher ID wins the first row. The following row ties across
+    // both the retained prefix and the cutoff.
+    let weight = Tensor::new(
+        &[[0f32, 1.], [1., 1.], [2., 1.], [3., 2.], [4., 1.]],
+        &Device::Cpu,
+    )?;
+    let input = Tensor::new(&[[1f32, 0.], [0., 1.]], &Device::Cpu)?;
+    for top in 1..=5 {
+        let route = Router::new(&weight, top, true)?.forward_gguf(&input)?;
+        let ids = route.expert_ids.to_vec2::<u32>()?;
+        assert_eq!(ids[0], [4, 3, 2, 1, 0][..top]);
+        assert_eq!(ids[1], [3, 0, 1, 2, 4][..top]);
+        let probs = route.probabilities.to_vec2::<f32>()?;
+        for id in [1, 2, 4] {
+            assert_eq!(probs[1][id].to_bits(), probs[1][0].to_bits());
+        }
+    }
+    Ok(())
+}
+
 fn fixture() -> Value {
     serde_json::from_str(include_str!(
         "../../../../tests/fixtures/qwen4/moe-golden.json"

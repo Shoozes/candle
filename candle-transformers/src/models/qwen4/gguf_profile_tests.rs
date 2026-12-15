@@ -144,6 +144,21 @@ fn bounded_profile() -> Result<()> {
         "cpu" => (),
         #[cfg(feature = "cuda")]
         "cuda" => model = model.into_hybrid_cuda(&candle::Device::new_cuda(0)?)?,
+        #[cfg(feature = "cuda")]
+        "resident" if gsq => model = model.into_resident_cuda(&candle::Device::new_cuda(0)?)?,
+        #[cfg(feature = "cuda")]
+        "stream" if gsq => {
+            let gpu = candle::Device::new_cuda(0)?;
+            let full = model.cuda_plan(&gpu, None)?;
+            let (_, grids, slot) = model.prefix.stream_costs()?;
+            let cap = full.fixed_bytes + full.cache_bytes + full.scratch_bytes + grids + slot;
+            let (placed, plan) = model.into_streaming_cuda(&gpu, Some(cap))?;
+            assert_eq!(plan.streamed_layers, LAYERS);
+            assert_eq!(plan.routed_layers, 0);
+            assert_eq!(plan.estimated_bytes, cap);
+            assert_eq!(plan.stream_bytes, slot);
+            model = placed;
+        }
         _ => bail!("requested backend is unavailable"),
     }
     let mut session = model.start()?;
@@ -319,7 +334,7 @@ fn bounded_profile() -> Result<()> {
     );
     assert!(cache_bits(&session.decoder)? == empty);
     #[cfg(feature = "cuda")]
-    if device == "cuda" {
+    if matches!(device.as_str(), "cuda" | "resident" | "stream") {
         let stats = session.cuda_stats().unwrap();
         let heads = stats.q6_heads + stats.q8_heads;
         // GPU counters include the refused trace and decision. The five-token
@@ -332,6 +347,32 @@ fn bounded_profile() -> Result<()> {
         assert_eq!(stats.shared_gate_up_uploads, chunks * LAYERS as u64);
         assert_eq!(stats.hashes, chunks);
         assert_eq!(stats.convolutions, chunks);
+        if device == "stream" {
+            assert_eq!(stats.streamed_batches, chunks * LAYERS as u64);
+            assert_eq!(stats.streamed_batches, stats.routed_batches);
+            assert!(stats.streamed_weight_bytes > 0);
+            assert_eq!(stats.resident_grid_bytes, 33_792);
+            assert_eq!(stats.resident_routed_bytes, 0);
+            assert!(reads[1] > initial_reads);
+        } else if device == "resident" {
+            assert_eq!(stats.streamed_batches, 0);
+            assert_eq!(stats.streamed_weight_bytes, 0);
+            assert_eq!(reads[1], initial_reads);
+            assert_eq!(stats.routed_batches, chunks * LAYERS as u64);
+            assert_eq!(stats.resident_routed_bytes, 12_108_955_648);
+            assert_eq!(stats.resident_grid_bytes, 33_792);
+            assert_eq!(stats.resident_dense_bytes, 946_405_376);
+            assert_eq!(stats.resident_packed_bytes, 13_805_625_344);
+            assert_eq!(stats.resident_scalar_bytes, 163_840_000);
+            assert_eq!(stats.residual_projections, 160 * chunks);
+            assert_eq!(stats.gdn_convolutions, 30 * chunks);
+            assert_eq!(stats.recurrent_scans, 30 * chunks);
+            assert_eq!(stats.qsa_batches, 10 * chunks);
+            assert_eq!(stats.dense_projections, 180 * chunks);
+            assert!(stats.kv_upload_bytes > 0);
+        } else {
+            assert_eq!(stats.resident_routed_bytes, 0);
+        }
         println!("dispatch={stats:?}");
     }
     println!(

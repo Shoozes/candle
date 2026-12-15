@@ -127,8 +127,10 @@ pub(in crate::models::qwen4) fn admit(
         f32s(&[chunk, wide, ple_kernel, 2])?,
     ])?;
     let moe_workspace = sum(&[
-        // Selected banks and the packed reader's staging copy have one block's lifetime.
-        product(&[2, limits.selected_expert_bytes])?,
+        // Layer::load_experts retains the bank but stages one matrix
+        // per read. Reserve one full expert for all three temporary reads.
+        limits.selected_expert_bytes,
+        parts.expert_staging_bytes(limits.selected_expert_bytes),
         f32s(&[chunk, 8, expert_count])?,
         f32s(&[chunk, 12, expert_width.max(shared_width)])?,
     ])?;
@@ -155,9 +157,11 @@ pub(in crate::models::qwen4) fn admit(
             };
             let slots = sum(&[budget, group - 1])?;
             let pools = sequence / group;
+            let batch = super::super::qsa::scoring_rows(chunk);
             let tail = sequence.min(group - 1);
             let pool_cache = sum(&[f32s(&[pools, index_width])?, f32s(&[tail, tail_width])?])?;
-            let (staged_rows, directory) = if paged::enabled(parts.is_gsq_rco(), sequence) {
+            let pages = parts.kv_pages(sequence);
+            let (staged_rows, directory) = if pages.is_some() {
                 // Shared sealed pages are never duplicated. Allow a new partial
                 // page, both reference tables and page/allocator metadata.
                 (
@@ -167,12 +171,15 @@ pub(in crate::models::qwen4) fn admit(
             } else {
                 (sequence, 0)
             };
+            // Only committed K/V rows shrink. Keep the F32 append, indexer,
+            // gather and replay allowances for either storage format.
+            let row_element = pages.map_or(size_of::<f32>(), |p| p.element_bytes());
             let index_cache = sum(&[pool_cache, directory, f32s(&[2, staged_rows, kv_width])?])?;
             cache = sum(&[
                 cache,
                 pool_cache,
                 directory,
-                f32s(&[2, sequence, kv_width])?,
+                product(&[2, sequence, kv_width, row_element])?,
             ])?;
             tentative = sum(&[tentative, index_cache])?;
             // Cover the append/rotation buffers, per-chunk IDs and per-row
@@ -184,8 +191,8 @@ pub(in crate::models::qwen4) fn admit(
                 f32s(&[chunk, 12, index_width, index_heads])?,
                 f32s(&[sum(&[chunk, tail])?, 8, tail_width])?,
                 product(&[chunk, 4, slots, size_of::<i32>()])?,
-                f32s(&[pools, 8, index_heads])?,
-                product(&[pools, size_of::<usize>()])?,
+                f32s(&[batch, pools, 8, index_heads])?,
+                product(&[batch, pools, size_of::<usize>()])?,
                 f32s(&[6, sequence.min(slots), kv_width])?,
                 f32s(&[2, reduction_width])?,
             ])?;

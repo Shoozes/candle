@@ -10,6 +10,8 @@ use candle::{bail, DType, Device, Error, Module, Result, Tensor};
 #[derive(Debug)]
 pub struct Router {
     weight_t: Tensor,
+    #[cfg(feature = "cuda")]
+    cuda: Option<super::gguf_hybrid::dense::Dense>,
     hidden: usize,
     experts: usize,
     top_k: usize,
@@ -39,6 +41,8 @@ impl Router {
         check_cpu_tensor(weight, &[experts, hidden], dtype, "MoE router weight")?;
         Ok(Self {
             weight_t: transpose_f32(weight)?,
+            #[cfg(feature = "cuda")]
+            cuda: None,
             hidden,
             experts,
             top_k,
@@ -56,6 +60,27 @@ impl Router {
         self.forward_with(input, true)
     }
 
+    #[cfg(feature = "cuda")]
+    pub(super) fn offload(
+        &mut self,
+        gpu: &std::sync::Arc<super::gguf_hybrid::Hybrid>,
+    ) -> Result<()> {
+        self.cuda = Some(super::gguf_hybrid::dense::Dense::router(
+            gpu,
+            &self.weight_t.t()?,
+        )?);
+        Ok(())
+    }
+
+    fn scores(&self, input: &Tensor) -> Result<(Tensor, Tensor)> {
+        #[cfg(feature = "cuda")]
+        if let Some(cuda) = &self.cuda {
+            let logits = cuda.forward(input)?.flatten_all()?.to_vec1::<f32>()?;
+            return gguf_router::probabilities(logits, input.dim(0)?, self.experts);
+        }
+        gguf_router::scores(input, &self.weight_t.t()?)
+    }
+
     fn forward_with(&self, input: &Tensor, gguf: bool) -> Result<Routing> {
         let tokens = input.dim(0)?;
         check_cpu_tensor(input, &[tokens, self.hidden], self.dtype, "MoE input")?;
@@ -66,7 +91,7 @@ impl Router {
             .checked_mul(self.top_k)
             .ok_or_else(|| Error::Msg("qwen4 MoE: selection size overflow".into()))?;
         let (logits, probabilities) = if gguf {
-            gguf_router::scores(input, &self.weight_t.t()?)?
+            self.scores(input)?
         } else {
             let logits = linear(input, &self.weight_t)?;
             let probabilities = candle_nn::ops::softmax_last_dim(&logits.to_dtype(DType::F32)?)?;
@@ -81,11 +106,17 @@ impl Router {
             if scores.iter().any(|score| !score.is_finite()) {
                 bail!("qwen4 MoE: non-finite router probability at token {token}")
             }
-            ranked.sort_unstable_by(|&left, &right| {
+            // Ties must keep the same membership and summation order even
+            // after the previous token permuted the index buffer.
+            let order = |&left: &usize, &right: &usize| {
                 scores[right]
                     .total_cmp(&scores[left])
                     .then_with(|| left.cmp(&right))
-            });
+            };
+            if self.top_k < ranked.len() {
+                ranked.select_nth_unstable_by(self.top_k, order);
+            }
+            ranked[..self.top_k].sort_unstable_by(order);
             let winners = &ranked[..self.top_k];
             let sum = if self.renormalize && gguf {
                 let total = winners

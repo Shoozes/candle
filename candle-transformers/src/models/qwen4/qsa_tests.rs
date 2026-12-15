@@ -431,3 +431,110 @@ fn qwen4_qsa_rejects_finite_projection_and_raw_dot_overflow() {
         );
     }
 }
+
+#[test]
+fn long_group_selection_keeps_full_sort_order_and_refuses_nonfinite_losers() {
+    for n in [0, 1, 513, 1024, 1025, 8192, 16384] {
+        let mut scores: Vec<f32> = (0..n)
+            .map(|i| match i % 11 {
+                0 => -0.0,
+                1 => 0.0,
+                _ => (i * 277 % 7919 % 37) as f32,
+            })
+            .collect();
+        let mut reference: Vec<_> = (0..n).collect();
+        reference.sort_by(|&i, &j| scores[j].total_cmp(&scores[i]));
+        for budget in [0, 1, 512, n, n + 1] {
+            assert_eq!(
+                ranked_groups(&scores, budget).unwrap(),
+                reference[..n.min(budget)]
+            );
+        }
+        if n != 0 {
+            scores[n - 1] = f32::NEG_INFINITY;
+            assert!(ranked_groups(&scores, 1).is_err());
+        }
+    }
+}
+
+#[test]
+fn parallel_group_scores_match_serial_causal_rows_including_a_short_tail() -> Result<()> {
+    for (past, n, head_width) in [
+        (4091, 19, 32),
+        (0, 71, 128),
+        (255, 64, 128),
+        (259, 64, 128),
+        (8189, 64, 128),
+    ] {
+        compare_scoring(past, n, head_width)?;
+    }
+    Ok(())
+}
+
+fn compare_scoring(past: usize, n: usize, head_width: usize) -> Result<()> {
+    let c = Config {
+        hidden: 128,
+        query_heads: 4,
+        head_width,
+        rotary_width: 16,
+        group_size: 4,
+        token_budget: 128,
+        max_tokens: past + n,
+        rms_epsilon: 1e-6,
+    };
+    let matrix = |rows: usize| {
+        Tensor::from_vec(
+            (0..rows * c.head_width)
+                .map(|i| ((i * 31 % 331) as f32 - 165.) / 157.)
+                .collect(),
+            (rows, c.head_width),
+            &Device::Cpu,
+        )
+    };
+    let q = matrix(n * c.query_heads)?.reshape((n, c.query_heads, c.head_width))?;
+    let pooled = matrix((past + n) / c.group_size)?.t()?;
+    let rank = Scoring {
+        past,
+        query: &q,
+        keys: Some(&pooled),
+        config: c,
+    };
+    let width = c.token_budget + c.group_size - 1;
+    let run = |batch: usize| -> Result<_> {
+        let mut scores = Vec::new();
+        let mut ids = vec![-1; n * width];
+        rank.fill(&mut ids, width, batch, |name, x| {
+            assert_eq!(name, "scores");
+            scores.push(
+                contents(x)
+                    .into_iter()
+                    .map(f32::to_bits)
+                    .collect::<Vec<_>>(),
+            );
+        })?;
+        let skip = (c.group_size - 1).saturating_sub(past);
+        assert_eq!(scores.len(), n - skip);
+        for (i, row) in ids.chunks_exact(width).enumerate() {
+            if i >= skip {
+                assert_eq!(scores[i - skip].len(), (past + i + 1) / c.group_size);
+            }
+            assert!(row.iter().all(|&id| id < (past + i + 1) as i32));
+        }
+        Ok((ids, scores))
+    };
+    let count = scoring_rows(n);
+    assert!(count > 1);
+    let (ids, scores) = run(count)?;
+    let (expected_ids, expected_scores) = run(1)?;
+    for (i, (actual, expected)) in scores.iter().zip(&expected_scores).enumerate() {
+        assert_eq!(actual, expected, "past {past}, score row {i}");
+    }
+    for (i, (actual, expected)) in ids
+        .chunks_exact(width)
+        .zip(expected_ids.chunks_exact(width))
+        .enumerate()
+    {
+        assert_eq!(actual, expected, "past {past}, selected row {i}");
+    }
+    Ok(())
+}

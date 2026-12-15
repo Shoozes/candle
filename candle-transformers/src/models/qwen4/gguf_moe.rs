@@ -1,4 +1,4 @@
-//! Bounded CPU dispatch of the released Qwen4-Exp GGUF experts.
+//! Bounded dispatch of the released Qwen4-Exp GGUF experts.
 
 use super::{
     bf16_projection::Projection,
@@ -110,6 +110,8 @@ pub(super) struct Layer {
     gate: Location,
     up: Location,
     down: Location,
+    #[cfg(feature = "cuda")]
+    resident: Option<super::gguf_hybrid::routed::Experts>,
     ternary_down: Option<(u32, Arc<QTensor>)>,
     shared: Expert,
     shared_router: Vec<f32>,
@@ -255,6 +257,51 @@ impl Expert {
 
 impl Layer {
     #[cfg(feature = "cuda")]
+    pub(super) fn matrix_bytes(&self) -> [usize; 3] {
+        [self.gate.bytes(), self.up.bytes(), self.down.bytes()]
+    }
+
+    #[cfg(feature = "cuda")]
+    pub(super) fn routed_cost(
+        &self,
+        grids: &mut std::collections::HashSet<GgmlDType>,
+    ) -> Result<usize> {
+        let mut bytes = 0;
+        for location in [&self.gate, &self.up, &self.down] {
+            let grid = if grids.insert(location.dtype()) {
+                location.dtype().iq_grid_bytes()?.len()
+            } else {
+                0
+            };
+            bytes = super::gguf_prefix::memory::sum(&[bytes, location.bytes(), grid])?;
+        }
+        Ok(bytes)
+    }
+
+    #[cfg(feature = "cuda")]
+    pub(super) fn offload_routed(
+        &mut self,
+        gpu: &Arc<super::gguf_hybrid::Hybrid>,
+        grids: &mut super::gguf_hybrid::routed::Grids,
+        parts: &mut Parts,
+        resident: bool,
+        stream: bool,
+    ) -> Result<()> {
+        if self.ternary_down.is_some() || self.resident.is_some() {
+            bail!("qwen4 CUDA: routed placement requires an unmodified CPU expert set")
+        }
+        self.mix.offload(gpu)?;
+        self.router.offload(gpu)?;
+        if !resident && !stream {
+            return Ok(());
+        }
+        self.resident = Some(super::gguf_hybrid::routed::Experts::load(
+            gpu, grids, parts, &self.gate, &self.up, &self.down, resident,
+        )?);
+        Ok(())
+    }
+
+    #[cfg(feature = "cuda")]
     pub(super) fn offload_shared(&mut self, gpu: &Arc<super::gguf_hybrid::Hybrid>) -> Result<()> {
         gpu.upload(&mut self.shared.gate, false)?;
         gpu.upload(&mut self.shared.up, false)?;
@@ -366,6 +413,8 @@ impl Layer {
             gate,
             up,
             down,
+            #[cfg(feature = "cuda")]
+            resident: None,
             ternary_down: None,
             shared: Expert {
                 gate: Projection::gguf(shared_gate.read_q8(parts)?),
@@ -417,16 +466,85 @@ impl Layer {
             ternary.route_rows = ids.iter().filter(|row| row.contains(expert)).count();
         }
         let weights = route.weights.to_vec2::<f32>()?;
+        let (routed, bytes) = self.route(parts, input, &ids, &weights, cache, &mut ternary)?;
+        observe("routed", &routed);
+        let (rows, width) = input.dims2()?;
+        let router = input.flatten_all()?.to_vec1::<f32>()?;
+        let scores: Vec<_> = router
+            .chunks_exact(width)
+            .map(|row| gguf_router::dot(row, &self.shared_router))
+            .collect();
+        let scores = Tensor::from_vec(scores, (rows, 1), input.device())?;
+        #[cfg(feature = "cuda")]
+        let shared = if self.resident.is_some() {
+            let (
+                Projection::Cuda(gate, gpu, false),
+                Projection::Cuda(up, u, false),
+                Projection::Cuda(down, d, false),
+            ) = (&self.shared.gate, &self.shared.up, &self.shared.down)
+            else {
+                bail!("qwen4 CUDA: missing resident shared projections")
+            };
+            if !Arc::ptr_eq(gpu, u) || !Arc::ptr_eq(gpu, d) {
+                bail!("qwen4 CUDA: shared projections span devices")
+            }
+            gpu.shared(gate, up, down, input)?
+        } else {
+            self.shared.forward(input)?
+        };
+        #[cfg(not(feature = "cuda"))]
+        let shared = self.shared.forward(input)?;
+        let shared = shared.broadcast_mul(&sigmoid(&scores)?)?;
+        observe("shared", &shared);
+        Ok((mix.combine(&(routed + shared)?)?, bytes, ternary))
+    }
+
+    fn route(
+        &self,
+        parts: &mut Parts,
+        input: &Tensor,
+        ids: &[Vec<u32>],
+        weights: &[Vec<f32>],
+        cache: Option<&mut cache::LayerCache>,
+        ternary: &mut gguf_ternary::Activity,
+    ) -> Result<(Tensor, usize)> {
         #[cfg(test)]
-        let started = profile::begin(&ids, &weights);
+        let started = profile::begin(ids, weights);
+        #[cfg(feature = "cuda")]
+        if let Some(resident) = &self.resident {
+            if cache.is_some() {
+                bail!("qwen4 CUDA: CPU expert cache conflicts with resident experts")
+            }
+            let source = resident
+                .streamed()
+                .then_some(super::gguf_hybrid::routed::Split {
+                    parts,
+                    banks: [&self.gate, &self.up, &self.down],
+                    limit: self.max_expert_bytes,
+                });
+            let (routed, bytes) = resident.run(input, ids, weights, source)?;
+            #[cfg(test)]
+            if let Some(start) = started {
+                let selected: BTreeSet<_> = ids.iter().flatten().copied().collect();
+                profile::record(
+                    self.index,
+                    selected.into_iter().collect(),
+                    bytes / self.bytes_per_expert,
+                    bytes,
+                    std::time::Duration::ZERO,
+                    start.elapsed(),
+                );
+            }
+            return Ok((routed, bytes));
+        }
         #[cfg(test)]
         let cached = cache.is_some();
-        let (packed, bytes) = self.load_experts(parts, &ids, cache)?;
+        let (packed, bytes) = self.load_experts(parts, ids, cache)?;
         #[cfg(test)]
         let timing = started.map(|t| (t.elapsed(), std::time::Instant::now()));
         let mut rows = Vec::new();
         rows.try_reserve_exact(ids.len()).map_err(Error::wrap)?;
-        for (token, (ids, weights)) in ids.iter().zip(&weights).enumerate() {
+        for (token, (ids, weights)) in ids.iter().zip(weights).enumerate() {
             let row = input.narrow(0, token, 1)?;
             let contribution = |(&id, &weight): (&u32, &f32)| -> Result<(Tensor, usize)> {
                 let expert = packed
@@ -476,20 +594,7 @@ impl Layer {
                 compute,
             );
         }
-        observe("routed", &routed);
-        let (rows, width) = input.dims2()?;
-        let router = input.flatten_all()?.to_vec1::<f32>()?;
-        let scores: Vec<_> = router
-            .chunks_exact(width)
-            .map(|row| gguf_router::dot(row, &self.shared_router))
-            .collect();
-        let scores = Tensor::from_vec(scores, (rows, 1), input.device())?;
-        let shared = self
-            .shared
-            .forward(input)?
-            .broadcast_mul(&sigmoid(&scores)?)?;
-        observe("shared", &shared);
-        Ok((mix.combine(&(routed + shared)?)?, bytes, ternary))
+        Ok((routed, bytes))
     }
 
     fn load_experts(

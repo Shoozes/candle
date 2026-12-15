@@ -278,6 +278,11 @@ impl Location {
         Tensor::from_vec(values, self.info.shape.clone(), &Device::Cpu)
     }
 
+    #[cfg(feature = "cuda")]
+    pub(super) fn expert_shape(&self) -> Result<(usize, usize, usize)> {
+        self.info.shape.dims3()
+    }
+
     pub(super) fn expert_bytes(&self) -> Result<usize> {
         let (experts, _, _) = self.info.shape.dims3()?;
         self.bytes

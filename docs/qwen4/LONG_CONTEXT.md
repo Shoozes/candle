@@ -4,7 +4,10 @@ This Windows profile uses the [pinned GSQ-RCO pair](CPU_ADMISSION.md) and the
 published tokenizer. Use the original checkout and the pinned MSVC environment
 in [CPU replay](GGUF_CPU_REPLAY.md). All inference, document processing and
 source selection run locally. The [hybrid 512-position profile](HYBRID.md)
-has separate evidence.
+has separate evidence. The [128K hybrid run](RESIDENT_CUDA.md#native-128k-on-the-rtx-4090)
+and [F16 CUDA checks](RESIDENT_CUDA.md#choosing-kv-precision) use a
+separate Windows Job that includes device allocations.
+The longest full CPU result below is 64K.
 
 ## Running the CPU example
 
@@ -39,8 +42,8 @@ if ($LASTEXITCODE) { throw "Check $report" }
 ```
 
 Without `--gguf-long`, existing GGUF defaults remain at 32 positions,
-five-token chunks and a 5 GiB payload budget. Long mode requires an explicit
-GGUF context, the authenticated base GSQ-RCO profile and CPU. It uses chunks
+five-token chunks and a 5 GiB payload budget. This CPU recipe uses an explicit
+GGUF context and the authenticated base GSQ-RCO profile. It uses chunks
 of up to 64 tokens and an 8 GiB payload budget. The context includes the
 publisher's chat template and the entire requested generation allowance.
 Greedy generation may stop early. The final sampled token is only forwarded
@@ -83,15 +86,29 @@ processed 65,504 prompt tokens and returned `248044 [S304]` twice. All
 reset. Peak Job memory was 5.52 GiB. Prefill reached 4.77 tokens/s and
 decode 1.17–1.18 steps/s. Each pass took about 3 hours 49 minutes.
 The seeded boundary check separately verified refusal and rollback.
-128K and 256K exceeded the 8 GiB planning limit even without expert caching.
+At that revision the estimator put 128K and 256K above 8 GiB without
+expert caching. The [updated plan](RESIDENT_CUDA.md#native-128k-on-the-rtx-4090)
+fits 128K without that cache. CPU-only execution at 128K remains ungraded.
 
 Full F32 input preserved all 12 exact answers and citations, including
 three absent-answer controls. The [retrieval trial](D:/Compact_Evidence/candle/runs/qwen4-gsq-long-eee5ec7e-20261213-01/retrieval-final.json)
 cut median cold time from 628 to 159 seconds in development and from
 638 to 162 seconds on holdout. It omitted a required source in each
 two-file question, scoring 3/4 and 7/8. The CLI therefore keeps whole
-documents and rejects the experimental retrieval flag. F16 remains a
-separate experiment. These timings do not establish interactive speed.
+documents and rejects the experimental retrieval flag.
+
+The [F16 KV prototype](D:/Compact_Evidence/candle/runs/qwen4-gpu-experts-9fbc2995-20261215-01/half-readback.json)
+at tree `a60a825f` retained all 12 answers and citations. All 12 logit
+traces changed. The 32K run returned `32 [S87]` with identical state and
+outputs on replay. Peak Job memory fell from 4,380,991,488 to 3,717,226,496
+bytes (15.15%). F32 is still the default.
+
+For the CPU CLI, append `--gguf-kv-f16` to the profile above to opt
+into half-sized key and value pages at 65 to 65,536 positions. The
+[small production run](D:/Compact_Evidence/candle/runs/qwen4-adaptive-9fbc2995-20261215-01/stream1cpusmall/comparison-kv.json) matched
+the cited answer and reset. The full paired memory and quality comparison
+on this build is pending. See [the precision limits](RESIDENT_CUDA.md#choosing-kv-precision)
+before using F16 for cited answers.
 
 ## Verification boundaries
 
@@ -111,3 +128,7 @@ prompt run starts from an empty session and processes every token in order.
 AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=describe the bounded GSQ-RCO CPU document and KV profile
 AI-edited: 2026-12-14 | agent=Codex/root | task=cleanup | change=separate measured full prompt and seeded window results
 AI-edited: 2026-12-14 | agent=Codex/root | task=closeout | change=record 64K replay and retrieval rejection
+AI-edited: 2026-12-14 | agent=Codex/root | task=work | change=separate the retained CPU F16 experiment and the F32 resident comparison
+AI-edited: 2026-12-15 | agent=Codex/root | task=qwen4-adaptive | change=link the extended resident GPU boundary
+AI-edited: 2026-12-15 | agent=Codex/root | task=qwen4-128k | change=separate historical CPU results from current admission
+AI-edited: 2026-12-15T17:05:42-05:00 | agent=Codex/root | task=qwen4-storage | change=separate the CPU prototype and current CLI checks

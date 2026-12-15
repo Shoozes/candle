@@ -3,6 +3,19 @@
 use super::bf16_projection::Projection;
 use super::layer_math::{check_cpu_tensor, GroupedRmsNorm};
 use candle::{bail, DType, Device, Error, Result, Tensor, D};
+use rayon::prelude::*;
+
+// Bound the score matrix independently of the Rayon pool size. The
+// planner charges every live query row, including the last partial tile.
+const TILES: usize = 8;
+
+pub(super) fn scoring_rows(chunk: usize) -> usize {
+    if chunk < TILES {
+        1
+    } else {
+        chunk.min(TILES * TILES)
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
@@ -145,6 +158,14 @@ impl Indexer {
             query_norm: norm(weights.query_norm)?,
             key_norm: norm(weights.key_norm)?,
         })
+    }
+
+    #[cfg(feature = "cuda")]
+    pub(super) fn offload(
+        &mut self,
+        gpu: &std::sync::Arc<super::gguf_hybrid::Hybrid>,
+    ) -> Result<()> {
+        self.query_key.offload_dense(gpu)
     }
 
     pub fn start(&self) -> State<'_> {
@@ -308,37 +329,19 @@ impl State<'_> {
             .as_ref()
             .map(|keys| keys.to_dtype(DType::F32)?.t())
             .transpose()?;
-        for (offset, row) in selected.chunks_exact_mut(width).enumerate() {
-            let visible_tokens = self.tokens + offset + 1;
-            let full_groups = visible_tokens / c.group_size;
-            if let Some(keys) = scoring_keys
-                .as_ref()
-                .filter(|_| full_groups != 0 && c.token_budget >= c.group_size)
-            {
-                let keys = keys.narrow(1, 0, full_groups)?;
-                let dot_products = query.get(offset)?.to_dtype(DType::F32)?.matmul(&keys)?;
-                // CPU ReLU can map NaN to zero.
-                require_finite(&dot_products, "raw group dot product")?;
-                let scores = dot_products.relu()?.sum(0)?;
-                let scores = (scores / (c.head_width as f64).sqrt())?;
-                observe("scores", &scores);
-                let scores = scores.to_vec1::<f32>()?;
-                let winners = ranked_groups(&scores, c.token_budget / c.group_size)?;
-                for (&group, output) in winners.iter().zip(row.chunks_exact_mut(c.group_size)) {
-                    let start = group * c.group_size;
-                    for (index, token) in output.iter_mut().enumerate() {
-                        *token = (start + index) as i32;
-                    }
-                }
-            }
-            for (index, token) in row[c.token_budget..]
-                .iter_mut()
-                .take(visible_tokens % c.group_size)
-                .enumerate()
-            {
-                *token = (full_groups * c.group_size + index) as i32;
-            }
+        let batch = match &indexer.query_key {
+            Projection::GgufBf16(_) => scoring_rows(tokens),
+            #[cfg(feature = "cuda")]
+            Projection::CudaDense(_) => scoring_rows(tokens),
+            _ => 1,
+        };
+        Scoring {
+            past: self.tokens,
+            query: &query,
+            keys: scoring_keys.as_ref(),
+            config: c,
         }
+        .fill(&mut selected, width, batch, observe)?;
         let output = Tensor::from_vec(selected, (tokens, width), &Device::Cpu)?;
         self.pooled = pooled;
         self.tail = tail;
@@ -376,6 +379,106 @@ fn require_finite(value: &Tensor, stage: &str) -> Result<()> {
     Ok(())
 }
 
+struct Scoring<'a> {
+    past: usize,
+    query: &'a Tensor,
+    keys: Option<&'a Tensor>,
+    config: Config,
+}
+
+// One GEMM for adjacent queries. Only completed groups as of the tile's
+// last position can be present. Narrow again before validation, ranking
+// and observation to preserve the causal span of each individual row.
+impl Scoring<'_> {
+    fn tile(&self, start: usize, n: usize, dst: &mut [i32], width: usize) -> Result<Vec<Tensor>> {
+        let c = self.config;
+        let past = self.past + start;
+        let groups = (past + n) / c.group_size;
+        let dots = match self.keys {
+            Some(keys) if groups > 0 && c.token_budget >= c.group_size => {
+                let keys = keys.narrow(1, 0, groups)?;
+                let query = self.query.narrow(0, start, n)?.to_dtype(DType::F32)?;
+                Some(
+                    query
+                        .flatten_to(1)?
+                        .matmul(&keys)?
+                        .reshape((n, c.query_heads, groups))?,
+                )
+            }
+            _ => None,
+        };
+        let mut observed = Vec::with_capacity(n);
+        for (i, row) in dst.chunks_exact_mut(width).enumerate() {
+            let visible = past + i + 1;
+            let full = visible / c.group_size;
+            if let Some(dots) = dots.as_ref().filter(|_| full > 0) {
+                let products = dots.get(i)?.narrow(1, 0, full)?;
+                // CPU ReLU can map NaN to zero.
+                require_finite(&products, "raw group dot product")?;
+                let scores = (products.relu()?.sum(0)? / (c.head_width as f64).sqrt())?;
+                let winners =
+                    ranked_groups(&scores.to_vec1::<f32>()?, c.token_budget / c.group_size)?;
+                for (&group, output) in winners.iter().zip(row.chunks_exact_mut(c.group_size)) {
+                    let first = group * c.group_size;
+                    for (index, token) in output.iter_mut().enumerate() {
+                        *token = (first + index) as i32;
+                    }
+                }
+                observed.push(scores);
+            }
+            for (index, token) in row[c.token_budget..]
+                .iter_mut()
+                .take(visible % c.group_size)
+                .enumerate()
+            {
+                *token = (full * c.group_size + index) as i32;
+            }
+        }
+        Ok(observed)
+    }
+
+    fn fill(
+        &self,
+        selected: &mut [i32],
+        width: usize,
+        rows: usize,
+        mut observe: impl FnMut(&'static str, &Tensor),
+    ) -> Result<()> {
+        // gemm 0.19 uses horizontal reductions for <= 16 * 16 outputs.
+        // Stacking queries across this cutoff changes F32 scores. Keep
+        // the original matrix shape until even the first row is larger.
+        let heads = self.config.query_heads;
+        let groups = (self.past + 1) / self.config.group_size;
+        let rows = if heads == 1
+            || groups <= 1
+            || groups <= 256 / heads
+            || cfg!(any(feature = "mkl", feature = "accelerate"))
+        {
+            1
+        } else {
+            rows
+        };
+        let tile = rows.div_ceil(TILES);
+        for (b, chunk) in selected.chunks_mut(rows * width).enumerate() {
+            if rows == 1 {
+                for scores in self.tile(b, 1, chunk, width)? {
+                    observe("scores", &scores);
+                }
+                continue;
+            }
+            let scores = chunk
+                .par_chunks_mut(tile * width)
+                .enumerate()
+                .map(|(i, dst)| self.tile(b * rows + i * tile, dst.len() / width, dst, width))
+                .collect::<Result<Vec<_>>>()?;
+            for row in scores.into_iter().flatten() {
+                observe("scores", &row);
+            }
+        }
+        Ok(())
+    }
+}
+
 fn ranked_groups(scores: &[f32], budget: usize) -> Result<Vec<usize>> {
     if scores.iter().any(|score| !score.is_finite()) {
         bail!("qwen4 QSA: non-finite group score")
@@ -383,8 +486,13 @@ fn ranked_groups(scores: &[f32], budget: usize) -> Result<Vec<usize>> {
     let mut ids = Vec::new();
     ids.try_reserve_exact(scores.len()).map_err(Error::wrap)?;
     ids.extend(0..scores.len());
-    ids.sort_unstable_by(|&a, &b| scores[b].total_cmp(&scores[a]).then_with(|| a.cmp(&b)));
-    ids.truncate(budget);
+    let order = |&a: &usize, &b: &usize| scores[b].total_cmp(&scores[a]).then_with(|| a.cmp(&b));
+    // The index tie-breaker gives a total order even at the cutoff.
+    if budget < ids.len() {
+        ids.select_nth_unstable_by(budget, order);
+        ids.truncate(budget);
+    }
+    ids.sort_unstable_by(order);
     Ok(ids)
 }
 

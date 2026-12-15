@@ -1,8 +1,83 @@
-//! Immutable F32 pages for the CPU GGUF KV history. A failed forward drops
+//! Immutable F32 or opt-in F16 pages for the GGUF KV history. A failed forward drops
 //! the new directory and tail without writing into any committed allocation.
 use super::overflow;
 use candle::{bail, Error, Result, Tensor};
+use half::{f16, slice::HalfFloatSliceExt};
 use std::sync::Arc;
+
+/// Storage of committed GGUF attention keys and values. Attention,
+/// rotary, pooling, recurrent state and the output head keep their arithmetic.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KvStorage {
+    #[default]
+    F32,
+    F16,
+}
+
+impl KvStorage {
+    pub(in crate::models::qwen4) fn element_bytes(self) -> usize {
+        match self {
+            Self::F32 => size_of::<f32>(),
+            Self::F16 => size_of::<f16>(),
+        }
+    }
+}
+
+pub(super) trait PageValue: candle::WithDType {
+    fn append(dst: &mut Vec<Self>, data: &[f32]) -> Result<()>;
+    fn gather(dst: &mut Vec<f32>, data: &[Self]);
+    #[cfg(all(test, feature = "cuda"))]
+    fn readback(slice: &candle::cuda::cudarc::driver::CudaSlice<Self>) -> Vec<Self>;
+}
+
+impl PageValue for f32 {
+    fn append(dst: &mut Vec<Self>, data: &[f32]) -> Result<()> {
+        dst.extend_from_slice(data);
+        Ok(())
+    }
+
+    fn gather(dst: &mut Vec<f32>, data: &[Self]) {
+        dst.extend_from_slice(data);
+    }
+
+    #[cfg(all(test, feature = "cuda"))]
+    fn readback(slice: &candle::cuda::cudarc::driver::CudaSlice<Self>) -> Vec<Self> {
+        slice.stream().clone_dtoh(slice).unwrap()
+    }
+}
+
+impl PageValue for f16 {
+    fn append(dst: &mut Vec<Self>, data: &[f32]) -> Result<()> {
+        let start = dst.len();
+        dst.resize(
+            start.checked_add(data.len()).ok_or_else(overflow)?,
+            f16::ZERO,
+        );
+        let added = &mut dst[start..];
+        added.convert_from_f32_slice(data);
+        if added.iter().any(|v| !v.is_finite()) {
+            bail!("qwen4 GGUF: KV value is outside finite F16 range")
+        }
+        Ok(())
+    }
+
+    fn gather(dst: &mut Vec<f32>, data: &[Self]) {
+        // The caller reserves the entire selected bank before gathering.
+        let start = dst.len();
+        dst.resize(start + data.len(), 0.);
+        data.convert_to_f32_slice(&mut dst[start..]);
+    }
+
+    #[cfg(all(test, feature = "cuda"))]
+    fn readback(slice: &candle::cuda::cudarc::driver::CudaSlice<Self>) -> Vec<Self> {
+        slice.stream().clone_dtoh(slice).unwrap()
+    }
+}
+
+#[cfg(feature = "cuda")]
+#[path = "gguf_attention_cuda.rs"]
+mod cuda;
 
 pub(in crate::models::qwen4) const ROWS: usize = 64;
 
@@ -10,14 +85,18 @@ pub(in crate::models::qwen4) fn enabled(gsq_rco: bool, context: usize) -> bool {
     gsq_rco && context > ROWS
 }
 
-struct Page {
-    key: Vec<f32>,
-    value: Vec<f32>,
+struct Page<T> {
+    key: Vec<T>,
+    value: Vec<T>,
+    #[cfg(feature = "cuda")]
+    // A sealed CUDA page keeps only the device copy. An open tail
+    // also keeps its CPU rows for the next transactional append.
+    cuda: Option<candle::cuda::cudarc::driver::CudaSlice<T>>,
 }
 
 #[derive(Clone)]
-pub(super) struct Pages {
-    pages: Arc<Vec<Arc<Page>>>,
+pub(super) struct Pages<T> {
+    pages: Arc<Vec<Arc<Page<T>>>>,
     pub(super) len: usize,
     heads: usize,
     width: usize,
@@ -38,7 +117,7 @@ pub(super) struct Selection {
     pub(super) values: Vec<f32>,
 }
 
-impl Pages {
+impl<T: PageValue> Pages<T> {
     pub(super) fn append(old: Option<&Self>, key: &Tensor, value: &Tensor) -> Result<Self> {
         let (n, heads, width) = key.dims3()?;
         if n == 0
@@ -67,15 +146,20 @@ impl Pages {
             let mut page = Page {
                 key: buffer(count)?,
                 value: buffer(count)?,
+                #[cfg(feature = "cuda")]
+                cuda: Default::default(),
             };
             if carry != 0 {
                 let tail = old.and_then(|o| o.pages.last()).ok_or_else(overflow)?;
+                if tail.key.len() != carry * stride || tail.value.len() != carry * stride {
+                    bail!("qwen4 GGUF: missing open KV tail")
+                }
                 page.key.extend_from_slice(&tail.key);
                 page.value.extend_from_slice(&tail.value);
             }
             let range = pos * stride..(pos + take) * stride;
-            page.key.extend_from_slice(&keys[range.clone()]);
-            page.value.extend_from_slice(&values[range]);
+            T::append(&mut page.key, &keys[range.clone()])?;
+            T::append(&mut page.value, &values[range])?;
             pages.push(Arc::new(page));
             pos += take;
         }
@@ -90,7 +174,7 @@ impl Pages {
     }
 
     pub(super) fn bytes(&self) -> usize {
-        self.len * self.width * self.heads * 2 * size_of::<f32>()
+        self.len * self.width * self.heads * 2 * size_of::<T>()
     }
 
     /// Gather straight into head-major order. No whole-history concatenation
@@ -112,8 +196,11 @@ impl Pages {
                 let page = &self.pages[row / ROWS];
                 let start = (row % ROWS) * stride + head * self.width;
                 let end = start + self.width;
-                keys.extend_from_slice(&page.key[start..end]);
-                values.extend_from_slice(&page.value[start..end]);
+                if end > page.key.len() || end > page.value.len() {
+                    bail!("qwen4 GGUF: CPU gather requires host KV rows")
+                }
+                T::gather(keys, &page.key[start..end]);
+                T::gather(values, &page.value[start..end]);
             }
         }
         Ok(())
@@ -125,16 +212,20 @@ impl Pages {
         // logical rows in page order without retaining a second history.
         let (k, v) = self.snapshot.get_or_init(|| {
             let shape = (self.len, self.heads, self.width);
-            let key = self
-                .pages
-                .iter()
-                .flat_map(|p| p.key.iter().copied())
-                .collect();
-            let value = self
-                .pages
-                .iter()
-                .flat_map(|p| p.value.iter().copied())
-                .collect();
+            let mut key = Vec::new();
+            let mut value = Vec::new();
+            for p in self.pages.iter() {
+                #[cfg(feature = "cuda")]
+                if let Some(data) = &p.cuda {
+                    let rows = T::readback(data);
+                    let (k, v) = rows.split_at(rows.len() / 2);
+                    T::gather(&mut key, k);
+                    T::gather(&mut value, v);
+                    continue;
+                }
+                T::gather(&mut key, &p.key);
+                T::gather(&mut value, &p.value);
+            }
             (
                 Tensor::from_vec(key, shape, &candle::Device::Cpu).unwrap(),
                 Tensor::from_vec(value, shape, &candle::Device::Cpu).unwrap(),
@@ -157,7 +248,7 @@ mod tests {
 
     #[test]
     fn sealed_pages_are_shared_and_partial_appends_are_transactional() -> Result<()> {
-        let mut pages = None;
+        let mut pages: Option<Pages<f32>> = None;
         let mut seen = 0;
         for n in [63, 1, 1, 62, 64, 2, 129] {
             let next = Pages::append(pages.as_ref(), &rows(seen, n, 1.)?, &rows(seen, n, -1.)?)?;
@@ -193,7 +284,7 @@ mod tests {
 
     #[test]
     fn gathered_banks_match_dense_rows_at_page_edges_and_reuse_scratch() -> Result<()> {
-        let kv = Pages::append(None, &rows(0, 2053, 1.)?, &rows(0, 2053, -1.)?)?;
+        let kv = Pages::<f32>::append(None, &rows(0, 2053, 1.)?, &rows(0, 2053, -1.)?)?;
         let mut dst = Selection::default();
         for selected in [
             &[0u32, 1, 63, 64, 65, 127, 128, 2047, 2048, 2052][..],
@@ -214,6 +305,41 @@ mod tests {
                     .eq(values.iter().map(|v| v.to_bits())));
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn f16_pages_round_once_preserve_history_and_refuse_overflow() -> Result<()> {
+        let first = Pages::<f16>::append(None, &rows(0, 65, 0.103)?, &rows(0, 65, -0.309)?)?;
+        let tail = Pages::append(Some(&first), &rows(65, 65, 0.103)?, &rows(65, 65, -0.309)?)?;
+        assert!(Arc::ptr_eq(&first.pages[0], &tail.pages[0]));
+        assert!(!Arc::ptr_eq(&first.pages[1], &tail.pages[1]));
+        assert_eq!(first.bytes(), 65 * 2 * 6 * 2);
+        assert_eq!(tail.bytes(), 2 * first.bytes());
+        let picks = [0, 1, 63, 64, 65, 127, 129];
+        let mut dst = Selection::default();
+        tail.gather(&picks, &mut dst)?;
+        for (scale, got) in [(0.103, &dst.keys), (-0.309, &dst.values)] {
+            let raw = rows(0, 130, scale)?
+                .index_select(&Tensor::new(&picks, &Device::Cpu)?, 0)?
+                .transpose(0, 1)?
+                .flatten_all()?
+                .to_vec1::<f32>()?;
+            assert_eq!(raw.len(), got.len());
+            assert_ne!(&raw, got);
+            assert!(got
+                .iter()
+                .zip(raw)
+                .all(|(a, b)| a.to_bits() == f16::from_f32(b).to_f32().to_bits()));
+        }
+        let before = first.tensors().0.flatten_all()?.to_vec1::<f32>()?;
+        for bad in [f32::NAN, f32::INFINITY, 70000., -70000.] {
+            let invalid = rows(1, 1, bad)?;
+            let valid = rows(1, 1, 1.)?;
+            assert!(Pages::append(Some(&first), &valid, &invalid).is_err());
+            assert!(Pages::append(Some(&first), &invalid, &valid).is_err());
+        }
+        assert_eq!(before, first.tensors().0.flatten_all()?.to_vec1::<f32>()?);
         Ok(())
     }
 }

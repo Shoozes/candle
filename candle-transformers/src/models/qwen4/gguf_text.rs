@@ -7,8 +7,15 @@ pub use super::gguf_hybrid::CudaStats;
 use super::model::serial::generate_greedy;
 #[path = "gguf_generation.rs"]
 mod generation;
-pub use generation::OutputProjectionStats;
+pub use generation::{OutputProjectionStats, PromptCacheStats};
 
+#[cfg(feature = "cuda")]
+#[path = "gguf_placement.rs"]
+mod placement;
+#[cfg(feature = "cuda")]
+pub use placement::CudaPlan;
+
+pub use super::attention::paged::KvStorage;
 use super::gguf_moe::cache;
 pub use super::gguf_moe::cache::ExpertCacheStats;
 pub use super::gguf_ternary::Ptq1ExpertProfile;
@@ -25,6 +32,11 @@ use super::{
 use candle::quantized::{gguf_file::Value, GgmlDType};
 use candle::{bail, DType, Error, Result, Tensor};
 use std::path::Path;
+
+/// Maximum GSQ-RCO context for exact, paged CUDA attention, including generation.
+pub const MAX_RESIDENT_CONTEXT: usize = 131_072;
+/// Beyond 64K an F16 cache changed the cited source after exact reset.
+pub const MAX_F16_CONTEXT: usize = 65_536;
 
 /// Layer, expert ID and packed payload SHA-256 for the admitted PTQ1_0 sidecar.
 pub const PTQ1_EXPERT_IDENTITY: (usize, u32, &str) = (
@@ -74,7 +86,23 @@ impl Limits {
     }
 }
 
+fn checkpoint_memory(mut plan: MemoryPlan, limits: Limits) -> Result<MemoryPlan> {
+    // All sealed pages are shared. The checkpoint retains at most
+    // one additional set of GDN, PLE and pooled indexer states,
+    // a page directory and a copy of the exact prefix token IDs.
+    let tokens = memory::product(&[limits.max_tokens, size_of::<u32>()])?;
+    let extra = memory::sum(&[plan.tentative_cache_bytes, tokens])?;
+    let required = memory::sum(&[plan.required_bytes, extra])?;
+    if required > limits.max_bytes {
+        bail!("qwen4 prompt cache: requires {required} bytes including the checkpoint")
+    }
+    plan.committed_cache_bytes = memory::sum(&[plan.committed_cache_bytes, extra])?;
+    plan.required_bytes = required;
+    Ok(plan)
+}
+
 pub struct Model {
+    reuse_prompt: bool,
     expert_cache: Option<Vec<cache::Plan>>,
     prefix: Prefix,
     head: Head,
@@ -88,7 +116,48 @@ impl Model {
     /// Move shared experts, the vocabulary projection and PLE hash/convolution
     /// to CUDA. Routed experts and session caches remain on the CPU.
     #[cfg(feature = "cuda")]
-    pub fn into_hybrid_cuda(mut self, device: &candle::Device) -> Result<Self> {
+    pub fn into_hybrid_cuda(self, device: &candle::Device) -> Result<Self> {
+        self.place_cuda(device, None, 0)
+    }
+
+    /// Keep the authenticated GSQ-RCO routed experts packed on CUDA in
+    /// addition to the hybrid projections. Recurrent state stays on CUDA and
+    /// sealed KV pages retain only their device copy on the model's stream.
+    #[cfg(feature = "cuda")]
+    pub fn into_resident_cuda(mut self, device: &candle::Device) -> Result<Self> {
+        self.check_resident_limits()?;
+        if self.limits.max_tokens > 6144 {
+            let plan = self.cuda_plan(device, None)?;
+            if !plan.uses_cuda() || plan.routed_layers != plan.total_routed_layers {
+                bail!("qwen4 CUDA: full residency exceeds available VRAM at this context. Use adaptive placement or reduce the context")
+            }
+            return self.place_cuda(device, Some(plan.routed_layers), 0);
+        }
+        let layers = self.prefix.routed_costs()?.len();
+        self.place_cuda(device, Some(layers), 0)
+    }
+
+    #[cfg(feature = "cuda")]
+    fn check_resident_limits(&mut self) -> Result<()> {
+        // The startup byte limit includes directory alignment padding. Identify
+        // the model by the verified slot binding on the retained file handles.
+        if !self.prefix.retained_parts().is_gsq_rco()
+            || self.ternary_identity.is_some()
+            || self.limits.max_chunk_tokens > 64
+            || self.limits.max_tokens > super::gguf_hybrid::RESIDENT_CONTEXT
+        {
+            bail!("qwen4 CUDA: resident experts require base GSQ-RCO, up to {MAX_RESIDENT_CONTEXT} positions and chunks of at most 64")
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "cuda")]
+    fn place_cuda(
+        mut self,
+        device: &candle::Device,
+        resident: Option<usize>,
+        slot: usize,
+    ) -> Result<Self> {
         if self.expert_cache.is_some() {
             bail!("qwen4 expert cache: only supported on CPU")
         }
@@ -98,6 +167,9 @@ impl Model {
         let gpu = super::gguf_hybrid::Hybrid::new(device)?;
         self.prefix.offload(&gpu)?;
         gpu.upload(&mut self.head.output, true)?;
+        if let Some(layers) = resident {
+            self.prefix.offload_routed(&gpu, layers, slot)?;
+        }
         Ok(self)
     }
 
@@ -122,18 +194,34 @@ impl Model {
     /// Authenticate the pinned GSQ-RCO and BF16 PLE pair and load its 40 CPU text blocks.
     /// The MTP spans are verified during admission and are excluded from text execution.
     pub fn open_gsq_rco(directory: &Path, limits: Limits) -> Result<Self> {
-        Self::open_gsq_rco_profile(directory, limits, None, false)
+        Self::open_gsq_rco_with_kv(directory, limits, KvStorage::F32, false)
     }
 
     /// Open the authenticated GSQ-RCO CPU pair with a 512 MiB session-local
     /// packed routed-expert cache. Reset drops every resident expert and rank.
     pub fn open_gsq_rco_cached(directory: &Path, limits: Limits) -> Result<Self> {
-        if limits.max_bytes <= 2 * cache::GSQ_RCO_BUDGET {
+        Self::open_gsq_rco_with_kv(directory, limits, KvStorage::F32, true)
+    }
+
+    /// Select storage before allocating any attention state or placing CUDA layers.
+    /// F16 changes logits and can change answers. The optional expert cache is CPU-only.
+    pub fn open_gsq_rco_with_kv(
+        directory: &Path,
+        limits: Limits,
+        storage: KvStorage,
+        cache_experts: bool,
+    ) -> Result<Self> {
+        if storage == KvStorage::F16
+            && !(super::attention::paged::ROWS + 1..=MAX_F16_CONTEXT).contains(&limits.max_tokens)
+        {
+            bail!("qwen4 F16 KV requires GSQ-RCO with 65 to {MAX_F16_CONTEXT} positions. Use F32 for larger contexts.")
+        }
+        if cache_experts && limits.max_bytes <= 2 * cache::GSQ_RCO_BUDGET {
             bail!(
                 "qwen4 expert cache: insufficient memory for GSQ-RCO committed and staged experts"
             )
         }
-        Self::open_gsq_rco_profile(directory, limits, None, true)
+        Self::open_gsq_rco_profile(directory, limits, None, cache_experts, storage)
     }
 
     /// Load the exact GSQ-RCO parent with the authenticated layer-39 expert-90
@@ -173,6 +261,7 @@ impl Model {
             },
             Some(replacement),
             false,
+            KvStorage::F32,
         )?;
         model.memory.fixed_weight_bytes += gguf_ternary::BYTES;
         model.memory.required_bytes += gguf_ternary::BYTES;
@@ -185,6 +274,7 @@ impl Model {
         limits: Limits,
         replacement: Option<gguf_ternary::Replacement>,
         cached: bool,
+        storage: KvStorage,
     ) -> Result<Self> {
         Self::check_limits(limits)?;
         let pins = gguf_gsq_rco::pins(directory)?;
@@ -194,6 +284,7 @@ impl Model {
             gguf_gsq_rco::STARTUP_BYTES,
         )?;
         let bindings = parts.bind_gsq_rco()?;
+        parts.kv_storage = storage;
         let admitted = replacement
             .map(|replacement| {
                 let identity = replacement.identity();
@@ -274,6 +365,7 @@ impl Model {
         }
         let head = plan.head.load(prefix.retained_parts())?;
         Ok(Self {
+            reuse_prompt: false,
             expert_cache,
             prefix,
             head,
@@ -282,6 +374,27 @@ impl Model {
             startup_read_bytes,
             ternary_identity: None,
         })
+    }
+
+    /// Reserve a single exact checkpoint for a trusted stream of related
+    /// prompts. Only authenticated GSQ-RCO with complete KV pages qualifies.
+    /// Enable this before selecting the CUDA placement.
+    pub fn with_prompt_reuse(mut self) -> Result<Self> {
+        if !self.prefix.retained_parts().is_gsq_rco()
+            || self.ternary_identity.is_some()
+            || self.expert_cache.is_some()
+            || !matches!(self.head.output, Projection::Gguf(_))
+            || self.limits.max_chunk_tokens != super::attention::paged::ROWS
+            || self.limits.max_tokens <= 2 * super::attention::paged::ROWS
+            || self.limits.max_tokens > MAX_RESIDENT_CONTEXT
+        {
+            bail!("qwen4 prompt cache: select base GSQ-RCO with 64-token chunks and room for 128 prompt tokens plus generation before placement, without a sidecar or expert cache")
+        }
+        if !self.reuse_prompt {
+            self.memory = checkpoint_memory(self.memory, self.limits)?;
+            self.reuse_prompt = true;
+        }
+        Ok(self)
     }
 
     pub fn memory_plan(&self) -> MemoryPlan {
@@ -300,6 +413,8 @@ impl Model {
 
     pub fn start(&mut self) -> Result<Session<'_>> {
         Ok(Session {
+            prompt_stats: self.reuse_prompt.then(PromptCacheStats::default),
+            checkpoint: None,
             decoder: self.prefix.start_with_cache(self.expert_cache.as_deref())?,
             head: &self.head,
             projections: OutputProjectionStats::default(),
@@ -369,7 +484,7 @@ impl SplitPlan {
     ) -> Result<Self> {
         let metadata = &parts[0].1;
         let dim = |name| memory::dimension(metadata, name);
-        let head = HeadPlan::locate(parts, limits.max_chunk_tokens)?;
+        let mut head = HeadPlan::locate(parts, limits.max_chunk_tokens)?;
         let ngram_size = dim("ple.ngram_size")?;
         let heads_per_ngram = dim("ple.heads_per_ngram")?;
         let row_width = dim("embedding_length_per_layer_input")?;
@@ -392,10 +507,6 @@ impl SplitPlan {
             max_chunk_tokens: limits.max_chunk_tokens,
             max_output_ids: entries,
         };
-        let head_charge = memory::sum(&[head.fixed_bytes, head.workspace_bytes])?;
-        let prefix_budget = limits.max_bytes.checked_sub(head_charge).ok_or_else(|| {
-            Error::msg(format!("qwen4 GGUF text: the final head requires {head_charge} bytes within the {}-byte budget", limits.max_bytes))
-        })?;
         let selected = memory::product(&[limits.max_chunk_tokens, dim("expert_used_count")?])?
             .min(dim("expert_count")?);
         let (blocks, bytes_per_expert) = match bindings {
@@ -414,6 +525,18 @@ impl SplitPlan {
             }
         };
         let selected_expert_bytes = memory::product(&[selected, bytes_per_expert])?;
+        if bindings.is_some() {
+            // The packed output read finishes before a session can select
+            // any expert bank. Its raw buffer can share that reservation.
+            // Keep the full head forward scratch on top of the entire prefix.
+            head.workspace_bytes = head
+                .forward_workspace
+                .max(head.workspace_bytes.saturating_sub(selected_expert_bytes));
+        }
+        let head_charge = memory::sum(&[head.fixed_bytes, head.workspace_bytes])?;
+        let prefix_budget = limits.max_bytes.checked_sub(head_charge).ok_or_else(|| {
+            Error::msg(format!("qwen4 GGUF text: the final head requires {head_charge} bytes within the {}-byte budget", limits.max_bytes))
+        })?;
         let convolution_kernel = u32::try_from(dim("ple.conv_kernel")?).map_err(Error::wrap)?;
         Ok(Self {
             expert_count: dim("expert_count")?,
@@ -448,6 +571,8 @@ impl SplitPlan {
 }
 
 pub struct Session<'a> {
+    prompt_stats: Option<PromptCacheStats>,
+    checkpoint: Option<(Vec<u32>, gguf_prefix::Checkpoint<'a>)>,
     decoder: gguf_prefix::State<'a>,
     head: &'a Head,
     projections: OutputProjectionStats,
@@ -501,14 +626,34 @@ impl Session<'_> {
         self.decoder.ternary_activity().route_rows
     }
 
+    /// Drop the active sequence and any retained prefix.
     pub fn reset(&mut self) -> Result<()> {
+        self.reset_for_next_prompt()?;
+        self.checkpoint = None;
+        Ok(())
+    }
+
+    /// Clear the live sequence while keeping the opt-in checkpoint. The
+    /// caller must still pass the entire next prompt, including the prefix.
+    pub fn reset_for_next_prompt(&mut self) -> Result<()> {
         self.decoder.reset()?;
         self.projections = OutputProjectionStats::default();
+        if let Some(stats) = &mut self.prompt_stats {
+            *stats = PromptCacheStats::default();
+        }
         Ok(())
+    }
+
+    /// Token counts for the last successful generation, if reuse is enabled.
+    pub fn prompt_cache_stats(&self) -> Option<PromptCacheStats> {
+        self.prompt_stats
     }
 
     /// Return full vocabulary rows, committing the caches after the head succeeds.
     pub fn forward(&mut self, tokens: &[u32]) -> Result<Tensor> {
+        // Direct, all-row forwards always start from the live state and
+        // cannot pin a second unrelated KV history.
+        self.checkpoint = None;
         self.forward_with_mix(tokens, |_| Ok(()))
     }
 

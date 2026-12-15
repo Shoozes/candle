@@ -20,6 +20,14 @@ pub struct LayerZero {
 }
 
 impl LayerZero {
+    #[cfg(feature = "cuda")]
+    pub(super) fn offload(
+        &mut self,
+        gpu: &std::sync::Arc<super::gguf_hybrid::Hybrid>,
+    ) -> Result<()> {
+        self.attention.offload(gpu)
+    }
+
     /// Admit the released split layout. File authentication is supplied by the caller.
     pub fn open(paths: &[PathBuf], max_weight_bytes: usize, max_tokens: usize) -> Result<Self> {
         if max_tokens == 0 {
@@ -89,7 +97,15 @@ pub struct State<'a> {
     max_tokens: usize,
 }
 
-impl State<'_> {
+impl<'a> State<'a> {
+    pub(super) fn snapshot(&self) -> RecurrentState<'a> {
+        self.attention.clone()
+    }
+
+    pub(super) fn restore(&mut self, state: &RecurrentState<'a>) {
+        self.attention.clone_from(state);
+    }
+
     #[cfg(test)]
     pub(super) fn cache_tensors(&self) -> (&Tensor, &Tensor) {
         self.attention.cache_tensors()
@@ -139,6 +155,15 @@ pub(super) struct Recurrent {
 }
 
 impl Recurrent {
+    #[cfg(feature = "cuda")]
+    pub(super) fn offload(
+        &mut self,
+        gpu: &std::sync::Arc<super::gguf_hybrid::Hybrid>,
+    ) -> Result<()> {
+        self.attention.offload(gpu)?;
+        self.mixer.offload(gpu)
+    }
+
     pub(super) fn open(parts: &mut Parts, layer: usize, max_weight_bytes: usize) -> Result<Self> {
         let metadata = &parts[0].1.metadata;
         let dim = |role| {

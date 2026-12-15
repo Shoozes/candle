@@ -114,7 +114,13 @@ fn gsq_rco_binds_complete_inventory_without_model_payloads() -> Result<()> {
     assert!(parts.bind_gsq_rco().is_err());
     parts[0].1.tensor_infos.get_mut(mtp).unwrap().offset = near_overflow;
     assert!(!parts.is_gsq_rco());
+    assert_eq!(parts.expert_staging_bytes(2_000_000), 2_000_000);
     let bindings = parts.bind_gsq_rco()?;
+    assert_eq!(
+        parts.expert_staging_bytes(2_000_000),
+        bindings.largest_expert_bytes
+    );
+    assert_eq!(parts.expert_staging_bytes(128), 128);
     assert_eq!(bindings.blocks, 40);
     assert_eq!(bindings.largest_expert_bytes, 1_351_680);
     assert_eq!(bindings.layer_expert_bytes[..2], [991_232, 729_088]);
@@ -134,7 +140,7 @@ fn gsq_rco_binds_complete_inventory_without_model_payloads() -> Result<()> {
         bf16: true,
     };
     #[cfg(target_pointer_width = "64")]
-    check_long_context_plans(&parts, &table, &bindings)?;
+    check_long_context_plans(&mut parts, &table, &bindings)?;
     let limits = Limits {
         max_tokens: 128,
         max_chunk_tokens: 6,
@@ -188,13 +194,15 @@ fn gsq_rco_binds_complete_inventory_without_model_payloads() -> Result<()> {
 // real prompt, and larger planning ceilings never allocate a session.
 #[cfg(target_pointer_width = "64")]
 fn check_long_context_plans(
-    parts: &gguf_split::Parts,
+    parts: &mut gguf_split::Parts,
     table: &gguf_split::Table,
     bindings: &gguf_gsq_rco::Bindings,
 ) -> Result<()> {
     for context in [32_768, 65_536, 131_072, 262_144] {
         for cached in [false, true] {
-            let estimate = |max_bytes| -> Result<usize> {
+            // Only the ten QSA layers store 2 x 256 values per K and V.
+            let saving = context * 10 * 2 * 2 * 256 * (size_of::<f32>() - size_of::<half::f16>());
+            let estimate = |parts: &gguf_split::Parts, max_bytes, checkpoint| -> Result<usize> {
                 let limits = Limits {
                     max_tokens: context,
                     max_chunk_tokens: 64,
@@ -216,17 +224,49 @@ fn check_long_context_plans(
                     &plan.rows,
                     &plan.ple,
                 )?;
-                let total = plan.head.total_memory(prefix)?;
+                let mut total = plan.head.total_memory(prefix)?;
+                if checkpoint {
+                    assert!(!cached);
+                    total = checkpoint_memory(total, limits)?;
+                }
                 memory::sum(&[total.required_bytes, budget, budget])
             };
-            let required = estimate(64 << 30)?;
-            assert_eq!(estimate(required)?, required);
-            assert!(estimate(required - 1).is_err());
-            let fits = estimate(8 << 30).is_ok();
+            parts.kv_storage = KvStorage::F32;
+            let required = estimate(parts, 64 << 30, false)?;
+            assert_eq!(estimate(parts, required, false)?, required);
+            assert!(estimate(parts, required - 1, false).is_err());
+            let fits = estimate(parts, 8 << 30, false).is_ok();
             assert_eq!(fits, required <= 8 << 30);
-            if context <= 65_536 {
-                assert!(fits, "GSQ-RCO plan exceeds 8 GiB at {context}");
+            assert_eq!(fits, context <= 65_536 || (!cached && context == 131_072));
+            if !cached {
+                let shared = estimate(parts, 64 << 30, true)?;
+                assert!(shared > required);
+                assert_eq!(estimate(parts, shared, true)?, shared);
+                assert!(estimate(parts, shared - 1, true).is_err());
+                assert_eq!(
+                    estimate(parts, 8 << 30, true).is_ok(),
+                    context <= MAX_RESIDENT_CONTEXT
+                );
+                println!("gsq_checkpoint context={context} bytes={shared}");
+                parts.kv_storage = KvStorage::F16;
+                let compact = shared - saving;
+                assert_eq!(estimate(parts, compact, true)?, compact);
+                assert!(estimate(parts, compact - 1, true).is_err());
+                assert_eq!(
+                    estimate(parts, 8 << 30, true).is_ok(),
+                    context <= MAX_RESIDENT_CONTEXT
+                );
+                println!("gsq_f16_checkpoint context={context} bytes={compact}");
             }
+            parts.kv_storage = KvStorage::F16;
+            let compact = required - saving;
+            assert_eq!(estimate(parts, compact, false)?, compact);
+            assert!(estimate(parts, compact - 1, false).is_err());
+            assert_eq!(
+                estimate(parts, 8 << 30, false).is_ok(),
+                context <= MAX_RESIDENT_CONTEXT
+            );
+            parts.kv_storage = KvStorage::F32;
             println!("gsq_plan context={context} chunk=64 cached={cached} bytes={required} fits_8gib={fits}");
         }
     }

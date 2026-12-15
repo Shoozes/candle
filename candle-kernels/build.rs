@@ -21,6 +21,13 @@ fn main() -> Result<()> {
     // library builds; older CUDA toolkits accept the same MSVC switch.
     let mut ptx_builder = KernelBuilder::new()
         .source_dir("src") // Scan src/ for .cu files
+        // Cargo reruns this script on a header change. Cudaforge also needs
+        // the included sources in its own incremental PTX cache key.
+        .watch([
+            "src/qwen4_attention.cuh",
+            "src/qwen4_dense.cuh",
+            "src/qwen4_scan.cuh",
+        ])
         .exclude(&["moe_*.cu", "gpt_oss_mxfp4.cu", "mmvq_gguf.cu", "mmq_*.cu"]) // Exclude statically compiled kernels from ptx build
         .arg("--expt-relaxed-constexpr")
         .arg("-std=c++17")

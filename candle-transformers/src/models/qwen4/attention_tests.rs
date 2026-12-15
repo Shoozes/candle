@@ -7,7 +7,7 @@ mod probe;
 
 #[test]
 fn sparse_softmax_preserves_ggml_blocks_across_masks() {
-    for width in [32, 96, 2048, 8192, 32768, 65536] {
+    for width in [32, 96, 2048, 8192, 32768, 65536, 65568, 131072] {
         for step in [2, 3, 7, 8, 21, 129, 4096] {
             let ids: Vec<_> = (0..width as u32)
                 .filter(|&i| (i * 133 + (i >> 2)) % step == 0 || i + 1 == width as u32)

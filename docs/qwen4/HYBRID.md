@@ -6,6 +6,12 @@ and [CPU profile](CPU_ADMISSION.md) identify the assets. CPU is the default.
 The CUDA build accepts either base GGUF. BF16, persisted shared-down Q8
 and routed PTQ1_0 sidecars remain CPU profiles.
 
+For GSQ-RCO on a 24 GiB RTX 4090, see the separate
+[resident expert profile](RESIDENT_CUDA.md). It uses a larger Windows Job
+and supports multiple independent requests from one model load. The
+5 GiB limit and placement description below apply to the original
+`--device cuda` profile without `--gguf-resident-experts`.
+
 ## Run
 
 Use the pinned MSVC environment in [CPU replay](GGUF_CPU_REPLAY.md) with CUDA
@@ -809,3 +815,4 @@ AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record post-IQ4 ro
 AI-edited: 2026-12-13 | agent=Codex/root | task=cleanup | change=trim retired timing guidance and clarify the IQ2_S screen
 AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record IQ2_S qualification and measured GSQ-RCO follow-ups
 AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=record the qualified public GSQ-RCO CPU cache and 5 GiB gate
+AI-edited: 2026-12-14 | agent=Codex/root | task=work | change=distinguish the separate resident expert placement

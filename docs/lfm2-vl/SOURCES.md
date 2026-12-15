@@ -1,5 +1,15 @@
 # LFM2.5-VL Sources
 
+## Shared CUDA crate provenance
+
+[Qwen4 source details](../qwen4/SOURCES.md#qwen4-hybrid-cuda-provenance)
+record the MIT references for `candle-kernels/src/qwen4.cu` and its headers.
+They include ggml-org/llama.cpp `59b716523f1ba73be12a9f0f51eb4c072b7fa523`
+(`ggml/src/ggml-cuda/mmvq.cu` and `vecdotq.cuh`) and EricLBuehler/mistral.rs
+`3de766de0d2742f8362eef532d76f2be354bf9aa`
+(`mistralrs-core/src/cuda/qwen4_exp.cu` and `mistralrs-core/src/gguf/qwen4exp.rs`).
+The Qwen4 overlay owns this code and its verification.
+
 ## October 9 upstream CPU and normalization integration
 
 - Repository: `huggingface/candle`; license: MIT OR Apache-2.0, retaining the
@@ -259,3 +269,4 @@ and source-bound receipts are limited to [D1.md](D1.md).
 
 ---
 AI-edited: 2026-10-09 | agent=Codex/root | model=unknown | effort=unknown | task=upstream-cpu-options | change=integrated pinned upstream and verified scoped CPU execution
+AI-edited: 2026-12-14 | agent=Codex/root | task=work | change=route shared CUDA crate provenance to the Qwen4 owner

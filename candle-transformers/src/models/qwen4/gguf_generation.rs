@@ -3,6 +3,25 @@
 use super::*;
 use crate::models::qwen4::model::serial::{generate_steps, select_token, GenerationStep};
 
+/// Exact prefix use within a single trusted session. No generated answer
+/// or decision logits are cached.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct PromptCacheStats {
+    pub reused_tokens: usize,
+    pub computed_tokens: usize,
+    pub retained_tokens: usize,
+}
+
+// Leave at least one whole chunk for the changing question and the
+// partial final chunk for the vocabulary decision.
+fn checkpoint_end(len: usize, chunk: usize) -> usize {
+    len.saturating_sub(chunk) / chunk * chunk
+}
+
+fn can_resume(prefix: &[u32], prompt: &[u32]) -> bool {
+    !prefix.is_empty() && prefix.len() < prompt.len() && prompt.starts_with(prefix)
+}
+
 /// Successful vocabulary projections since session start or reset.
 /// Byte counts describe tensor payloads at the output head, excluding the weights.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
@@ -105,8 +124,23 @@ impl Session<'_> {
             bail!("qwen4 GGUF generation: prompt token outside the vocabulary")
         }
         let mut stats = GenerationStats::default();
+        // Validate the complete request before touching the saved state.
+        // On a miss, drop the old pages before extending a different prompt.
+        let mut checkpoint = self
+            .checkpoint
+            .take()
+            .filter(|(ids, _)| can_resume(ids, prompt));
+        if let Some((_, saved)) = &checkpoint {
+            self.decoder.resume(saved);
+        }
+        let reused = self.position();
+        let target = if self.prompt_stats.is_some() {
+            checkpoint_end(prompt.len(), self.limits.max_chunk_tokens)
+        } else {
+            0
+        };
         let generation = generate_steps(
-            prompt,
+            &prompt[reused..],
             max_new_tokens,
             self.limits.max_chunk_tokens,
             |tokens, step| {
@@ -117,6 +151,9 @@ impl Session<'_> {
                         projections.decide(output, mixed, step, &mut observe)
                     },
                 )?;
+                if step == GenerationStep::Prefill && self.position() == target {
+                    checkpoint = Some((prompt[..target].to_vec(), self.decoder.checkpoint()));
+                }
                 let (total, route_rows, dispatches) = if step != GenerationStep::Decode {
                     (
                         &mut stats.expert_reads.prefill_bytes,
@@ -141,6 +178,14 @@ impl Session<'_> {
                 Ok((token, 0))
             },
         )?;
+        if let Some(report) = &mut self.prompt_stats {
+            *report = PromptCacheStats {
+                reused_tokens: reused,
+                computed_tokens: prompt.len() - reused,
+                retained_tokens: checkpoint.as_ref().map_or(0, |(ids, _)| ids.len()),
+            };
+            self.checkpoint = checkpoint;
+        }
         Ok((generation, stats))
     }
 }
@@ -150,6 +195,27 @@ mod tests {
     use super::*;
     use candle::quantized::QTensor;
     use candle::Device;
+
+    #[test]
+    fn prefix_matches_only_exact_complete_chunks_with_a_decision_left() {
+        for n in 0..=512 {
+            let end = checkpoint_end(n, 64);
+            assert!(end.is_multiple_of(64));
+            if end > 0 {
+                assert!((64..128).contains(&(n - end)));
+            }
+        }
+        let mut prompt = vec![1; 129];
+        let ids = prompt[..64].to_vec();
+        assert!(can_resume(&ids, &prompt));
+        assert!(!can_resume(&ids, &ids));
+        assert!(!can_resume(&ids, &ids[..63]));
+        prompt[64] = 3;
+        assert!(can_resume(&ids, &prompt));
+        prompt[63] = 2;
+        assert!(!can_resume(&ids, &prompt));
+        assert!(!can_resume(&[], &prompt));
+    }
 
     #[test]
     fn decision_upload_contains_only_the_last_mixer_row() -> Result<()> {

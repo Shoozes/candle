@@ -2,6 +2,105 @@ use super::*;
 
 #[test]
 #[ignore = "requires a CUDA device"]
+fn resident_projections_match_cpu_at_mixed_precision() -> Result<()> {
+    use candle::quantized::ggml_file::qtensor_from_ggml;
+    let gpu = Hybrid::new(&Device::new_cuda(0)?)?;
+    let width = 2048;
+    let weights = Tensor::from_vec(
+        (0..width * 35)
+            .map(|i| ((i * 47 % 181) as f32 - 90.) / 117.)
+            .collect(),
+        (35, width),
+        &Device::Cpu,
+    )?;
+    let mut x: Vec<_> = (0..width * 3)
+        .map(|i| ((i * 73 % 251) as f32 - 125.) / 131.)
+        .collect();
+    x[..width].fill(0.);
+    x[width..width + 8].copy_from_slice(&[127., -127., 0.5, -0.5, 1.5, -1.5, 2.5, -2.5]);
+    let inputs = Tensor::from_vec(x, (3, width), &Device::Cpu)?;
+    let compare = |cpu: &Tensor, cuda: &Tensor, name: &str| -> Result<()> {
+        assert_eq!(cpu.dims(), cuda.dims());
+        let expected = cpu.flatten_all()?.to_vec1::<f32>()?;
+        for (i, (a, b)) in expected
+            .into_iter()
+            .zip(cuda.flatten_all()?.to_vec1::<f32>()?)
+            .enumerate()
+        {
+            assert_eq!(a.to_bits(), b.to_bits(), "{name} row {i}: {a} vs {b}");
+        }
+        Ok(())
+    };
+    for dtype in [
+        GgmlDType::Q4K,
+        GgmlDType::Q5K,
+        GgmlDType::Q6K,
+        GgmlDType::Iq4Xs,
+        GgmlDType::BF16,
+    ] {
+        let mut p = match dtype {
+            GgmlDType::BF16 => Projection::GgufBf16(weights.to_dtype(DType::BF16)?),
+            GgmlDType::Iq4Xs => {
+                let mut bytes = vec![0; 35 * 8 * 136];
+                for (i, block) in bytes.chunks_exact_mut(136).enumerate() {
+                    block[..2].copy_from_slice(
+                        &half::f16::from_f32((i as f32 - 140.) / 117.).to_le_bytes(),
+                    );
+                    for (j, b) in block[2..].iter_mut().enumerate() {
+                        *b = (i * 151 + j * 43) as u8;
+                    }
+                }
+                Projection::gguf(qtensor_from_ggml(
+                    dtype,
+                    &bytes,
+                    vec![35, width],
+                    &Device::Cpu,
+                )?)
+            }
+            _ => Projection::gguf(QTensor::quantize(&weights, dtype)?),
+        };
+        let cpu = p.forward(&inputs)?;
+        p.offload_dense(&gpu)?;
+        compare(&cpu, &p.forward(&inputs)?, &format!("{dtype:?}"))?;
+        assert!(p.forward(&inputs.narrow(1, 0, width - 1)?).is_err());
+    }
+    let router = dense::Dense::router(&gpu, &weights)?;
+    let (expected, _) = crate::models::qwen4::gguf_router::scores(&inputs, &weights)?;
+    compare(&expected, &router.forward(&inputs)?, "router")?;
+    assert_eq!(gpu.snapshot().dense_projections, 6);
+    let mut packed = Projection::gguf(QTensor::quantize(&weights, GgmlDType::Q4K)?);
+    let mut controls = Projection::GgufBf16(weights.to_dtype(DType::BF16)?);
+    let merged = packed.forward(&inputs)?;
+    let expected = controls.forward(&inputs)?;
+    packed.offload_dense(&gpu)?;
+    controls.offload_dense(&gpu)?;
+    let (Projection::CudaDense(p), Projection::CudaDense(b)) = (packed, controls) else {
+        unreachable!()
+    };
+    let before = gpu.snapshot();
+    assert!(p.gdn_input(&b, &inputs, 35).is_err());
+    assert!(p.gdn_input(&p, &inputs, 16).is_err());
+    assert_eq!(gpu.snapshot(), before);
+    let (qkv, z, ba) = p.gdn_input(&b, &inputs, 16)?;
+    assert!(qkv.device().same_device(&gpu.device));
+    compare(&merged.narrow(1, 0, 16)?, &qkv, "resident QKV")?;
+    compare(&merged.narrow(1, 16, 19)?, &z, "resident gate")?;
+    compare(&expected, &ba, "resident beta/alpha")?;
+    let after = gpu.snapshot();
+    assert_eq!(
+        after.upload_bytes - before.upload_bytes,
+        4 * inputs.elem_count() as u64
+    );
+    assert_eq!(
+        after.download_bytes - before.download_bytes,
+        4 * (ba.elem_count() + z.elem_count()) as u64
+    );
+    assert_eq!(after.dense_projections - before.dense_projections, 2);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
 fn hybrid_shared_gate_up_reuses_compact_upload() -> Result<()> {
     let gpu = Hybrid::new(&Device::new_cuda(0)?)?;
     let width = 512;
@@ -25,6 +124,15 @@ fn hybrid_shared_gate_up_reuses_compact_upload() -> Result<()> {
         panic!("expected the uploaded Q8_0 weights");
     };
 
+    let down = Projection::gguf(QTensor::quantize(
+        &Tensor::from_vec(data(width * 64, 39), (width, 64), &Device::Cpu)?,
+        GgmlDType::Q8_0,
+    )?);
+    let mut cuda_down = down.clone();
+    gpu.upload(&mut cuda_down, false)?;
+    let Projection::Cuda(cuda_down, _, false) = cuda_down else {
+        unreachable!()
+    };
     let rows = Tensor::from_vec(data(5 * width, 37), (5, width), &Device::Cpu)?;
     let wide = Tensor::from_vec(data(3 * (width + 2), 67), (3, width + 2), &Device::Cpu)?;
     for input in [
@@ -32,6 +140,9 @@ fn hybrid_shared_gate_up_reuses_compact_upload() -> Result<()> {
         rows.clone(),
         rows.narrow(0, 1, 2)?,
         wide.narrow(1, 1, width)?,
+        // A single decode row after the larger workspace has been reused.
+        rows.narrow(0, 4, 1)?,
+        Tensor::zeros((1, width), DType::F32, &Device::Cpu)?,
     ] {
         let compact = Hybrid::compact_cpu_input(&input)?;
         let (storage, layout) = compact.storage_and_layout();
@@ -59,6 +170,19 @@ fn hybrid_shared_gate_up_reuses_compact_upload() -> Result<()> {
         assert_eq!(
             after.download_bytes - before.download_bytes,
             (g.elem_count() + u.elem_count()) as u64 * 4
+        );
+        let expected = down.forward(&(crate::models::qwen4::layer_math::gguf_silu(&g)? * u)?)?;
+        let result = gpu.shared(&cuda_gate, &cuda_up, &cuda_down, &input)?;
+        assert_eq!(bits(&expected)?, bits(&result)?);
+        let end = gpu.snapshot();
+        assert_eq!(end.shared_projections - after.shared_projections, 3);
+        assert_eq!(
+            end.upload_bytes - after.upload_bytes,
+            input.elem_count() as u64 * 4
+        );
+        assert_eq!(
+            end.download_bytes - after.download_bytes,
+            result.elem_count() as u64 * 4
         );
     }
 

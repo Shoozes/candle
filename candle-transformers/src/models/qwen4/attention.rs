@@ -1,4 +1,4 @@
-//! CPU grouped-query attention over the tokens selected by the QSA indexer.
+//! Grouped-query attention over the tokens selected by the QSA indexer.
 
 use super::bf16_projection::Projection;
 use super::gguf_router::{dot, fold_dot_lanes, selected_softmax, softmax};
@@ -42,7 +42,7 @@ pub struct Layer {
     config: Config,
     dtype: DType,
     gguf: bool,
-    paged: bool,
+    paged: Option<paged::KvStorage>,
     query_width: usize,
     query_gate: Projection,
     key: Projection,
@@ -56,7 +56,8 @@ pub struct Layer {
 #[derive(Clone)]
 enum Kv {
     Dense { key: Tensor, value: Tensor },
-    Paged(paged::Pages),
+    Paged(paged::Pages<f32>),
+    Half(paged::Pages<half::f16>),
 }
 
 impl Kv {
@@ -64,6 +65,7 @@ impl Kv {
         match self {
             Self::Dense { key, .. } => key.dims()[0],
             Self::Paged(pages) => pages.len,
+            Self::Half(pages) => pages.len,
         }
     }
 
@@ -74,6 +76,7 @@ impl Kv {
                 .map(|t| t.elem_count() * t.dtype().size_in_bytes())
                 .sum(),
             Self::Paged(pages) => pages.bytes(),
+            Self::Half(pages) => pages.bytes(),
         }
     }
 
@@ -82,6 +85,7 @@ impl Kv {
         match self {
             Self::Dense { key, value } => (key, value),
             Self::Paged(pages) => pages.tensors(),
+            Self::Half(pages) => pages.tensors(),
         }
     }
 }
@@ -128,7 +132,25 @@ impl Layer {
         )
     }
 
-    pub(super) fn from_gguf(config: Config, weights: GgufWeights, paged: bool) -> Result<Self> {
+    #[cfg(feature = "cuda")]
+    pub(super) fn offload(
+        &mut self,
+        gpu: &std::sync::Arc<super::gguf_hybrid::Hybrid>,
+    ) -> Result<()> {
+        self.indexer.offload(gpu)?;
+        self.query_gate.offload_dense(gpu)?;
+        self.key.offload_dense(gpu)?;
+        self.value.offload_dense(gpu)?;
+        self.output.offload_dense(gpu)?;
+        self.paged.get_or_insert(paged::KvStorage::F32);
+        Ok(())
+    }
+
+    pub(super) fn from_gguf(
+        config: Config,
+        weights: GgufWeights,
+        paged: Option<paged::KvStorage>,
+    ) -> Result<Self> {
         let dtype = DType::F32;
         let (query_width, _, _) = widths(config, dtype)?;
         let geometry = Geometry::new(1, config.head_width, dtype)?;
@@ -194,7 +216,7 @@ impl Layer {
             config,
             dtype,
             gguf: false,
-            paged: false,
+            paged: None,
             query_width,
             query_gate: projection(&weights.query_gate)?,
             key: projection(&weights.key)?,
@@ -306,11 +328,15 @@ impl State<'_> {
             .value
             .forward(hidden)?
             .reshape((n, c.kv_heads, c.head_width))?;
-        let next_kv = match &self.kv {
+        let mut next_kv = match &self.kv {
             Some(Kv::Paged(history)) => {
                 Kv::Paged(paged::Pages::append(Some(history), &key, &value)?)
             }
-            None if layer.paged => Kv::Paged(paged::Pages::append(None, &key, &value)?),
+            Some(Kv::Half(history)) => Kv::Half(paged::Pages::append(Some(history), &key, &value)?),
+            None if layer.paged == Some(paged::KvStorage::F16) => {
+                Kv::Half(paged::Pages::append(None, &key, &value)?)
+            }
+            None if layer.paged.is_some() => Kv::Paged(paged::Pages::append(None, &key, &value)?),
             Some(Kv::Dense { key: k, value: v }) => Kv::Dense {
                 key: Tensor::cat(&[k, &key], 0)?.detach(),
                 value: Tensor::cat(&[v, &value], 0)?.detach(),
@@ -326,19 +352,31 @@ impl State<'_> {
             observe("keys", key)?;
             observe("values", value)?;
         }
-        let mut context = Vec::new();
-        let mut gathered = paged::Selection::default();
-        context.try_reserve_exact(n).map_err(Error::wrap)?;
-        for (offset, ids) in ids.to_vec2::<i32>()?.into_iter().enumerate() {
-            context.push(layer.attend(
-                &query.get(offset)?,
-                &next_kv,
-                ids,
-                past + offset + 1,
-                &mut gathered,
-            )?);
-        }
-        let context = Tensor::stack(&context, 0)?;
+        let context = match (&layer.query_gate, &mut next_kv) {
+            #[cfg(feature = "cuda")]
+            (Projection::CudaDense(dense), Kv::Paged(pages)) => {
+                pages.attend_cuda(&dense.gpu, &query, &ids, past)?
+            }
+            #[cfg(feature = "cuda")]
+            (Projection::CudaDense(dense), Kv::Half(pages)) => {
+                pages.attend_cuda(&dense.gpu, &query, &ids, past)?
+            }
+            _ => {
+                let mut context = Vec::new();
+                let mut gathered = paged::Selection::default();
+                context.try_reserve_exact(n).map_err(Error::wrap)?;
+                for (offset, ids) in ids.to_vec2::<i32>()?.into_iter().enumerate() {
+                    context.push(layer.attend(
+                        &query.get(offset)?,
+                        &next_kv,
+                        ids,
+                        past + offset + 1,
+                        &mut gathered,
+                    )?);
+                }
+                Tensor::stack(&context, 0)?
+            }
+        };
         observe("context", &context)?;
         let context = context.mul(&sigmoid(&gate)?)?;
         observe("gated", &context)?;
@@ -383,6 +421,10 @@ impl Layer {
         let (key, value) = match kv {
             Kv::Dense { key, value } => (key, value),
             Kv::Paged(pages) => {
+                pages.gather(&selected, gathered)?;
+                return attend_gguf_rows(&q, &gathered.keys, &gathered.values, &selected, visible);
+            }
+            Kv::Half(pages) => {
                 pages.gather(&selected, gathered)?;
                 return attend_gguf_rows(&q, &gathered.keys, &gathered.values, &selected, visible);
             }

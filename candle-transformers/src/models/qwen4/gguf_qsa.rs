@@ -20,6 +20,15 @@ pub(super) struct Layer {
 }
 
 impl Layer {
+    #[cfg(feature = "cuda")]
+    pub(super) fn offload(
+        &mut self,
+        gpu: &std::sync::Arc<super::gguf_hybrid::Hybrid>,
+    ) -> Result<()> {
+        self.mix.offload(gpu)?;
+        self.attention.offload(gpu)
+    }
+
     pub(super) fn open(
         parts: &mut Parts,
         layer: usize,
@@ -199,7 +208,7 @@ impl Layer {
                 key_norm: key_norm.read_f32(parts)?,
                 indexer,
             },
-            attention::paged::enabled(parts.is_gsq_rco(), max_tokens),
+            parts.kv_pages(max_tokens),
         )?;
         Ok(Self {
             mix,

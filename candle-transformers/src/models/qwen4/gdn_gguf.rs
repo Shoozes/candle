@@ -13,6 +13,62 @@ pub(super) fn rms_inverse(input: &Tensor, epsilon: f64) -> Result<Tensor> {
     ((mean + epsilon)?.sqrt()?).recip()
 }
 
+// At the device readback boundary, normalize and gate independent heads
+// directly. The publisher uses the host sigmoid, with one F32 rounding
+// per operation and an ordered F64 mean of already-rounded squares.
+#[cfg(feature = "cuda")]
+pub(super) fn resident_gate(
+    attention: &Tensor,
+    z: &Tensor,
+    weight: &Tensor,
+    epsilon: f32,
+) -> Result<Tensor> {
+    use candle::{bail, CpuStorage, Storage};
+    let (tokens, heads, width) = attention.dims3()?;
+    if width == 0
+        || heads == 0
+        || tokens == 0
+        || weight.elem_count() != width
+        || z.dims() != [tokens, heads * width]
+        || z.stride()[1] != 1
+    {
+        bail!("qwen4 CUDA: incompatible GDN output gate")
+    }
+    let mut result = attention.flatten_all()?.to_vec1::<f32>()?;
+    let weights = weight.flatten_all()?.to_vec1::<f32>()?;
+    let (storage, layout) = z.storage_and_layout();
+    let Storage::Cpu(CpuStorage::F32(values)) = &*storage else {
+        bail!("qwen4 CUDA: expected F32 host sigmoid gates")
+    };
+    let stride = layout.stride()[0];
+    let len = (tokens - 1)
+        .checked_mul(stride)
+        .and_then(|x| x.checked_add(heads * width))
+        .and_then(|x| layout.start_offset().checked_add(x))
+        .ok_or_else(super::shape_overflow)?;
+    let Some(logits) = values.get(layout.start_offset()..len) else {
+        bail!("qwen4 CUDA: truncated GDN gates")
+    };
+    if stride < heads * width {
+        bail!("qwen4 CUDA: overlapping GDN gates")
+    }
+    let reciprocal = 1.0 / width as f64;
+    result
+        .par_chunks_exact_mut(width)
+        // A single token has too little work to justify waking the pool.
+        .with_min_len(heads.max(8))
+        .enumerate()
+        .for_each(|(i, row)| {
+            let sum = row.iter().fold(0.0f64, |acc, x| acc + f64::from(x * x));
+            let inv = ((sum * reciprocal) as f32 + epsilon).sqrt().recip();
+            let start = (i / heads) * stride + (i % heads) * width;
+            for ((v, s), z) in row.iter_mut().zip(&weights).zip(&logits[start..][..width]) {
+                *v = ((*v * inv) * s) * ((-z).exp() + 1.0).recip();
+            }
+        });
+    Tensor::from_vec(result, (tokens * heads, width), &Device::Cpu)
+}
+
 pub(super) fn shortconv(history: &Tensor, weight: &Tensor) -> Result<Tensor> {
     let (channels, _, width) = weight.dims3()?;
     let rows = history.to_vec2::<f32>()?;
@@ -88,6 +144,130 @@ pub(super) fn scan(
 mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
+
+    #[cfg(feature = "cuda")]
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn resident_scan_matches_cpu_and_preserves_input_state() -> Result<()> {
+        use crate::models::qwen4::gguf_hybrid::Hybrid;
+        let device = Device::new_cuda(0)?;
+        let gpu = Hybrid::new(&device)?;
+        for n in [1, 64] {
+            let history = Tensor::from_vec(
+                (0..(n + 3) * 256)
+                    .map(|i| ((i * 173 % 163) as f32 - 81.) / 70.)
+                    .collect(),
+                (n + 3, 256),
+                &Device::Cpu,
+            )?;
+            let taps = Tensor::from_vec(
+                (0..1024)
+                    .map(|i| ((i * 117 % 199) as f32 - 99.) / 53.)
+                    .collect(),
+                (256, 1, 4),
+                &Device::Cpu,
+            )?;
+            let cpu = shortconv(&history, &taps)?
+                .flatten_all()?
+                .to_vec1::<f32>()?;
+            let cuda = gpu
+                .shortconv(&history.to_device(&device)?, &taps.to_device(&device)?)?
+                .to_device(&Device::Cpu)?
+                .flatten_all()?
+                .to_vec1::<f32>()?;
+            assert!(cpu
+                .iter()
+                .map(|v| v.to_bits())
+                .eq(cuda.iter().map(|v| v.to_bits())));
+        }
+        assert_eq!(gpu.snapshot().gdn_convolutions, 2);
+        assert_eq!(gpu.snapshot().upload_bytes, 0);
+        let (n, h, w) = (5, 3, 128);
+        let data = |len: usize, seed: usize| {
+            (0..len)
+                .map(|i| ((i * seed % 251) as f32 - 125.) / 997.)
+                .collect::<Vec<_>>()
+        };
+        let rows = |seed| Tensor::from_vec(data(n * h * w, seed), (n, h, w), &Device::Cpu);
+        let (q, k, v) = (rows(19)?, rows(73)?, rows(39)?);
+        let wide = Tensor::from_vec(data(n * (h * w + 17), 53), (n, h * w + 17), &Device::Cpu)?;
+        let z = wide.narrow(1, 17, h * w)?;
+        let norm = Tensor::from_vec(data(w, 41), w, &Device::Cpu)?;
+        let a = v.reshape((n * h, w))?;
+        let reference = a
+            .broadcast_mul(&rms_inverse(&a, 1e-6f32 as f64)?)?
+            .broadcast_mul(&norm)?
+            .mul(&candle_nn::ops::sigmoid(&z.reshape((n * h, w))?)?)?;
+        let native = resident_gate(&v, &z, &norm, 1e-6)?;
+        assert_eq!(reference.dims(), native.dims());
+        assert!(reference
+            .flatten_all()?
+            .to_vec1::<f32>()?
+            .into_iter()
+            .map(f32::to_bits)
+            .eq(native
+                .flatten_all()?
+                .to_vec1::<f32>()?
+                .into_iter()
+                .map(f32::to_bits)));
+        let beta = Tensor::from_vec(data(n * h, 17), (n, h), &Device::Cpu)?;
+        let decay = Tensor::from_vec(data(n * h, 31), (n, h), &Device::Cpu)?;
+        let state = Tensor::from_vec(data(h * w * w, 13), (h, w, w), &Device::Cpu)?;
+        let prev = state
+            .transpose(1, 2)?
+            .contiguous()?
+            .to_device(&device)?
+            .transpose(1, 2)?;
+        let bits = |x: &Tensor| -> Result<Vec<_>> {
+            Ok(x.to_device(&Device::Cpu)?
+                .flatten_all()?
+                .to_vec1::<f32>()?
+                .into_iter()
+                .map(f32::to_bits)
+                .collect())
+        };
+        let (expected, final_state) = scan(&state, &q, &k, &v, &beta, &decay)?;
+        let projected = wide.narrow(1, 3, 2 * w)?;
+        let x = projected.reshape((n, 2, w))?;
+        let eps = 1e-6f32;
+        let inv = rms_inverse(&x, f64::from(eps / w as f32))?;
+        let expected_heads = (x.broadcast_mul(&inv)? * f64::from((w as f32).sqrt().recip()))?
+            .unsqueeze(1)?
+            .broadcast_as((n, 2, 2, w))?
+            .reshape((n, 4, w))?;
+        let src = wide.to_device(&device)?.narrow(1, 3, 2 * w)?;
+        let heads = gpu.normalize_heads(&src, 2, 4, eps)?;
+        assert_eq!(bits(&expected_heads)?, bits(&heads)?);
+        assert!(gpu.normalize_heads(&src, 2, 3, eps).is_err());
+        let (q, k, v) = (
+            q.to_device(&device)?,
+            k.to_device(&device)?,
+            v.to_device(&device)?,
+        );
+        let (output, next) = gpu.scan(&prev, &q, &k, &v, &beta, &decay)?;
+        assert!(next.device().is_cuda());
+        assert!(bits(&output)? == bits(&expected)?);
+        assert!(bits(&next)? == bits(&final_state)?);
+        let mut cache = prev.clone();
+        for (start, len) in [(0, 3), (3, 1), (4, 1)] {
+            let part = |x: &Tensor| x.narrow(0, start, len);
+            let (output, next) = gpu.scan(
+                &cache,
+                &part(&q)?,
+                &part(&k)?,
+                &part(&v)?,
+                &part(&beta)?,
+                &part(&decay)?,
+            )?;
+            assert!(bits(&output)? == bits(&part(&expected)?)?);
+            cache = next;
+        }
+        assert!(bits(&cache)? == bits(&final_state)?);
+        assert!(bits(&prev)? == bits(&state)?);
+        assert!(gpu.scan(&state, &q, &k, &v, &beta, &decay).is_err());
+        assert_eq!(gpu.snapshot().recurrent_scans, 4);
+        Ok(())
+    }
 
     #[test]
     fn gguf_gdn_recurrence_matches_pinned_scan_and_split_state() -> Result<()> {

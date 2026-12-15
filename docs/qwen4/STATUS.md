@@ -2,6 +2,37 @@
 
 ## Current boundary
 
+[Current work](TODO.md) starts with first-token latency on fresh documents.
+The [F32 controls](RESIDENT_CUDA.md#final-f32-controls-on-this-build)
+separate that cost from decoding and follow-up questions.
+
+For GSQ-RCO on Windows, use the [native CLI and launcher](RESIDENT_CUDA.md).
+CPU is the default. With `--device auto`, the available VRAM determines
+whether Candle uses CPU, shared GPU projections or additionally places
+some or all packed expert layers on CUDA. Select `--gguf-long` for
+64-token chunks and up to 131,072 positions including the answer budget.
+Exact prompt reuse is optional within one trusted request stream.
+For partial CUDA residency, add [expert streaming](RESIDENT_CUDA.md#streaming-packed-experts)
+to run the remaining packed projections on the GPU. Use F32 KV by default.
+The [F16 option](RESIDENT_CUDA.md#choosing-kv-precision) saves memory
+through 64K but changes logits. A 128K trial missed a citation.
+For a document question with one integer answer, use
+[`--document-integer`](RESIDENT_CUDA.md#ask-for-a-single-cited-integer).
+The [integer option](RESIDENT_CUDA.md#native-option-verification) preserves the
+ordinary prompts. The option requests a cited result or `UNKNOWN` and
+uses a 32-token default. Inspect the raw answer and stop reason.
+
+See the [native RTX 4090 results](RESIDENT_CUDA.md#native-results-on-the-rtx-4090)
+for routing, decision logits, resets, long contexts, partial placement,
+answer quality and latency. The original 12 document cases and the
+32K and 64K prompts have separate CPU references. At 128K both the
+[CPU split](RESIDENT_CUDA.md#native-128k-on-the-rtx-4090) and
+[streamed run](RESIDENT_CUDA.md#streaming-packed-experts) used F32 KV,
+kept 32 expert layers resident and matched all 21 decisions, answers
+and citations. Both runs reproduced their outputs after reset. There is no independent CPU
+oracle at that length. A fresh document still takes minutes. Use the
+smallest context that fits and reuse unchanged documents for follow-ups.
+
 See [GSQ-RCO long-context CPU](LONG_CONTEXT.md) for the separate 8 GiB
 profile, document questions, memory limits and measured Windows results.
 The 512-position GPU qualification below has its own execution boundary.
@@ -136,7 +167,7 @@ defines the first released-weight CPU gate. Layer 0 Gated DeltaNet needs nine
 BF16 tensors in shards 31 through 33, totaling 67,436,928 payload bytes.
 It uses deterministic five-row input, full prefill, cached 3+1+1 and reset.
 The report separates static weights, logical caches, proposed workspace and
-Job memory. Floating-point payload verification and execution remain open.
+Job memory. The [layer-0 run](#released-layer-0-gated-deltanet-cpu-qualification) covers execution.
 
 ### Layer-0 Gated DeltaNet probe preflight
 
@@ -425,7 +456,7 @@ Seven requested rows used 28 payload bytes per call under a 32-byte ceiling.
 Duplicate and cross-shard results matched the dense fixture cold and on
 repeat. Windows denied write and rename access while the file was open.
 The locked offline CPU crate check passed. The fixture tests qualify synthetic
-rows. Released BF16 payloads and any Linux replay remain unverified.
+rows. See [released BF16 admission](#released-text-cpu-admission) for the Windows checkpoint tests.
 [Native log](D:/Compact_Evidence/candle/runs/qwen4-ple-reader-20261204/rows-native.log).
 
 The foundation's 18 Python tests passed. The intake recheck passed 19 tests
@@ -462,7 +493,7 @@ through a loader that dequantizes or copies the whole embedding by default.
 ## Released text CPU admission
 
 [Shard admission](D:/Compact_Evidence/candle/runs/qwen4-released-loader-admission-20261204/closeout.json)
-authenticated 77 layer-39 ranges from shards 31–33. The [serial CPU executor](TODO.md#q4-4-released-checkpoint-and-cpugpu-profiles)
+authenticated 77 layer-39 ranges from shards 31–33. The [serial CPU executor](../../candle-transformers/src/models/qwen4/serial.rs)
 passed the bounded fixture's complete logits, named stages, caches, reset
 and rollback. All 33 released shards passed SHA-256. The connected BF16 and
 shared-down Q8 traces completed both schedules with exact reset. Matching the
@@ -676,7 +707,7 @@ same answer, dispatch count and complete decision-logit hashes.
 The two-layer runs used four Rayon threads under the 5 GiB cap. The
 retained BF16 captures came from two-thread runs. Candle rejected a
 layer-39 package in the layer-38 slot and a 33-position request before
-opening checkpoint shards. CUDA remains on hold.
+opening checkpoint shards. This two-layer test covers CPU only.
 [Windows CPU qualification](D:/Compact_Evidence/candle/runs/qwen4-q8-layers38-39-20261205/verification.json).
 
 ### Split GGUF PLE row reader
@@ -699,7 +730,7 @@ projection, gating and convolution. It matches the admitted convolution
 kernel with the layer weights and converts decoded rows directly to the
 layer dtype. The FP32 and BF16 fixtures matched the dense control bit for
 bit on prefill, cached decode and reset. An over-budget request left both
-caches intact. The full released GGUF model and CUDA remain open.
+caches intact. See the [full GGUF decoder](#forty-block-gguf-cpu-decoder) for the integrated test.
 [Windows PLE forward verification](D:/Compact_Evidence/candle/runs/qwen4-packed-ple-forward-20261205/verification.json).
 
 The released zero-based layer 1 now loads its six GGUF PLE weights together
@@ -744,7 +775,7 @@ For six tokens in one chunk, Candle read 65,470,464 packed bytes for
 37 distinct Q4_K experts. The `5+1` and `3+2+1` schedules passed the
 same reference checks. The repeated `5+1` was bit-exact after reset,
 and an expert or PLE budget refusal preserved the following singleton
-output bit-for-bit. Whole-model GGUF inference remains open.
+output bit-for-bit. The [full-model test](#integrated-gguf-decoder-and-ple) covers all 40 blocks.
 [Windows prefix proof](D:/Compact_Evidence/candle/runs/qwen4-gguf-moe-20261205/verification.json).
 
 ### Released GGUF recurrent layers 1 and 2
@@ -969,7 +1000,7 @@ The example defaults to 32 positions. Use `--gguf-context 128` or
 `--gguf-context 256` with the recorded prompt and generation budget.
 A 253-token prompt with four generation positions was refused at the
 256-position boundary before GGUF access or logit capture. The 256
-positions are the longest tested here. CUDA remains on hold.
+positions bound this CPU run. See the [512-position hybrid profile](HYBRID.md) for CUDA.
 [Profile inputs](D:/Compact_Evidence/candle/runs/qwen4-gguf-context-20261205/profile-inputs.json) · [Windows CPU receipt](D:/Compact_Evidence/candle/runs/qwen4-gguf-context-20261205/verification.json).
 
 ### Released QSA selection limit
@@ -1076,7 +1107,7 @@ An independent AVX2 GGUF replay with fused ShortConv verified all 40
 residuals and all six logit rows on the control. It then reproduced
 Candle's incorrect first decision on the 28-token prompt, selecting
 token 16 while BF16 selected 22. The same-GGUF full-row difference
-reached 6.3371 on the longer prompt. CUDA remains on hold.
+reached 6.3371 on the longer prompt. This comparison covers CPU only.
 [Comparison receipt](D:/Compact_Evidence/candle/runs/qwen4-compression-comparison-20261205/verification.json)
 · [Independent replay](D:/Compact_Evidence/candle/runs/qwen4-heldout-reference-20261205/avx2-control/fma-control/decision-witness/verification.json).
 
@@ -1510,25 +1541,4 @@ reference fixtures exist. This queue does not consume another experiment's
 sealed execution allowance or rewrite earlier LFM/Qwen receipts.
 
 ---
-AI-edited: 2026-12-06 | agent=Codex/root | task=docs | change=record exact Windows CPU parity for the packed IQ4_XS QKV gate row
-AI-edited: 2026-12-07 | agent=Codex/root | task=work | change=record the pinned GSQ-RCO full slot and MTP header replay
-AI-edited: 2026-12-07 | agent=Codex/root | task=work | change=record exact bounded GSQ-RCO Windows CPU inference and routing
-AI-edited: 2026-12-07 | agent=Codex/root | task=work | change=record the completed GSQ-RCO sealed CPU quality gate
-AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=close the one-row routed-down ternary proof
-AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=record current mixed CPU support and natural dispatch through the ternary sidecar
-AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=close the six-case sidecar replay and record the decode coverage boundary
-AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=close the targeted natural decode-hit quality grade
-AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=separate context evidence for Q4_K_M, GSQ-RCO and the targeted sidecar cohort
-AI-edited: 2026-12-10 | agent=Codex/root | task=cleanup | change=record current grading profiles and v3 replay inputs
-AI-edited: 2026-12-10 | agent=Codex/root | task=dropin | change=link the fresh stage consistency rule and content-token gate
-AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=record the bounded expert-90 conclusion and route the successor census
-AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=record the successor census no-go and source authentication gate
-AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=record expert-103 packed CPU admission and the remaining quality gate
-AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=record the qualified expert-103 Windows CPU cohort
-AI-edited: 2026-12-11 | agent=Codex/root | task=qwen4-hybrid | change=distinguish paired 512-position GGUF qualification from the CPU sidecars
-AI-edited: 2026-12-11 | agent=Codex/root | task=cleanup | change=separate local CPU projection and cache proof from hybrid qualification
-AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=distinguish the CPU-tested GGUF candidate from earlier device results
-AI-edited: 2026-12-12 | agent=Codex/root | task=work | change=record RTX 4090 decision-only projection proof
-AI-edited: 2026-12-12 | agent=Codex/root | task=work | change=record paired Qwen4 Windows timings
-AI-edited: 2026-12-12 | agent=Codex/root | task=work | change=close GSQ-RCO paired timing
-AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=link separate GSQ-RCO long-context CPU evidence
+AI-edited: 2026-12-15T17:33:53-05:00 | agent=Codex/root | task=docs | change=route current work and scope historical CPU evidence

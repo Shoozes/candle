@@ -1,5 +1,6 @@
 //! Shared directory admission for the bounded Qwen4-Exp GGUF CPU loaders.
 
+use super::attention::paged::{self, KvStorage};
 use candle::quantized::{
     gguf_file::{ContentReadLimits, Directory, Value},
     GgmlDType,
@@ -37,7 +38,8 @@ pub struct PartPin {
 
 pub(super) struct Parts {
     files: Vec<(File, Directory)>,
-    gsq_rco: bool,
+    gsq_expert_bytes: Option<usize>,
+    pub(super) kv_storage: KvStorage,
 }
 
 impl Parts {
@@ -45,17 +47,29 @@ impl Parts {
     pub(super) fn from_test_headers(files: Vec<(File, Directory)>) -> Self {
         Self {
             files,
-            gsq_rco: false,
+            gsq_expert_bytes: None,
+            kv_storage: KvStorage::F32,
         }
     }
 
     pub(super) fn is_gsq_rco(&self) -> bool {
-        self.gsq_rco
+        self.gsq_expert_bytes.is_some()
+    }
+
+    // Admission and every QSA block use the same storage decision.
+    pub(super) fn kv_pages(&self, context: usize) -> Option<KvStorage> {
+        paged::enabled(self.is_gsq_rco(), context).then_some(self.kv_storage)
+    }
+
+    // The pinned mixed loader constructs the selected map one expert at
+    // a time. Keep the original full staging charge for other layouts.
+    pub(super) fn expert_staging_bytes(&self, selected: usize) -> usize {
+        self.gsq_expert_bytes.unwrap_or(selected).min(selected)
     }
 
     pub(super) fn bind_gsq_rco(&mut self) -> Result<super::gguf_gsq_rco::Bindings> {
         let bindings = super::gguf_gsq_rco::bind(self.files.iter().map(|(_, dir)| dir))?;
-        self.gsq_rco = true;
+        self.gsq_expert_bytes = Some(bindings.largest_expert_bytes);
         Ok(bindings)
     }
 }
@@ -127,7 +141,12 @@ pub(super) fn open_bf16_authenticated(
     if files_bytes > max_files_bytes || files_bytes >= max_startup_bytes {
         bail!("Qwen4 mixed GGUF: file or startup byte limit exceeded")
     }
-    let files = authenticate_all(pins)?;
+    // The two independent SHA-256 streams share the same 1 MiB scratch
+    // budget. Keep file order, error priority and the verified open handles.
+    let mut buffer = vec![0; 1024 * 1024];
+    let (a, b) = buffer.split_at_mut(512 * 1024);
+    let (text, ngram) = rayon::join(|| authenticate(&pins[0], a), || authenticate(&pins[1], b));
+    let files = vec![text?, ngram?];
     let mut remaining = max_startup_bytes - files_bytes;
     let (parts, table) = read_directories(files, true, &mut remaining)?;
     let table = table.filter(|table| table.part == 1).ok_or_else(|| {
@@ -320,7 +339,8 @@ fn read_directories(
     Ok((
         Parts {
             files: parts,
-            gsq_rco: false,
+            gsq_expert_bytes: None,
+            kv_storage: KvStorage::F32,
         },
         table,
     ))

@@ -241,6 +241,34 @@ impl Layer {
         matches!(self.input, InputWeights::Gguf { .. })
     }
 
+    #[cfg(feature = "cuda")]
+    pub(super) fn offload(
+        &mut self,
+        gpu: &std::sync::Arc<super::gguf_hybrid::Hybrid>,
+    ) -> Result<()> {
+        let InputWeights::Gguf {
+            qkv_gate,
+            beta_alpha,
+        } = &mut self.input
+        else {
+            bail!("qwen4 CUDA: expected packed GGUF GDN inputs")
+        };
+        qkv_gate.offload_dense(gpu)?;
+        beta_alpha.offload_dense(gpu)?;
+        let bytes = self
+            .conv_f32
+            .elem_count()
+            .checked_mul(4)
+            .ok_or_else(shape_overflow)?;
+        gpu.check_upload(bytes)?;
+        self.conv_f32 = self.conv_f32.contiguous()?.to_device(&gpu.device)?;
+        gpu.update(|s| {
+            s.resident_scalar_bytes += bytes;
+            s.upload_bytes += bytes as u64;
+        });
+        self.out.offload_dense(gpu)
+    }
+
     fn project_input(&self, input: &Tensor) -> Result<(Tensor, Tensor, Tensor, Tensor)> {
         match &self.input {
             InputWeights::Split {
@@ -258,6 +286,18 @@ impl Layer {
                 qkv_gate,
                 beta_alpha,
             } => {
+                #[cfg(feature = "cuda")]
+                if let (Projection::CudaDense(qkv), Projection::CudaDense(ba)) =
+                    (qkv_gate, beta_alpha)
+                {
+                    let (qkv, z, controls) = qkv.gdn_input(ba, input, self.conv_features)?;
+                    return Ok((
+                        qkv,
+                        z,
+                        controls.narrow(1, 0, self.config.value_heads)?,
+                        controls.narrow(1, self.config.value_heads, self.config.value_heads)?,
+                    ));
+                }
                 let qkv_gate = qkv_gate.forward(input)?;
                 let beta_alpha = beta_alpha.forward(input)?;
                 Ok((
@@ -279,16 +319,33 @@ impl Layer {
         let c = self.config;
         Ok(State {
             layer: self,
-            conv: cpu_zeros(
-                c.conv_kernel - usize::from(self.gguf()),
-                self.conv_features,
-                self.dtype,
-            )?,
-            recurrent: Tensor::zeros(
-                (c.value_heads, c.key_width, c.value_width),
-                DType::F32,
-                &Device::Cpu,
-            )?,
+            conv: match &self.out {
+                #[cfg(feature = "cuda")]
+                Projection::CudaDense(dense) => Tensor::zeros(
+                    (c.conv_kernel - 1, self.conv_features),
+                    self.dtype,
+                    &dense.gpu.device,
+                )?,
+                _ => cpu_zeros(
+                    c.conv_kernel - usize::from(self.gguf()),
+                    self.conv_features,
+                    self.dtype,
+                )?,
+            },
+            recurrent: match &self.out {
+                #[cfg(feature = "cuda")]
+                Projection::CudaDense(dense) => Tensor::zeros(
+                    (c.value_heads, c.value_width, c.key_width),
+                    DType::F32,
+                    &dense.gpu.device,
+                )?
+                .transpose(1, 2)?,
+                _ => Tensor::zeros(
+                    (c.value_heads, c.key_width, c.value_width),
+                    DType::F32,
+                    &Device::Cpu,
+                )?,
+            },
             has_history: false,
         })
     }
@@ -311,6 +368,12 @@ impl Layer {
     fn grouped_qk(&self, projected: &Tensor, query: bool, cached_decode: bool) -> Result<Tensor> {
         let c = self.config;
         let tokens = projected.dim(0)?;
+        #[cfg(feature = "cuda")]
+        if let Projection::CudaDense(dense) = &self.out {
+            return dense
+                .gpu
+                .normalize_heads(projected, c.key_heads, c.value_heads, c.rms_epsilon);
+        }
         let rows = projected
             .to_dtype(DType::F32)?
             .reshape((tokens, c.key_heads, c.key_width))?;
@@ -369,6 +432,12 @@ impl Layer {
 
     fn gated_norm(&self, attention: &Tensor, z: &Tensor) -> Result<Tensor> {
         let c = self.config;
+        #[cfg(feature = "cuda")]
+        if matches!(self.out, Projection::CudaDense(_))
+            && matches!(c.output_gate, OutputGate::Sigmoid)
+        {
+            return gguf::resident_gate(attention, z, &self.norm, c.rms_epsilon);
+        }
         let input = attention.reshape(((), c.value_width))?;
         // The reference casts the normalized vector before applying the direct weight.
         let weighted = if self.gguf() {
@@ -448,7 +517,11 @@ impl State<'_> {
         let history = Tensor::cat(&[&self.conv, &qkv], 0)?;
         // GGUF holds K-1 rows. The Safetensors cache also retains the preceding row.
         let conv = if layer.gguf() {
-            gguf::shortconv(&history, &layer.conv_f32)?
+            match &layer.out {
+                #[cfg(feature = "cuda")]
+                Projection::CudaDense(dense) => dense.gpu.shortconv(&history, &layer.conv_f32)?,
+                _ => gguf::shortconv(&history, &layer.conv_f32)?,
+            }
         } else {
             let window = history
                 .narrow(0, 1, input_rows)?
@@ -477,7 +550,15 @@ impl State<'_> {
         observe("key_f32", &k);
         let beta = beta.to_dtype(DType::F32)?;
         let (attention, recurrent) = if layer.gguf() {
-            gguf::scan(&self.recurrent, &q, &k, &v, &beta, &log_decay)?
+            match &layer.out {
+                #[cfg(feature = "cuda")]
+                Projection::CudaDense(dense) => {
+                    dense
+                        .gpu
+                        .scan(&self.recurrent, &q, &k, &v, &beta, &log_decay)?
+                }
+                _ => gguf::scan(&self.recurrent, &q, &k, &v, &beta, &log_decay)?,
+            }
         } else if layer.released_bf16 && tokens > 1 {
             prefill::scan(&self.recurrent, &q, &k, &v, &beta, &log_decay)?
         } else {

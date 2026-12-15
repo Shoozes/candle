@@ -32,6 +32,21 @@ dot reduction. The Q6_K vocabulary projection follows Candle’s GGML-scoped
 CPU activation and AVX2 lane ordering. The Q8_0 projections use Candle’s
 existing ordered CUDA implementation.
 
+The [resident expert implementation](RESIDENT_CUDA.md) uses the indexed
+matrix selection in [ggml CUDA MMVQ](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-cuda/mmvq.cu)
+and the [IQ dot products](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-cuda/vecdotq.cuh)
+as references for packed signs, product grids and four-byte integer dots.
+Candle retains Q8_K activations, first-maximum tie order, signed block sums
+and the CPU's eight-lane final fold. The codebooks and
+[ggml MIT notice](../../candle-core/src/quantized/iq_codebooks/LICENSE)
+remain in candle-core.
+
+The [mistral.rs GGUF bindings](https://github.com/EricLBuehler/mistral.rs/blob/3de766de0d2742f8362eef532d76f2be354bf9aa/mistralrs-core/src/gguf/qwen4exp.rs)
+and [Qwen4-Exp CUDA source](https://github.com/EricLBuehler/mistral.rs/blob/3de766de0d2742f8362eef532d76f2be354bf9aa/mistralrs-core/src/cuda/qwen4_exp.cu)
+informed tensor mapping, PLE and grouped sparse attention. Candle uses
+immutable KV pages, original sequence positions and the CPU softmax
+reduction. Neither external runtime is linked or invoked by the example.
+
 ### mistral.rs license
 
 ```text
@@ -820,3 +835,4 @@ including the 36-ID publisher witness.
 ---
 AI-edited: 2026-12-06 | agent=Codex/root | task=docs | change=record the packed ggml IQ4_XS QKV gate row oracle and replay
 AI-edited: 2026-12-11 | agent=Codex/root | task=qwen4-hybrid | change=attribute PLE indexing and preserve the pinned MIT notice
+AI-edited: 2026-12-14 | agent=Codex/root | task=work | change=record packed CUDA and attention references

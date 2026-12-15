@@ -3,6 +3,10 @@
 use super::bf16_projection::Projection;
 use candle::{bail, DType, Device, Result, Tensor};
 
+#[cfg(feature = "cuda")]
+#[path = "gguf_residual_cuda.rs"]
+mod resident;
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Geometry {
     pub streams: usize,
@@ -354,6 +358,8 @@ pub struct MixedResidual {
     residual: Tensor,
     injection: Option<Tensor>,
     geometry: Geometry,
+    #[cfg(feature = "cuda")]
+    resident: bool,
 }
 
 impl GatedResidual {
@@ -445,7 +451,22 @@ impl GatedResidual {
         }
     }
 
+    #[cfg(feature = "cuda")]
+    pub(super) fn offload(
+        &mut self,
+        gpu: &std::sync::Arc<super::gguf_hybrid::Hybrid>,
+    ) -> Result<()> {
+        gpu.upload_residual(&mut self.down)?;
+        gpu.upload_residual(&mut self.up)
+    }
+
     pub fn mix(&self, residual: &Tensor) -> Result<MixedResidual> {
+        #[cfg(feature = "cuda")]
+        if let (Projection::CudaResidual(..), Some(GgufDown::WithInjection(rank))) =
+            (&self.down, self.gguf_down)
+        {
+            return self.mix_resident(residual, rank);
+        }
         self.mix_observed(residual, |_, _| {})
     }
 
@@ -511,6 +532,8 @@ impl GatedResidual {
             residual: residual.clone(),
             injection,
             geometry: g,
+            #[cfg(feature = "cuda")]
+            resident: false,
         })
     }
 }
@@ -527,6 +550,10 @@ impl MixedResidual {
         let rows = self.residual.dim(0)?;
         let g = self.geometry;
         g.check(block_output, &[rows, g.hidden], "residual block output")?;
+        #[cfg(feature = "cuda")]
+        if self.resident {
+            return self.combine_resident(block_output, injection);
+        }
         let delta = block_output
             .unsqueeze(1)?
             .broadcast_mul(&injection.unsqueeze(2)?)?;

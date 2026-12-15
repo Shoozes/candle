@@ -15,8 +15,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 mod document;
+mod requests;
 
-const MAX_LONG_CONTEXT: usize = 65536;
+const MAX_LONG_CONTEXT: usize = gguf_text::MAX_RESIDENT_CONTEXT;
 
 const SOURCE_LOCK: &[u8] = include_bytes!("../../../docs/qwen4/sources.lock.json");
 const GGUF_CHUNK_TOKENS: usize = 5;
@@ -25,9 +26,14 @@ const GGUF_MAX_BYTES: usize = 5 * 1024 * 1024 * 1024;
 #[derive(Parser)]
 #[command(about = "Run bounded greedy Qwen4-35B-A3B text generation")]
 struct Args {
-    /// Hybrid CUDA offloads shared experts, PLE hash/convolution and the output head.
-    #[arg(long, default_value = "cpu", value_parser = ["cpu", "cuda"])]
+    /// CPU by default. CUDA offloads shared experts, PLE and the head.
+    /// Auto also places whole GSQ-RCO expert layers when they fit.
+    #[arg(long, default_value = "cpu", value_parser = ["cpu", "cuda", "auto"])]
     device: String,
+    /// Cap the estimated device allocation in MiB for --device auto.
+    /// The planner also keeps 2 GiB of measured free VRAM in reserve.
+    #[arg(long, requires = "gguf_dir", value_parser = clap::value_parser!(u32).range(1..))]
+    gguf_vram_mib: Option<u32>,
     /// Pinned directory containing all 33 Safetensors shards.
     #[arg(
         long,
@@ -41,6 +47,9 @@ struct Args {
     /// Use the pinned GSQ-RCO text and BF16 PLE files under --gguf-dir.
     #[arg(long, requires = "gguf_dir", conflicts_with = "shards")]
     gguf_gsq_rco: bool,
+    /// Keep all packed GSQ-RCO routed experts on CUDA (up to 131,072 positions with --gguf-long).
+    #[arg(long, requires = "gguf_gsq_rco", conflicts_with_all = ["gguf_expert_cache", "gguf_ptq1_expert"])]
+    gguf_resident_experts: bool,
     /// Enable a CPU expert cache (1 GiB for Q4_K_M or 512 MiB for GSQ-RCO).
     #[arg(
         long,
@@ -62,12 +71,22 @@ struct Args {
         value_parser = clap::value_parser!(u32).range(1..)
     )]
     gguf_context: Option<u32>,
-    /// CPU GSQ-RCO with up to 65,536 positions, 64-token chunks and an 8 GiB payload limit.
+    /// GSQ-RCO with 64-token chunks and an 8 GiB CPU payload limit (up to 131,072 positions).
     #[arg(long, requires_all = ["gguf_gsq_rco", "gguf_context"], conflicts_with = "gguf_ptq1_expert")]
     gguf_long: bool,
+    /// Compute overflow experts on CUDA through one staging slot in --device auto.
+    #[arg(long, requires = "gguf_long")]
+    gguf_stream_experts: bool,
+    /// Opt into F16 attention KV through 65,536 positions. Changes logits. F32 is the default.
+    #[arg(long, requires = "gguf_long")]
+    gguf_kv_f16: bool,
     /// UTF-8 sources separated by blank lines. Use --prompt for the question.
     #[arg(long, requires = "gguf_long")]
     document_file: Option<PathBuf>,
+    /// Ask for one integer with its source ID or UNKNOWN. Requires a
+    /// document on every request. The generated answer is never rewritten.
+    #[arg(long, requires = "gguf_long")]
+    document_integer: bool,
     /// BF16 prompt plus generation positions (32 through 48). The default is 32.
     #[arg(
         long,
@@ -83,10 +102,28 @@ struct Args {
     #[arg(long)]
     vocab: PathBuf,
     /// One user message, encoded with thinking disabled.
-    #[arg(long)]
-    prompt: String,
+    #[arg(long, required_unless_present = "requests_jsonl")]
+    prompt: Option<String>,
+    /// Load once for JSON lines (prompt and optional document). Use - for stdin.
+    #[arg(long, requires = "gguf_long", conflicts_with_all = ["prompt", "document_file", "record_logits"])]
+    requests_jsonl: Option<PathBuf>,
+    /// Keep one exact token prefix across trusted requests in this stream.
+    /// Requires room for at least two 64-token prompt chunks plus generation.
+    #[arg(
+        long,
+        requires = "requests_jsonl",
+        conflicts_with = "gguf_expert_cache"
+    )]
+    gguf_reuse_prefix: bool,
+    /// Up to 32 tokens, or 256 with --gguf-long and resident or automatic placement.
     /// Prompt tokens plus this budget must fit in the selected context.
-    #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u32).range(1..=32))]
+    /// Defaults to 32 for --document-integer to leave room for the citation.
+    #[arg(
+        long,
+        default_value_t = 4,
+        default_value_if("document_integer", "true", Some("32")),
+        value_parser = clap::value_parser!(u32).range(1..=256)
+    )]
     max_new_tokens: u32,
     /// Replay in the same session and compare the answer and each decision's logits.
     #[arg(long)]
@@ -305,30 +342,137 @@ fn check_cache_device(args: &Args) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn kv_storage(args: &Args) -> gguf_text::KvStorage {
+    if args.gguf_kv_f16 {
+        gguf_text::KvStorage::F16
+    } else {
+        gguf_text::KvStorage::F32
+    }
+}
+
 fn open_base_gguf(
     args: &Args,
     directory: &Path,
     limits: gguf_text::Limits,
 ) -> candle::Result<gguf_text::Model> {
     match (args.gguf_gsq_rco, args.gguf_expert_cache) {
-        (true, true) => gguf_text::Model::open_gsq_rco_cached(directory, limits),
-        (true, false) => gguf_text::Model::open_gsq_rco(directory, limits),
+        (true, cache) => {
+            gguf_text::Model::open_gsq_rco_with_kv(directory, limits, kv_storage(args), cache)
+        }
         (false, true) => gguf_text::Model::open_released_cached(directory, limits),
         (false, false) => gguf_text::Model::open_released(directory, limits),
     }
 }
 
-fn gguf_limits(args: &Args, context: usize) -> anyhow::Result<gguf_text::Limits> {
-    let (chunk, bytes) = if args.gguf_long {
+// A result returned after placement starts must propagate to the caller.
+// Only an automatic request may select CPU for an unavailable device.
+fn place_gguf(
+    args: &Args,
+    model: gguf_text::Model,
+) -> anyhow::Result<(gguf_text::Model, &'static str, Option<serde_json::Value>)> {
+    if args.device == "cpu" {
+        return Ok((model, "cpu", None));
+    }
+    #[cfg(feature = "cuda")]
+    {
+        let device = match candle::Device::new_cuda(0) {
+            Ok(device) => device,
+            Err(err) if args.device == "auto" => {
+                return Ok((
+                    model,
+                    "cpu",
+                    Some(json!({"reason":format!("CUDA device unavailable: {err}")})),
+                ));
+            }
+            Err(err) => return Err(err.into()),
+        };
+        if args.device == "auto" {
+            let cap = args
+                .gguf_vram_mib
+                .map(|n| usize::try_from(u64::from(n) << 20))
+                .transpose()?;
+            let (model, plan) = if args.gguf_stream_experts {
+                model.into_streaming_cuda(&device, cap)?
+            } else {
+                model.into_adaptive_cuda(&device, cap)?
+            };
+            let device = if plan.uses_cuda() { "cuda" } else { "cpu" };
+            return Ok((model, device, Some(json!(plan))));
+        }
+        let model = if args.gguf_resident_experts {
+            model.into_resident_cuda(&device)?
+        } else {
+            model.into_hybrid_cuda(&device)?
+        };
+        Ok((model, "cuda", None))
+    }
+    #[cfg(not(feature = "cuda"))]
+    {
         anyhow::ensure!(
-            args.device == "cpu" && args.gguf_gsq_rco && args.gguf_ptq1_expert.is_none(),
-            "--gguf-long requires the base GSQ-RCO profile on CPU"
+            args.device == "auto",
+            "rebuild the qwen4 example with --features cuda"
+        );
+        Ok((model, "cpu", Some(json!({"reason":"built without CUDA"}))))
+    }
+}
+
+fn gguf_limits(args: &Args, context: usize) -> anyhow::Result<gguf_text::Limits> {
+    let auto = args.device == "auto";
+    anyhow::ensure!(
+        !auto
+            || (args.gguf_dir.is_some()
+                && args.gguf_ptq1_expert.is_none()
+                && !args.gguf_expert_cache),
+        "--device auto requires a base GGUF without an expert cache or sidecar"
+    );
+    anyhow::ensure!(
+        !args.gguf_stream_experts || auto,
+        "--gguf-stream-experts requires --device auto"
+    );
+    anyhow::ensure!(
+        args.gguf_vram_mib.is_none() || auto,
+        "--gguf-vram-mib requires --device auto"
+    );
+    anyhow::ensure!(
+        args.max_new_tokens <= 32 || ((args.gguf_resident_experts || auto) && args.gguf_long),
+        "--max-new-tokens above 32 requires --gguf-long and resident or automatic placement"
+    );
+    anyhow::ensure!(
+        !args.gguf_resident_experts
+            || (args.device == "cuda"
+                && args.gguf_gsq_rco
+                && context <= MAX_LONG_CONTEXT
+                && (args.gguf_long || context <= 6144)),
+        "--gguf-resident-experts requires --device cuda, --gguf-gsq-rco and --gguf-long above 6144 positions (max {MAX_LONG_CONTEXT})"
+    );
+    let (chunk, bytes) = if args.gguf_long {
+        const LONG_CHUNK: usize = 64;
+        anyhow::ensure!(
+            !args.gguf_kv_f16 || context <= gguf_text::MAX_F16_CONTEXT,
+            "--gguf-kv-f16 is limited to {} positions because 128K citation accuracy regressed. Omit this flag to use F32.",
+            gguf_text::MAX_F16_CONTEXT
+        );
+        anyhow::ensure!(
+            !args.gguf_kv_f16 || context > LONG_CHUNK,
+            "--gguf-kv-f16 requires a context longer than {LONG_CHUNK} positions"
+        );
+        anyhow::ensure!(
+            !args.gguf_reuse_prefix
+                || context.saturating_sub(args.max_new_tokens as usize) >= 2 * LONG_CHUNK,
+            "--gguf-reuse-prefix needs room for at least {} prompt tokens plus --max-new-tokens",
+            2 * LONG_CHUNK
+        );
+        anyhow::ensure!(
+            (args.device == "cpu" || auto || args.gguf_resident_experts)
+                && args.gguf_gsq_rco
+                && args.gguf_ptq1_expert.is_none(),
+            "--gguf-long requires base GSQ-RCO with CPU, auto, or CUDA with --gguf-resident-experts"
         );
         anyhow::ensure!(
             (1..=MAX_LONG_CONTEXT).contains(&context),
             "--gguf-long requires --gguf-context between 1 and {MAX_LONG_CONTEXT}"
         );
-        (64, 8usize << 30)
+        (LONG_CHUNK, 8usize << 30)
     } else {
         (GGUF_CHUNK_TOKENS, GGUF_MAX_BYTES)
     };
@@ -358,6 +502,17 @@ fn main() -> anyhow::Result<()> {
             "rebuild the qwen4 example with --features cuda"
         );
     }
+    let mut stream = args
+        .requests_jsonl
+        .as_deref()
+        .map(requests::open)
+        .transpose()?;
+    // As for later requests, start measuring only after a complete request
+    // arrives. An interactive user may leave stdin idle for minutes.
+    let first_request = stream
+        .as_deref_mut()
+        .map(|reader| requests::read(reader)?.context("expected at least one JSONL request"))
+        .transpose()?;
     let start = Instant::now();
     let tokenizer = Tokenizer::load(
         &args.vocab,
@@ -372,19 +527,47 @@ fn main() -> anyhow::Result<()> {
             .to_string(),
         )?)
     };
-    let (input, evidence) = if let Some(path) = &args.document_file {
-        let (tokens, evidence) = document::encode(
-            &read_pin(path, document::MAX_BYTES)
-                .with_context(|| format!("reading {}", path.display()))?,
-            &args.prompt,
-            context_limit
-                .checked_sub(limit)
-                .context("generation exceeds the context limit")?,
-            encode,
-        )?;
-        (tokens, Some(evidence))
+    let prepare = |prompt: &str, document: Option<&[u8]>| -> anyhow::Result<_> {
+        if let Some(bytes) = document {
+            let (ids, evidence) = document::encode(
+                bytes,
+                prompt,
+                args.document_integer,
+                context_limit
+                    .checked_sub(limit)
+                    .context("generation exceeds the context limit")?,
+                encode,
+            )?;
+            Ok((ids, Some(evidence)))
+        } else {
+            anyhow::ensure!(
+                !args.document_integer,
+                "--document-integer requires --document-file or a document on every JSONL request"
+            );
+            Ok((encode(prompt)?, None))
+        }
+    };
+    let prepare_line = |request: requests::Request| {
+        prepare(
+            &request.prompt,
+            request.document.as_deref().map(str::as_bytes),
+        )
+    };
+    let (mut input, mut evidence) = if let Some(request) = first_request {
+        prepare_line(request)?
     } else {
-        (encode(&args.prompt)?, None)
+        let file = args
+            .document_file
+            .as_deref()
+            .map(|path| {
+                read_pin(path, document::MAX_BYTES)
+                    .with_context(|| format!("reading {}", path.display()))
+            })
+            .transpose()?;
+        prepare(
+            args.prompt.as_deref().context("missing prompt")?,
+            file.as_deref(),
+        )?
     };
     let serial_model = if args.shards.is_some() {
         let mut model = serial::Model::released_for_generation_with_context(
@@ -415,13 +598,14 @@ fn main() -> anyhow::Result<()> {
         .as_deref()
         .map(LogitStage::prepare)
         .transpose()?;
-    let metadata_ms = start.elapsed().as_millis();
+    let mut metadata_ms = start.elapsed().as_millis();
     let packed_layer_bytes: BTreeMap<_, _> = serial_model
         .iter()
         .flat_map(serial::Model::persisted_shared_down_weights)
         .collect();
     let start = Instant::now();
     let mut gguf_model;
+    let (mut execution, mut placement) = ("cpu", None);
     let mut gguf_plan = None;
     let mut gguf_startup_bytes = None;
     let mut gguf_ternary_identity = None;
@@ -440,153 +624,230 @@ fn main() -> anyhow::Result<()> {
         } else {
             open_base_gguf(&args, directory, gguf_limits)?
         };
-        #[cfg(feature = "cuda")]
-        if args.device == "cuda" {
-            gguf_model = gguf_model.into_hybrid_cuda(&candle::Device::new_cuda(0)?)?;
+        if args.gguf_reuse_prefix {
+            gguf_model = gguf_model.with_prompt_reuse()?;
         }
+        (gguf_model, execution, placement) = place_gguf(&args, gguf_model)?;
         gguf_plan = Some(gguf_model.memory_plan());
         gguf_startup_bytes = gguf_model.startup_read_bytes();
         gguf_ternary_identity = gguf_model.ternary_expert_identity();
         Session::Gguf(Box::new(gguf_model.start()?))
     };
-    let authentication_ms = start.elapsed().as_millis();
-    let first = run_generation(
-        &mut session,
-        &input,
-        limit,
-        record.as_mut().map(|(writer, _)| writer),
-    )?;
-    #[cfg(feature = "cuda")]
-    let cuda_first = match &session {
-        Session::Gguf(inner) => inner.cuda_stats(),
-        _ => None,
-    };
-    let cache = session.expert_cache_stats();
-    let projections = session.output_projection_stats();
-    let replay = if args.verify_reset {
-        let reset_started = Instant::now();
-        session.reset()?;
-        let reset_ms = reset_started.elapsed().as_millis();
-        anyhow::ensure!(
-            session
-                .output_projection_stats()
-                .is_none_or(|s| s == Default::default()),
-            "reset retained output projection counts"
-        );
-        anyhow::ensure!(
-            session
-                .expert_cache_stats()
-                .is_none_or(|s| s == Default::default()),
-            "reset retained expert cache state"
-        );
-        let repeat = run_generation(&mut session, &input, limit, None)?;
-        anyhow::ensure!(
-            first.answer == repeat.answer
-                && first.digests == repeat.digests
-                && first.gguf_stats == repeat.gguf_stats
-                && session.output_projection_stats() == projections
-                && session.expert_cache_stats() == cache,
-            "reset replay changed"
-        );
-        Some((reset_ms, repeat))
-    } else {
-        None
-    };
-    let answer = &first.answer;
-    let text = tokenizer.decode(&answer.tokens)?;
-    if let Some((writer, stage)) = record {
-        stage.publish(writer)?;
-    }
-    let mut report = json!({
-            "device": args.device,
-            "text": text,
-            "prompt_token_ids": input,
-            "generated_token_ids": answer.tokens,
-            "stop_reason": if answer.stop_token.is_some() { "eos" } else { "max_new_tokens" },
-            "stop_token": answer.stop_token,
-            "context_limit": context_limit,
-            "max_new_tokens": limit,
-            "forwarded_positions": session.position(),
-            "reset_verified": args.verify_reset,
-            "gguf_q4_k_m": args.gguf_dir.is_some() && !args.gguf_gsq_rco,
-            "persisted_q8_shared_down": !packed_layer_bytes.is_empty(),
-            "packed_shared_down_matmuls": answer.packed_shared_down_matmuls,
-            "logits_sha256": first.digests,
-            "metadata_ms": metadata_ms,
-            "shard_authentication_ms": authentication_ms,
-            "prefill_ms": first.timings.first(),
-            "decode_step_ms": &first.timings[1..],
-    });
-    #[cfg(feature = "cuda")]
-    if let (Some(stats), Session::Gguf(inner)) = (cuda_first, &session) {
-        report["cuda"] = json!({"first":stats, "total":inner.cuda_stats()});
-    }
-    if !packed_layer_bytes.is_empty() {
-        report["persisted_q8_layer_bytes"] = json!(packed_layer_bytes);
-    }
-    if let (Some(plan), Some(stats)) = (gguf_plan, first.gguf_stats) {
-        let reads = stats.expert_reads;
-        report["gguf_profile"] = json!({
-            "output_projection": projections,
-            "memory_plan": {
-                "required_bytes": plan.required_bytes,
-                "fixed_weight_bytes": plan.fixed_weight_bytes,
-                "committed_cache_bytes": plan.committed_cache_bytes,
-                "tentative_cache_bytes": plan.tentative_cache_bytes,
-                "peak_workspace_bytes": plan.peak_workspace_bytes,
-                "max_chunk_tokens": plan.max_chunk_tokens,
-            },
-            "packed_expert_reads": {
-                "prefill_bytes": reads.prefill_bytes,
-                "decode_bytes": reads.decode_bytes,
-            },
-            "warm_replay": replay.as_ref().map(|(reset_ms, repeat)| json!({
-                "reset_ms": reset_ms,
-                "prefill_ms": repeat.timings.first(),
-                "decode_step_ms": &repeat.timings[1..],
-            })),
+    let mut authentication_ms = start.elapsed().as_millis();
+    let mut index = 0u64;
+    loop {
+        #[cfg(feature = "cuda")]
+        let cuda_before = match &session {
+            Session::Gguf(inner) => inner.cuda_stats(),
+            _ => None,
+        };
+        let first = run_generation(
+            &mut session,
+            &input,
+            limit,
+            record.as_mut().map(|(writer, _)| writer),
+        )?;
+        #[cfg(feature = "cuda")]
+        let cuda_first = match &session {
+            Session::Gguf(inner) => inner.cuda_stats(),
+            _ => None,
+        };
+        let prefix = match &session {
+            Session::Gguf(inner) => inner.prompt_cache_stats(),
+            Session::Safetensors(_) => None,
+        };
+        let reused = prefix.map_or(0, |p| p.reused_tokens);
+        let cache = session.expert_cache_stats();
+        let projections = session.output_projection_stats();
+        let replay = if args.verify_reset {
+            let reset_started = Instant::now();
+            session.reset()?;
+            let reset_ms = reset_started.elapsed().as_millis();
+            anyhow::ensure!(
+                session
+                    .output_projection_stats()
+                    .is_none_or(|s| s == Default::default()),
+                "reset retained output projection counts"
+            );
+            anyhow::ensure!(
+                session
+                    .expert_cache_stats()
+                    .is_none_or(|s| s == Default::default()),
+                "reset retained expert cache state"
+            );
+            let repeat = run_generation(&mut session, &input, limit, None)?;
+            // A replay starts cold. Only prefill expert reads may grow on
+            // CPU or partially offloaded cache hits.
+            let mut expected = first.gguf_stats;
+            if reused > 0 {
+                let actual = repeat.gguf_stats.context("missing replay statistics")?;
+                let before = &mut expected
+                    .as_mut()
+                    .context("missing prefix statistics")?
+                    .expert_reads;
+                anyhow::ensure!(
+                    actual.expert_reads.prefill_bytes >= before.prefill_bytes,
+                    "prefix hit read more experts than a cold replay"
+                );
+                before.prefill_bytes = actual.expert_reads.prefill_bytes;
+                anyhow::ensure!(
+                    matches!(&session, Session::Gguf(inner) if inner.prompt_cache_stats().is_some_and(|s|s.reused_tokens==0)),
+                    "cold replay reused prompt tokens"
+                );
+            }
+            anyhow::ensure!(
+                first.answer == repeat.answer
+                    && first.digests == repeat.digests
+                    && expected == repeat.gguf_stats
+                    && session.output_projection_stats() == projections
+                    && session.expert_cache_stats() == cache,
+                "reset replay changed"
+            );
+            Some((reset_ms, repeat))
+        } else {
+            None
+        };
+        let answer = &first.answer;
+        let text = tokenizer.decode(&answer.tokens)?;
+        if let Some((writer, stage)) = record.take() {
+            stage.publish(writer)?;
+        }
+        let mut report = json!({
+                "device": execution,
+                "text": text,
+                "prompt_token_ids": input,
+                "generated_token_ids": answer.tokens,
+                "stop_reason": if answer.stop_token.is_some() { "eos" } else { "max_new_tokens" },
+                "stop_token": answer.stop_token,
+                "context_limit": context_limit,
+                "max_new_tokens": limit,
+                "forwarded_positions": session.position(),
+                "reset_verified": args.verify_reset,
+                "gguf_q4_k_m": args.gguf_dir.is_some() && !args.gguf_gsq_rco,
+                "persisted_q8_shared_down": !packed_layer_bytes.is_empty(),
+                "packed_shared_down_matmuls": answer.packed_shared_down_matmuls,
+                "logits_sha256": first.digests,
+                "metadata_ms": metadata_ms,
+                "shard_authentication_ms": authentication_ms,
+                "prefill_ms": first.timings.first(),
+                "decode_step_ms": &first.timings[1..],
         });
+        #[cfg(feature = "cuda")]
+        if let (Some(stats), Session::Gguf(inner)) = (cuda_first, &session) {
+            report["cuda"] = json!({"first":stats, "total":inner.cuda_stats()});
+            if stream.is_some() {
+                report["cuda"]["before"] = json!(cuda_before);
+            }
+        }
+        if let Some(plan) = &placement {
+            report["device_request"] = json!("auto");
+            report["placement"] = plan.clone();
+        }
+        if let Some(stats) = prefix {
+            report["prompt_cache"] = json!(stats);
+        }
+        if !packed_layer_bytes.is_empty() {
+            report["persisted_q8_layer_bytes"] = json!(packed_layer_bytes);
+        }
+        if let (Some(plan), Some(stats)) = (gguf_plan, first.gguf_stats) {
+            let reads = stats.expert_reads;
+            report["gguf_profile"] = json!({
+                "output_projection": projections,
+                "memory_plan": {
+                    "required_bytes": plan.required_bytes,
+                    "fixed_weight_bytes": plan.fixed_weight_bytes,
+                    "committed_cache_bytes": plan.committed_cache_bytes,
+                    "tentative_cache_bytes": plan.tentative_cache_bytes,
+                    "peak_workspace_bytes": plan.peak_workspace_bytes,
+                    "max_chunk_tokens": plan.max_chunk_tokens,
+                },
+                "packed_expert_reads": {
+                    "prefill_bytes": reads.prefill_bytes,
+                    "decode_bytes": reads.decode_bytes,
+                },
+                "warm_replay": replay.as_ref().map(|(reset_ms, repeat)| json!({
+                    "reset_ms": reset_ms,
+                    "prefill_ms": repeat.timings.first(),
+                    "decode_step_ms": &repeat.timings[1..],
+                })),
+            });
+        }
+        if let Some(cache) = cache {
+            report["gguf_profile"]["expert_cache"] = json!(cache);
+        }
+        if let Some(bytes) = gguf_startup_bytes {
+            report["gguf_gsq_rco"] = json!(true);
+            report["gguf_profile"]["startup_read_bytes"] = json!(bytes);
+        }
+        if let Some((layer, expert, sha256)) = gguf_ternary_identity {
+            let stats = first
+                .gguf_stats
+                .context("missing PTQ1_0 expert dispatch statistics")?;
+            report["gguf_ptq1_expert"] = json!({
+                "identity": {"layer": layer, "expert": expert, "sha256": sha256},
+                "prefill_route_rows": stats.ternary_prefill_route_rows,
+                "decode_route_rows": stats.ternary_decode_route_rows,
+                "prefill_dispatches": stats.ternary_prefill_dispatches,
+                "decode_dispatches": stats.ternary_decode_dispatches,
+            });
+        }
+        if args.gguf_long {
+            let prefill_ms = first
+                .timings
+                .first()
+                .copied()
+                .context("missing prefill measurement")?;
+            let decode_ms = first.timings[1..].iter().sum::<u128>();
+            let rate = |n: usize, ms: u128| (ms > 0).then(|| n as f64 * 1000. / ms as f64);
+            report["long_context"] = json!({
+                "kv_storage": kv_storage(&args),
+                "payload_limit_bytes": gguf_limits.max_bytes,
+                "prompt_tokens": input.len(),
+                "time_to_first_token_ms": metadata_ms + authentication_ms + prefill_ms,
+                "prefill_tokens_per_second": rate(input.len()-reused,prefill_ms),
+                "decode_tokens_per_second": rate(first.timings.len() - 1,decode_ms),
+            });
+        }
+        if let Some(evidence) = evidence {
+            report["document"] = evidence.report(&text);
+            if args.document_integer {
+                report["document"]["requested_format"] = json!("cited_integer");
+            }
+        }
+        let Some(reader) = stream.as_deref_mut() else {
+            println!("{report}");
+            break;
+        };
+        report["request_index"] = json!(index);
+        let mut stdout = std::io::stdout().lock();
+        writeln!(stdout, "{report}")?;
+        stdout.flush()?;
+        drop(stdout);
+        index += 1;
+        let Some(next) =
+            requests::read(reader).with_context(|| format!("reading request {index}"))?
+        else {
+            break;
+        };
+        let start = Instant::now();
+        (input, evidence) =
+            prepare_line(next).with_context(|| format!("encoding request {index}"))?;
+        gguf_limits.validate_generation(input.len(), limit)?;
+        if let Session::Gguf(inner) = &mut session {
+            inner.reset_for_next_prompt()?;
+        } else {
+            anyhow::bail!("JSONL requires a GGUF session")
+        }
+        anyhow::ensure!(
+            session.position() == 0
+                && session
+                    .output_projection_stats()
+                    .is_some_and(|s| s == Default::default()),
+            "session reset failed before request {index}"
+        );
+        authentication_ms = 0;
+        metadata_ms = start.elapsed().as_millis();
     }
-    if let Some(cache) = cache {
-        report["gguf_profile"]["expert_cache"] = json!(cache);
-    }
-    if let Some(bytes) = gguf_startup_bytes {
-        report["gguf_gsq_rco"] = json!(true);
-        report["gguf_profile"]["startup_read_bytes"] = json!(bytes);
-    }
-    if let Some((layer, expert, sha256)) = gguf_ternary_identity {
-        let stats = first
-            .gguf_stats
-            .context("missing PTQ1_0 expert dispatch statistics")?;
-        report["gguf_ptq1_expert"] = json!({
-            "identity": {"layer": layer, "expert": expert, "sha256": sha256},
-            "prefill_route_rows": stats.ternary_prefill_route_rows,
-            "decode_route_rows": stats.ternary_decode_route_rows,
-            "prefill_dispatches": stats.ternary_prefill_dispatches,
-            "decode_dispatches": stats.ternary_decode_dispatches,
-        });
-    }
-    if args.gguf_long {
-        let prefill_ms = first
-            .timings
-            .first()
-            .copied()
-            .context("missing prefill measurement")?;
-        let decode_ms = first.timings[1..].iter().sum::<u128>();
-        let rate = |n: usize, ms: u128| (ms > 0).then(|| n as f64 * 1000. / ms as f64);
-        report["long_context"] = json!({
-            "kv_storage": "f32",
-            "payload_limit_bytes": gguf_limits.max_bytes,
-            "prompt_tokens": input.len(),
-            "time_to_first_token_ms": metadata_ms + authentication_ms + prefill_ms,
-            "prefill_tokens_per_second": rate(input.len(),prefill_ms),
-            "decode_tokens_per_second": rate(first.timings.len() - 1,decode_ms),
-        });
-    }
-    if let Some(evidence) = evidence {
-        report["document"] = evidence.report(&text);
-    }
-    println!("{report}");
     Ok(())
 }
 
@@ -595,24 +856,182 @@ mod tests {
     use super::*;
 
     #[test]
-    fn long_context_is_explicit_cpu_gsq_only() {
-        let parse = |flags: &[&str]| {
-            Args::try_parse_from(
-                [
-                    "qwen4",
-                    "--inputs",
-                    "inputs",
-                    "--vocab",
-                    "vocab",
-                    "--prompt",
-                    "Hi",
-                    "--gguf-dir",
-                    "weights",
-                ]
-                .into_iter()
-                .chain(flags.iter().copied()),
-            )
+    fn resident_requests_are_exclusive_and_local() {
+        let base = [
+            "qwen4",
+            "--inputs",
+            "inputs",
+            "--vocab",
+            "vocab",
+            "--gguf-dir",
+            "weights",
+            "--gguf-gsq-rco",
+            "--gguf-context",
+            "6144",
+            "--gguf-long",
+            "--device",
+            "cuda",
+            "--gguf-resident-experts",
+            "--requests-jsonl",
+            "-",
+        ];
+        assert!(Args::try_parse_from(base).is_ok());
+        for flag in ["--prompt", "--document-file", "--record-logits"] {
+            assert!(Args::try_parse_from(base.into_iter().chain([flag, "x"])).is_err());
+        }
+        let options = |skip| base.into_iter().filter(move |v| *v != skip);
+        assert!(Args::try_parse_from(options("--gguf-long")).is_err());
+        let no_resident = options("--gguf-resident-experts");
+        let manual = Args::try_parse_from(no_resident.clone()).unwrap();
+        assert!(gguf_limits(&manual, 6144).is_err());
+        for dev in ["cpu", "auto"] {
+            let params = no_resident
+                .clone()
+                .map(|v| if v == "cuda" { dev } else { v });
+            let reuse = Args::try_parse_from(params.chain(["--gguf-reuse-prefix"])).unwrap();
+            assert!(reuse.gguf_reuse_prefix && gguf_limits(&reuse, 6144).is_ok());
+            let minimum = 128 + reuse.max_new_tokens as usize;
+            assert!(gguf_limits(&reuse, minimum - 1).is_err());
+            assert!(gguf_limits(&reuse, minimum).is_ok());
+        }
+    }
+
+    fn parse_gguf(flags: &[&str]) -> Result<Args, clap::Error> {
+        Args::try_parse_from(
+            [
+                "qwen4",
+                "--inputs",
+                "inputs",
+                "--vocab",
+                "vocab",
+                "--prompt",
+                "Hi",
+                "--gguf-dir",
+                "weights",
+            ]
+            .into_iter()
+            .chain(flags.iter().copied()),
+        )
+    }
+
+    #[test]
+    fn single_integer_requests_are_opt_in_and_require_long_mode() -> anyhow::Result<()> {
+        let flags = [
+            "--document-file",
+            "notes.txt",
+            "--gguf-gsq-rco",
+            "--gguf-long",
+            "--gguf-context",
+            "512",
+        ];
+        let ordinary = parse_gguf(&flags)?;
+        assert!(!ordinary.document_integer);
+        assert_eq!(ordinary.max_new_tokens, 4);
+        assert!(parse_gguf(&["--document-integer"]).is_err());
+        let mut cited = flags.to_vec();
+        cited.push("--document-integer");
+        let args = parse_gguf(&cited)?;
+        assert!(args.document_integer);
+        assert_eq!(args.max_new_tokens, 32);
+        cited.extend(["--max-new-tokens", "4"]);
+        assert_eq!(parse_gguf(&cited)?.max_new_tokens, 4);
+        Ok(())
+    }
+
+    #[test]
+    fn automatic_placement_requires_a_base_profile_and_owns_the_vram_limit() {
+        let cap = ["--gguf-vram-mib", "10000"];
+        assert!(parse_gguf(&["--gguf-vram-mib", "0"]).is_err());
+        assert!(parse_gguf(&["--gguf-reuse-prefix"]).is_err());
+        assert!(gguf_limits(&parse_gguf(&cap).unwrap(), 512).is_err());
+        let auto = ["--device", "auto"];
+        let args = parse_gguf(&[auto, cap].concat()).unwrap();
+        assert_eq!(args.gguf_vram_mib, Some(10000));
+        assert!(gguf_limits(&args, 512).is_ok());
+        let parse = |extra: &[&str]| {
+            parse_gguf(&[auto.as_slice(), &["--gguf-gsq-rco"], extra].concat()).unwrap()
         };
+        for flags in [
+            &["--gguf-ptq1-expert", "path"][..],
+            &["--gguf-expert-cache"],
+            &["--gguf-resident-experts"],
+        ] {
+            assert!(gguf_limits(&parse(flags), 512).is_err());
+        }
+    }
+
+    #[test]
+    fn longer_answers_require_an_admitted_long_profile_and_room_for_the_prompt() {
+        let parse = |budget, profile: &[&str]| {
+            let options = [
+                "--gguf-gsq-rco",
+                "--gguf-context",
+                "512",
+                "--max-new-tokens",
+                budget,
+            ];
+            parse_gguf(&[profile, &options].concat())
+        };
+        let mode = ["--device", "cuda", "--gguf-resident-experts", "--gguf-long"];
+        assert!(parse("0", &mode).is_err());
+        assert!(parse("257", &mode).is_err());
+        let limits = gguf_limits(&parse("256", &mode).unwrap(), 512).unwrap();
+        assert!(limits.validate_generation(256, 256).is_ok());
+        assert!(limits.validate_generation(257, 256).is_err());
+        for profile in [&[][..], &["--gguf-long"], &mode[..2], &mode[..3]] {
+            assert!(gguf_limits(&parse("32", profile).unwrap(), 512).is_ok());
+            assert!(gguf_limits(&parse("33", profile).unwrap(), 512).is_err());
+        }
+    }
+
+    #[test]
+    fn expert_streaming_requires_adaptive_gsq() {
+        let flag = "--gguf-stream-experts";
+        assert!(parse_gguf(&[flag]).is_err());
+        let mut flags = vec![
+            "--gguf-gsq-rco",
+            "--gguf-context",
+            "131072",
+            "--gguf-long",
+            flag,
+        ];
+        let cpu = parse_gguf(&flags).unwrap();
+        assert!(gguf_limits(&cpu, 131072).is_err());
+        flags.extend(["--device", "auto"]);
+        let gpu = parse_gguf(&flags).unwrap();
+        assert!(gguf_limits(&gpu, 131072).is_ok());
+        assert_eq!(json!(kv_storage(&gpu)), "f32");
+    }
+
+    #[test]
+    fn f16_kv_is_explicit_paged_gsq_only() {
+        let opt = "--gguf-kv-f16";
+        assert!(parse_gguf(&[opt]).is_err());
+        let profile = ["--gguf-gsq-rco", "--gguf-context", "131072", "--gguf-long"];
+        let ordinary = parse_gguf(&profile).unwrap();
+        assert_eq!(json!(kv_storage(&ordinary)), "f32");
+        for device in ["cpu", "auto", "cuda"] {
+            let mut flags = profile.to_vec();
+            flags.extend([opt, "--device", device]);
+            if device == "cuda" {
+                flags.push("--gguf-resident-experts");
+            }
+            let compact = parse_gguf(&flags).unwrap();
+            assert_eq!(json!(kv_storage(&compact)), "f16");
+            assert!(gguf_limits(&compact, 64).is_err());
+            assert!(gguf_limits(&compact, 65).is_ok());
+            assert!(gguf_limits(&compact, 131_073).is_err());
+            assert_eq!(gguf_limits(&compact, 65_536).unwrap().max_bytes, 8 << 30);
+            assert!(gguf_limits(&compact, 65_537).is_err());
+            assert!(gguf_limits(&compact, 131_072).is_err());
+            flags.extend(["--gguf-ptq1-expert", "held"]);
+            assert!(parse_gguf(&flags).is_err());
+        }
+    }
+
+    #[test]
+    fn long_context_requires_base_gsq_or_resident_cuda() {
+        let parse = parse_gguf;
         let normal = parse(&["--gguf-context", "512"]).unwrap();
         let small = gguf_limits(&normal, 512).unwrap();
         assert_eq!((small.max_chunk_tokens, small.max_bytes), (5, 5 << 30));
@@ -620,11 +1039,33 @@ mod tests {
         assert!(parse(&["--gguf-long", "--gguf-gsq-rco"]).is_err());
         assert!(parse(&["--document-file", "missing"]).is_err());
         let mode = ["--gguf-long", "--gguf-context", "65536", "--gguf-gsq-rco"];
+        let resident = [
+            "--gguf-long",
+            "--gguf-context",
+            "6144",
+            "--gguf-gsq-rco",
+            "--gguf-resident-experts",
+        ];
+        assert!(gguf_limits(&parse(&resident).unwrap(), 6144).is_err());
+        let gpu = parse(&[resident.as_slice(), &["--device", "cuda"]].concat()).unwrap();
+        assert_eq!(gguf_limits(&gpu, 6144).unwrap().max_chunk_tokens, 64);
+        assert!(gguf_limits(&gpu, 65_536).is_ok());
+        assert!(gguf_limits(&gpu, 131_072).is_ok());
+        assert!(gguf_limits(&gpu, 131_073).is_err());
+        assert!(parse(&[resident.as_slice(), &["--gguf-expert-cache"]].concat()).is_err());
+        assert!(parse(&[resident.as_slice(), &["--gguf-ptq1-expert", "x"]].concat()).is_err());
+        assert!(parse(&["--gguf-resident-experts"]).is_err());
         let mut long = parse(&mode).unwrap();
         let cap = gguf_limits(&long, 65536).unwrap();
         assert_eq!((cap.max_chunk_tokens, cap.max_bytes), (64, 8 << 30));
         assert_eq!(gguf_limits(&long, 42).unwrap().max_chunk_tokens, 42);
-        assert!(gguf_limits(&long, 65537).is_err());
+        assert!(gguf_limits(&long, 65_537).is_ok());
+        long.device = "auto".into();
+        let wide = gguf_limits(&long, 131_072).unwrap();
+        assert_eq!((wide.max_chunk_tokens, wide.max_bytes), (64, 8 << 30));
+        assert!(wide.validate_generation(131_040, 32).is_ok());
+        assert!(wide.validate_generation(131_041, 32).is_err());
+        assert!(gguf_limits(&long, 131_073).is_err());
         long.device = "cuda".into();
         assert!(gguf_limits(&long, 512).is_err());
         assert!(parse(&[mode.as_slice(), &["--gguf-ptq1-expert", "sidecar"]].concat()).is_err());

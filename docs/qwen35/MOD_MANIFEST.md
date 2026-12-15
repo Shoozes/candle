@@ -80,6 +80,21 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 - `docs/qwen4/LONG_CONTEXT.md`
 
 - `candle-kernels/src/qwen4.cu`
+- `candle-examples/examples/qwen4/requests.rs`
+- `candle-kernels/src/qwen4_attention.cuh`
+- `candle-kernels/src/qwen4_dense.cuh`
+- `candle-kernels/src/qwen4_scan.cuh`
+- `candle-transformers/src/models/qwen4/gguf_attention_cuda.rs`
+- `candle-transformers/src/models/qwen4/gguf_dense_cuda.rs`
+- `candle-transformers/src/models/qwen4/gguf_placement.rs`
+- `candle-transformers/src/models/qwen4/gguf_q8_cuda.rs`
+- `candle-transformers/src/models/qwen4/gguf_residual_cuda.rs`
+- `candle-transformers/src/models/qwen4/gguf_routed_cuda.rs`
+- `candle-transformers/src/models/qwen4/gguf_routed_cuda_tests.rs`
+- `candle-transformers/src/models/qwen4/gguf_scan_cuda.rs`
+- `docs/qwen4/RESIDENT_CUDA.md`
+- `tools/qwen4/resident_experts.py`
+- `tools/qwen4/test_resident_experts.py`
 - `candle-transformers/src/models/qwen4/gguf_expert_cache.rs`
 - `candle-transformers/src/models/qwen4/gguf_generation.rs`
 - `candle-transformers/src/models/qwen4/gguf_hybrid.rs`
