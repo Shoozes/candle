@@ -41,6 +41,18 @@ and the CPU's eight-lane final fold. The codebooks and
 [ggml MIT notice](../../candle-core/src/quantized/iq_codebooks/LICENSE)
 remain in candle-core.
 
+The CUDA [top-k router](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-cuda/topk-moe.cu)
+and [indexed matrix multiplication](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-cuda/mmq.cu)
+informed the resident expert work. Candle ranks rounded probabilities
+in one warp per token. A device schedule groups up to four columns per
+expert and restores route order before the weighted sum. Its packed
+integer dots keep the existing Q8_K arithmetic. The
+[Q8_0 reference](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-quants.c#L273)
+and [decoder](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/ggml/src/ggml-quants.c#L556)
+provide the [four-block KV fixture](D:/Compact_Evidence/candle/runs/qwen4-adaptive-9fbc2995-20261215-01/byte-block.json).
+This fixture checks bytes and decoded values. Full-model cache comparisons
+use Candle's pinned F32 answers.
+
 The [mistral.rs GGUF bindings](https://github.com/EricLBuehler/mistral.rs/blob/3de766de0d2742f8362eef532d76f2be354bf9aa/mistralrs-core/src/gguf/qwen4exp.rs)
 and [Qwen4-Exp CUDA source](https://github.com/EricLBuehler/mistral.rs/blob/3de766de0d2742f8362eef532d76f2be354bf9aa/mistralrs-core/src/cuda/qwen4_exp.cu)
 informed tensor mapping, PLE and grouped sparse attention. Candle uses
@@ -833,6 +845,4 @@ variables enable the Rust test that checks all ten frozen prompt sequences,
 including the 36-ID publisher witness.
 
 ---
-AI-edited: 2026-12-06 | agent=Codex/root | task=docs | change=record the packed ggml IQ4_XS QKV gate row oracle and replay
-AI-edited: 2026-12-11 | agent=Codex/root | task=qwen4-hybrid | change=attribute PLE indexing and preserve the pinned MIT notice
-AI-edited: 2026-12-14 | agent=Codex/root | task=work | change=record packed CUDA and attention references
+AI-edited: 2026-12-16T04:17:28-05:00 | agent=Codex/root | task=work | change=attribute device routing, tiled IQ and Q8 KV controls

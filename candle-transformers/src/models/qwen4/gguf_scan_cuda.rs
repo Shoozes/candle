@@ -1,6 +1,7 @@
 //! The recurrent matrix remains on the GPU. Transposing the logical cache
 //! view keeps the same contiguous key rows as the GGUF CPU scan.
 
+use super::super::gguf_text::MAX_CUDA_PREFILL;
 use super::{kernels, Hybrid, LaunchConfig, PushKernelArg};
 use candle::cuda::cudarc::driver::CudaView;
 use candle::{bail, CudaStorage, Device, Error, Layout, Result, Storage, Tensor};
@@ -25,7 +26,7 @@ impl Hybrid {
             || one != 1
             || width == 0
             || samples < width
-            || samples - width >= 64
+            || samples - width >= MAX_CUDA_PREFILL
             || weight.elem_count() > u32::MAX as usize
             || history.elem_count() > u32::MAX as usize
             || !self.device.same_device(weight.device())
@@ -91,7 +92,7 @@ impl Hybrid {
     ) -> Result<Tensor> {
         let (tokens, columns) = projected.dims2()?;
         let stride = projected.stride()[0];
-        if !(1..=64).contains(&tokens)
+        if !(1..=MAX_CUDA_PREFILL).contains(&tokens)
             || heads == 0
             || values == 0
             || !values.is_multiple_of(heads)
@@ -182,7 +183,7 @@ impl Hybrid {
         log_decay: &Tensor,
     ) -> Result<(Tensor, Tensor)> {
         let (tokens, heads, width) = value.dims3()?;
-        if !(1..=64).contains(&tokens)
+        if !(1..=MAX_CUDA_PREFILL).contains(&tokens)
             || heads == 0
             || !(32..=128).contains(&width)
             || !width.is_multiple_of(32)

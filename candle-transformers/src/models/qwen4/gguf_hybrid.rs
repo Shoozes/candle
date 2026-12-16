@@ -21,8 +21,19 @@ use candle::quantized::{GgmlDType, QMatMul, QStorage, QTensor};
 use candle::{bail, CpuStorage, CudaDevice, DType, Device, Error, Result, Storage, Tensor};
 use std::sync::{Arc, Mutex};
 
-pub(super) const RESIDENT_CONTEXT: usize = super::gguf_text::MAX_RESIDENT_CONTEXT;
+pub(super) const RESIDENT_CONTEXT: usize = super::gguf_text::MAX_Q8_CONTEXT;
 pub(super) const WEIGHT_LIMIT: usize = 16 << 30;
+
+/// Opt-in operations for the fully resident GSQ-RCO path.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ResidentOptions {
+    /// Apply the residual pre-gate on the device, with sparse host repair.
+    pub fused_residual: bool,
+    /// Keep top-k selection, mixture weights and expert indices on CUDA.
+    pub gpu_routing: bool,
+    /// Group prefill columns by expert for packed IQ matrix multiplication.
+    pub batched_iq: bool,
+}
 
 /// Completed GPU work, including any discarded chunk and reset replay.
 /// Transfer counters cover payloads, excluding driver bookkeeping.
@@ -38,12 +49,16 @@ pub struct CudaStats {
     pub resident_dense_bytes: usize,
     pub dense_projections: u64,
     pub residual_projections: u64,
+    /// Residual pairs whose mix completed on device without a full gate readback.
+    pub fused_residual_batches: u64,
     pub qsa_batches: u64,
     pub kv_upload_bytes: u64,
     pub recurrent_scans: u64,
     pub gdn_convolutions: u64,
     pub routed_batches: u64,
     pub routed_selections: u64,
+    pub gpu_routing_batches: u64,
+    pub batched_iq_projections: u64,
     /// Subset of routed work using the temporary packed matrix slot.
     pub streamed_batches: u64,
     pub streamed_weight_bytes: u64,
@@ -60,6 +75,7 @@ pub struct CudaStats {
 #[derive(Debug)]
 pub(super) struct Hybrid {
     pub(super) device: Device,
+    pub(super) options: ResidentOptions,
     // Only scratch, never a KV cache. Every active element is overwritten
     // before use. One allocation serves all layers on the model stream.
     pub(super) attention_scores: Mutex<Option<CudaSlice<f32>>>,
@@ -121,9 +137,18 @@ fn stage_input<'a>(
 }
 
 impl Hybrid {
+    #[cfg(test)]
     pub(super) fn new(device: &Device) -> Result<Arc<Self>> {
+        Self::with_options(device, ResidentOptions::default())
+    }
+
+    pub(super) fn with_options(device: &Device, options: ResidentOptions) -> Result<Arc<Self>> {
+        if options.batched_iq && !options.gpu_routing {
+            bail!("qwen4 CUDA: batched IQ requires device routing")
+        }
         device.as_cuda_device()?;
         Ok(Arc::new(Self {
+            options,
             device: device.clone(),
             attention_scores: Mutex::default(),
             pairs: Mutex::default(),

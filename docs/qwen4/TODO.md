@@ -2,24 +2,26 @@
 
 See [status](STATUS.md) for completed work. Keep F32 as the default.
 
-## 1. Reduce first-token latency on a fresh document
+## 1. Check Q8_0 answer quality and time the resident CUDA path
 
-Open `workflow__qwen4_cuda_prefill`. Use [the F32 baseline](RESIDENT_CUDA.md#final-f32-controls-on-this-build)
-and [the 12-case replay](RESIDENT_CUDA.md#reproduce-the-comparison). Keep
-one authenticated load, all 40 expert layers resident and prefix reuse off.
+Use `workflow__qwen4_long_context` for KV storage and
+`workflow__qwen4_cuda_prefill` for the [pinned replay](C:/Compact_Evidence/candle/runs/qwen4-cuda-bf2e00b0-20261216-01/kv-inputs.json).
+Keep the 20 GiB CUDA Job, 2 GiB VRAM reserve, exact reset and verified
+release. Keep F32 and 64-row prefill as the baseline.
 
-1. Use [the buffer trial](RESIDENT_CUDA.md#residual-buffer-trial-at-d723c82c)
-   to guide a 5,048-token `dev-blocks` trace. Apply [timing admission](RESIDENT_CUDA.md#timing-admission-for-fresh-prompts)
-   to both builds in the next live Windows Job. Time host normalization, sigmoid and combine separately
-   from blocking copies. Separate GPU work, waits
-   and host copies for GDN and residual gates. Compare expert dispatch
-   and attention. Screen one change at the largest measured cost.
-2. Require three alternating uninstrumented prefill wins with identical
-   decision logits, routes, host sigmoid rounding, rollback and reset.
-   Stop if the win fails to repeat.
-3. Recheck all 12 fresh inputs and the 32K and 64K controls. Verify
-   memory and release under the 20 GiB Windows Job. Report progress toward
-   a ten-second median to first token and sustain 30 tokens/s on code.
+1. Extend the [Q8_0 comparison](RESIDENT_CUDA.md#experimental-q8_0-kv)
+   to 32K, 64K and both 128K questions in order. Compare answers,
+   citations, abstentions and EOS against F32. Stop on any loss.
+   Record peak memory separately from the allocation estimate.
+2. Time [GPU routing and batched IQ](RESIDENT_CUDA.md#gpu-routing-and-batched-iq)
+   at 1,024 rows with and without fusion on the same final binary.
+   Compare against the forced-resident 64-row control. Require three
+   clean alternating pairs on the code case and [all 12 questions](RESIDENT_CUDA.md#reproduce-the-comparison)
+   with one authenticated load and no prefix reuse. Require exact F32
+   decisions and resets, under 10 s to first token and at least 30
+   tokens/s per case. Repeat 32K and 64K before changing defaults.
+3. Finish [direct readback](RESIDENT_CUDA.md#synchronized-direct-readback)
+   separately. Its three pairs apply only to the original binaries.
 
 ## 2. Improve short-answer accuracy
 
@@ -37,12 +39,12 @@ two-source answers and missing facts. Verify answers, source IDs, exact reset
 and prefix hits. At 128K keep the 20 GiB Job and 2 GiB VRAM reserve.
 Separate reads, staging and QSA time. Reject speed gains that lower scores.
 
-Only then consider native 256K. Start with [Q8_0 blocks](D:/Compact_Evidence/candle/runs/qwen4-adaptive-9fbc2995-20261215-01/byte-block.json)
-and [frozen questions](D:/Compact_Evidence/candle/runs/qwen4-adaptive-9fbc2995-20261215-01/byte-frozen.json).
-Verify wider group indices, CPU block bytes, CUDA attention parity and
-the [8 GiB estimate](D:/Compact_Evidence/candle/runs/qwen4-adaptive-9fbc2995-20261215-01/compact/decision.json)
-before grading. Require correct citations near tokens 40,243 and 258,439
-and exact reset. [External timing](RESIDENT_CUDA.md#native-128k-on-the-rtx-4090) is a separate result.
+After Q8_0 passes both 128K questions, check the 256K allocation and
+streaming screen before running the [frozen pair](D:/Compact_Evidence/candle/runs/qwen4-adaptive-9fbc2995-20261215-01/byte-frozen.json).
+Verify the [8 GiB payload estimate](D:/Compact_Evidence/candle/runs/qwen4-adaptive-9fbc2995-20261215-01/compact/decision.json),
+correct citations near tokens 40,243 and 258,439, prefix accounting,
+exact reset and release. Keep [external timings](RESIDENT_CUDA.md#native-128k-on-the-rtx-4090)
+separate.
 
 ## 4. Finish F16 qualification through 64K
 
@@ -79,4 +81,4 @@ The Apple SDK host is the missing prerequisite. Run
 with both encoder error propagations present.
 
 ---
-AI-edited: 2026-12-15T22:59:18-05:00 | agent=Codex/root | task=work | change=bind Qwen4 timing evidence and separate numerical replay
+AI-edited: 2026-12-16T05:23:37-05:00 | agent=Codex/root | task=work | change=record cited Q8 prefix replay and route remaining long-context checks

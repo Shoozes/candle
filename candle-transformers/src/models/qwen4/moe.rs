@@ -61,6 +61,14 @@ impl Router {
     }
 
     #[cfg(feature = "cuda")]
+    pub(super) fn resident_router(&self) -> Result<(&super::gguf_hybrid::dense::Dense, usize)> {
+        match &self.cuda {
+            Some(dense) if self.renormalize && self.dtype == DType::F32 => Ok((dense, self.top_k)),
+            _ => bail!("qwen4 CUDA: device routing requires a resident normalized F32 router"),
+        }
+    }
+
+    #[cfg(feature = "cuda")]
     pub(super) fn offload(
         &mut self,
         gpu: &std::sync::Arc<super::gguf_hybrid::Hybrid>,

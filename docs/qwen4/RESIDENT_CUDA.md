@@ -2,7 +2,7 @@
 
 Use `--device auto` to place the [pinned GSQ-RCO pair](CPU_ADMISSION.md)
 on the available hardware. CPU remains the CLI default. The native text
-example accepts up to 131,072 positions with `--gguf-long`, including the
+example accepts up to 131,072 F32 positions with `--gguf-long`, including the
 entire generation budget. It keeps the same tokenizer, chunk boundaries,
 packed weights, selected KV precision and greedy rule across placements. Q4_K_M keeps
 its [short hybrid profile](HYBRID.md).
@@ -10,7 +10,8 @@ its [short hybrid profile](HYBRID.md).
 For large inputs, start with F32 and `--device auto`. Try
 [expert streaming](#streaming-packed-experts) if some routed layers
 are on CPU. Consider [F16 KV](#choosing-kv-precision) for memory savings
-through 64K when exact F32 decisions are unnecessary.
+through 64K when exact F32 decisions are unnecessary. Treat
+[Q8_0 KV](#experimental-q8_0-kv) as an experiment.
 
 ## Adaptive placement and exact prefix reuse
 
@@ -462,6 +463,178 @@ checks cover the [small CPU run](D:/Compact_Evidence/candle/runs/qwen4-adaptive-
 [launcher](D:/Compact_Evidence/candle/runs/qwen4-adaptive-9fbc2995-20261215-01/exact/half/proof.json), CUDA page edges and refusal.
 Full F16 replay and a 64K quality check remain open.
 
+### Experimental Q8_0 KV
+
+Pass `--gguf-kv-q8` with `--gguf-gsq-rco --gguf-long` and either
+`--device cpu` or `--device auto`. For the short CUDA comparison use
+`--gguf-context 6144 --max-new-tokens 32 --verify-reset`, automatic
+placement, 64-row chunks and no prefix reuse. Omit the F16 option.
+Library callers select `KvStorage::Q8_0`. Omit both precision flags to
+restore F32.
+
+Each 32 values occupy 34 bytes including the scale. The attention KV
+payload falls from 40,960 to 10,880 bytes per position (73.44% less).
+At 6,144 positions this saves 184,811,520 bytes and lowers the planned
+payload from 2,868,945,424 to 2,684,133,904 bytes. These are allocation
+estimates. The 262,144-position CLI ceiling describes addressable
+capacity. Answer quality beyond the 6,144-position test budget is open.
+
+On tree `a5fc9dde` the [CPU](C:/Compact_Evidence/candle/runs/qwen4-cuda-bf2e00b0-20261216-01/packed2-q8-cpu/grade.json)
+and [RTX 4090](C:/Compact_Evidence/candle/runs/qwen4-cuda-bf2e00b0-20261216-01/packed2-q8-short/grade.json)
+reproduced `61 [S5]` and EOS after reset. The seven Q8_0 decision hashes
+matched across devices. All seven differed from F32.
+
+The [12-case Q8_0 replay](C:/Compact_Evidence/candle/runs/qwen4-cuda-bf2e00b0-20261216-01/packed2-q8-suite/grade.json)
+on the same RTX 4090 build preserved all F32 answers, cited source IDs,
+generated token sequences and EOS decisions. All 12 resets were exact.
+None of the 91 decision hashes matched F32. Peak Job memory was
+14.43 GiB. Free VRAM reached a low of 8,816 MiB and returned to
+23,176 MiB after exit.
+
+The [13 cited-integer cases with prefix reuse](C:/Compact_Evidence/candle/runs/qwen4-cuda-bf2e00b0-20261216-01/packed2-q8-doc/grade.json)
+on the same build used `--document-integer --gguf-reuse-prefix` at 6,144
+positions. All six cited values and seven abstentions matched F32,
+including the token sequences and EOS. All 13 resets reproduced the
+Q8_0 results. Ten requests reused 21,056 prompt tokens in total.
+None of the 57 decision hashes matched F32. Peak Job memory was
+14.49 GiB. The child and Job exited zero and free VRAM returned to
+23,337 MiB. Longer prompts still need separate quality checks.
+
+### Readback screen at bf2e00b0
+
+On the 4090 the clean 5,048-token code control took 32.408 s for prefill,
+61.031 s to first token including load and 28.74 tokens/s for decode.
+Two full replays matched all 91 decisions and reset on 12 cases. Both
+had competing GPU processes. The second also failed postflight host
+memory. Neither qualifies for speed comparisons.
+
+A separate trace measured 3.744 s in residual projections including 2.873 s
+of blocking readback and queued work. Host normalization, sigmoid/mixing
+and combination took 1.809, 1.490 and 1.798 s respectively. Reusing
+page-locked storage failed injection bit parity in the expanded mixer
+fixture. Ordinary readback passed all nine resident checks. Retain the
+ordinary path. Evidence run `qwen4-prefill-bf2e00b0-01`.
+
+### Experimental residual fusion
+
+For the pinned GGUF pair, use the CUDA example with
+`--device cuda --gguf-gsq-rco --gguf-resident-experts --gguf-fused-residual --gguf-long --gguf-context 6144`.
+Supply the same inputs, vocabulary and GGUF directory as the replay.
+The library entry point is `Model::into_fused_resident_cuda`. Omit
+`--gguf-fused-residual` to use the original host gate. Automatic
+placement and contexts above 6,144 are outside this experiment.
+
+Following the [pinned llama.cpp graph](https://github.com/ggml-org/llama.cpp/blob/59b716523f1ba73be12a9f0f51eb4c072b7fa523/src/models/qwen4exp.cpp),
+Candle computes the gated stream mean on device for more than four
+rows. Injection and final residual addition stay on the host.
+Double exp rounded to F32 alone changed logit hashes on all 12 cases.
+The kernel flags sigmoid-sensitive gates within 1/256 ulp of an F32
+midpoint. Replay those columns with runtime host expf in stream order.
+If records exceed one per 32 output elements, read the original gates
+and replay the whole mix. This empirical guard has no universal rounding
+guarantee. Keep the midpoint witness dynamic to prevent constant folding.
+
+The [4090 receipt](D:/Compact_Evidence/candle/runs/qwen4-prefill-bf2e00b0-01/fusion-verdict.json)
+covers runtime tree `73d850f7` and the test-only adjustment in `fbfccf58`.
+The 12 first passes matched 91 CPU decisions and reset exactly.
+Logical downloads fell from 303,662,804,992 to 195,603,202,432 bytes
+relative to the fully resident baseline. Uploads were unchanged.
+That run ended with child exit 0, no survivors and runner 125 after available
+RAM fell to 20.80 GiB against the 22 GiB floor. Keep this opt-in.
+
+The [fresh 12-case replay](C:/Compact_Evidence/candle/runs/qwen4-cuda-bf2e00b0-20261216-01/fused-full-0/numerical.json)
+of `73d850f7` matched all 91 decisions and resets with zero child and
+runner exits. Browser activity excluded its timings. Three separate
+[clean alternating pairs](C:/Compact_Evidence/candle/runs/qwen4-cuda-bf2e00b0-20261216-01/f-clean-comparison.json)
+used the same executable, 5,048-token code input, 64-row prefill,
+F32 KV and full residency. Only the fusion flag changed.
+
+| Median on RTX 4090 | Host mix | Fused mix |
+| --- | ---: | ---: |
+| Prefill | 32.546 s | 31.798 s |
+| First token including load | 61.433 s | 60.936 s |
+| Decode tokens/s | 30.06 | 27.37 |
+
+Fusion won all three prefill comparisons. The median reduction was 2.30%
+and decode slowed in each pair. Leave fusion off for longer answers.
+
+### GPU routing and batched IQ
+
+For the [pinned GSQ-RCO pair](CPU_ADMISSION.md), build the CUDA example
+and use the inputs, vocabulary and GGUF paths from the [replay](#reproduce-the-comparison).
+Choose forced residency with `--device cuda --gguf-gsq-rco --gguf-resident-experts
+--gguf-long --gguf-context 6144`. Omit the optional flags for the original
+host routing, single-column IQ and 64-row prefill.
+
+| Optional flag | Effect |
+| --- | --- |
+| `--gguf-gpu-routing` | Select experts and normalize weights on CUDA. Keep IDs, weights and the routed input on the device. |
+| `--gguf-batched-iq` | Requires GPU routing. At eight or more input rows, share one device schedule for gate, up and down. Up to four columns reuse a packed weight. Decode retains the single-column dot. |
+| `--gguf-prefill-chunk N` | Select 64, 128, 256, 512 or 1,024 rows within the context and memory limits. KV pages remain 64 rows. Omit the flag for prefix reuse. |
+
+The router ranks rounded F32 probabilities and breaks ties by lower ID.
+Each tile writes back to the original routing slots before the weighted
+sum. No floating-point atomics participate in that sum. Library callers
+select `ResidentOptions` through `Model::into_resident_cuda_with` and set
+`Limits::max_chunk_tokens` before opening the pair.
+
+On runtime tree `a5fc9dde`, the [device fixtures](C:/Compact_Evidence/candle/runs/qwen4-cuda-bf2e00b0-20261216-01/units_packed2/log)
+cover all six IQ layouts, padding, nonfinite inputs, ties and page edges.
+The [natural-route replay](C:/Compact_Evidence/candle/runs/qwen4-cuda-bf2e00b0-20261216-01/natural_packed2/verified.json)
+matched the pinned ggml expert IDs, weights and every vocabulary logit for
+5+1, 3+2+1, 30 and 17+12+1 across all 40 layers. Each schedule rejected
+its last chunk once, preserved the cache and then completed and reset.
+The [memory plans](C:/Compact_Evidence/candle/runs/qwen4-cuda-bf2e00b0-20261216-01/units_packed2/log)
+range from 2.67 to 5.96 GiB at 6,144 positions. The 8 GiB payload budget,
+20 GiB CUDA Job cap and 2 GiB VRAM reserve measure different resources.
+
+The [5,048-token development screen](C:/Compact_Evidence/candle/runs/qwen4-cuda-bf2e00b0-20261216-01/all-f32.json)
+on `71e6214d` used GPU routing and batched IQ without fusion. Single
+clean prefill measurements were 26.004 s at 256 rows, 24.644 s at 512
+and 23.367 s at 1,024. The last reached 30.30 tokens/s after 52.675 s
+to first token including load. These samples predate the kernel revision
+in `a5fc9dde`. They do not establish a repeatable speedup.
+
+On `a5fc9dde`, add all three options above at 1,024 rows plus
+`--gguf-fused-residual` to the forced-resident command. The
+[12-case F32 replay](C:/Compact_Evidence/candle/runs/qwen4-cuda-bf2e00b0-20261216-01/wide-all/numerical.json)
+matched all 91 CPU decisions, answers and citations with exact reset.
+First passes dispatched 5,680 GPU routing batches, 7,560 batched IQ
+projections and 5,040 fused residual batches. Peak Job memory was
+15.80 GiB. Free VRAM returned from a low of 8,167 MiB to 23,352 MiB.
+Other GPU activity invalidated the timing. Keep all options opt-in.
+
+### Synchronized direct readback
+
+The [candidate receipt](D:/Compact_Evidence/candle/runs/qwen4-prefill-bf2e00b0-01/readback-verdict.json)
+binds tree `abfa3a96` and the local patch against the expanded fixture
+tree `c49d9ba6`. In single-stream mode cudarc 0.19.10 can skip recording
+the host slice event. Exact-size pinned storage alone still returned
+stale bytes. Synchronize the copy stream before reading and use ordinary
+readback for shorter tails. Exercise 64, 7, 64 and 1 rows in sequence.
+
+On the 4090, three 64-row control runs measured about 96 microseconds
+between projection events. Host wait overlapped that work. Ordinary
+readback after the wait took 272 microseconds versus 300 for pinned
+storage copied into a vector (medians of run medians). These are fixture
+diagnostics. The candidate consumes synchronized storage directly.
+
+All nine GPU fixtures passed. The candidate matched 91 decisions across
+12 prompts with exact resets. Job and child exited zero. VRAM free went
+from 23,239 to 23,206 MiB. Browser GPU activity invalidated both full
+and short timing comparisons. No speedup or longer context qualification
+is claimed. The patch remains outside the default runtime.
+
+The [alternating replay](D:/Compact_Evidence/candle/runs/qwen4-prefill-bf2e00b0-01/alternating-verdict.json)
+accepted six runs on the 5,048-token code prompt. Baseline versus direct
+prefill in milliseconds was 32054/30410, 42017/32742 and 39375/34144,
+reversing order in pair two. All 16 decisions and resets matched each
+time. Direct cold first tokens took 57.94–63.16 seconds including load,
+with 26.74–29.13 tokens/s decode. Neither target passed on code.
+The subsequent 12-case replay matched all 91 decisions and resets.
+Chrome GPU activity and 20.76 GiB free at cleanup invalidated timing.
+The model exited zero and the runner returned 125. No retry was admitted.
+
 ### Timing admission for fresh prompts
 
 Use [resident_experts.py](../../tools/qwen4/resident_experts.py) from the Windows
@@ -472,13 +645,13 @@ candidate Git trees separately from trusted build receipts. Each receipt needs
 Keep binaries at distinct immutable paths. A prior executable hash alone
 cannot establish source equivalence.
 
-For each role, call
-`timed_run(base, trees, builds, role, uuid, launch, job_report, capture_path, desktop_pids=reviewed)`.
-Key both mappings by `baseline` and `candidate`. The owner callback
-`launch(exe, uuid)` must return a context manager yielding the bounded
-Python runner process, selecting that device and writing a fresh merged
-log at the supplied path. Keep the same frozen inputs and flags. Read
-the terminal Job JSON via `job_report()`. Use Python 3.11+, psutil and
+Call `windows_run(base, trees, builds, role, uuid, desktop_pids, runner,
+directory, cpu_run, inputs, vocab, weights, code_only=True)` for the code
+screen. Omit the keyword for all 12 cases. Key both maps by `baseline`
+and `candidate`. Supply a fresh directory per launch and the pinned Job
+runner and assets below. The driver writes launch, timing and numerical
+JSON separately and only emits performance after both checks pass.
+Use Python 3.11+, psutil and
 nvidia-smi. Admit only reviewed desktop PIDs. The guard samples at roughly
 one-second intervals and rejects gaps over five seconds. Sampling cannot
 exclude shorter interference.
@@ -777,9 +950,14 @@ python -X utf8 -B tools/qwen4/resident_experts.py --cpu-run $cpu --verify "$out/
 if ($LASTEXITCODE) { throw 'CPU comparison failed' }
 ```
 
-The checker requires exactly 12 fresh prompts, one model load, full
+For the combined F32 experiment use `--verify "$out/answers.jsonl"
+--experiment combined1024` on the checker. For a separate Q8_0 run
+use `--verify-q8 "$out/answers.jsonl"` in place of `--verify`. This
+grades answers, citations and EOS and reports logit differences.
+
+Both checks require exactly 12 fresh prompts, one model load, full
 residency and no prefix reuse. Both the first pass and the cold reset
-must have zero streamed batches and bytes. It checks the CPU token IDs,
+must have zero streamed batches and bytes. F32 verification checks CPU token IDs,
 source coverage, citations, EOS, logit digests, dispatch and transfer
 counts. It derives the first-token times and rates from the reported
 milliseconds. A merged log may end with the Windows Job report path.
@@ -791,4 +969,4 @@ or a prefix hit needs its own comparison. Check hardware admission, memory,
 process cleanup and VRAM release in the separate runtime records.
 
 ---
-AI-edited: 2026-12-15T22:59:18-05:00 | agent=Codex/root | task=work | change=bind Qwen4 timing evidence and separate numerical replay
+AI-edited: 2026-12-16T05:23:37-05:00 | agent=Codex/root | task=work | change=record cited Q8 prefix replay and route remaining long-context checks

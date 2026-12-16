@@ -2,6 +2,75 @@ use super::*;
 
 #[test]
 #[ignore = "requires a CUDA device"]
+fn gpu_route_topk_matches_ggml_weights_ties_and_errors() -> Result<()> {
+    use crate::models::qwen4::moe::Router;
+    let gpu = Hybrid::new(&Device::new_cuda(0)?)?;
+    let dev = gpu.device.as_cuda_device()?;
+    let width = 64;
+    let mut logits = None;
+    for (count, experts, k) in [(65, 256, 8), (3, 40, 37), (1, 8, 8)] {
+        let mut values: Vec<_> = (0..experts * width)
+            .map(|i| ((i * 37 % 337) as f32 - 168.) / 137.)
+            .collect();
+        // After rounding to a probability, IDs 0 and 1 tie even though
+        // logit 1 is larger. Include an underflow and a tied cutoff.
+        for (id, row) in values.chunks_exact_mut(width).enumerate() {
+            row[0] = match id {
+                0 => 0.,
+                1 => 1e-12,
+                2 => -150.,
+                _ => -1.,
+            }
+        }
+        let weights = Tensor::from_vec(values, (experts, width), &Device::Cpu)?;
+        let router = Router::new(&weights, k, true)?;
+        let dense = dense::Dense::router(&gpu, &weights)?;
+        let mut x: Vec<_> = (0..width * count)
+            .map(|i| ((i * 73 % 251) as f32 - 125.) / 131.)
+            .collect();
+        x[..width].fill(0.);
+        if count > 1 {
+            x[width..2 * width].fill(0.);
+            x[width] = 1.;
+        }
+        let expected =
+            router.forward_gguf(&Tensor::from_slice(&x, (count, width), &Device::Cpu)?)?;
+        let mut ids = dev.alloc_zeros::<u32>(count * k)?;
+        let mut weights = dev.alloc_zeros::<f32>(count * k)?;
+        let mut run =
+            |x: &[f32], n: usize, ids: &mut CudaSlice<u32>, weights: &mut CudaSlice<f32>| {
+                dense.select(
+                    &dev.clone_htod(x)?.as_view(),
+                    (count, n, k),
+                    &mut logits,
+                    &mut ids.as_view_mut(),
+                    &mut weights.as_view_mut(),
+                )
+            };
+        run(&x, experts, &mut ids, &mut weights)?;
+        let actual = dev.clone_dtoh(&ids)?;
+        assert_eq!(actual, expected.expert_ids.flatten_all()?.to_vec1::<u32>()?);
+        assert_eq!(
+            dev.clone_dtoh(&weights)?
+                .into_iter()
+                .map(f32::to_bits)
+                .collect::<Vec<_>>(),
+            bits(&expected.weights)?
+        );
+        if count > 1 {
+            assert_eq!(&actual[k..k + 2], &[0, 1]);
+        }
+        assert!(run(&x, experts - 1, &mut ids, &mut weights).is_err());
+        x[0] = f32::INFINITY;
+        run(&x, experts, &mut ids, &mut weights)?;
+        assert!(dev.clone_dtoh(&ids)?[..k].iter().all(|&id| id == 0));
+        assert!(dev.clone_dtoh(&weights)?[..k].iter().all(|v| v.is_nan()));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
 fn resident_projections_match_cpu_at_mixed_precision() -> Result<()> {
     use candle::quantized::ggml_file::qtensor_from_ggml;
     let gpu = Hybrid::new(&Device::new_cuda(0)?)?;

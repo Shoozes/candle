@@ -47,9 +47,21 @@ struct Args {
     /// Use the pinned GSQ-RCO text and BF16 PLE files under --gguf-dir.
     #[arg(long, requires = "gguf_dir", conflicts_with = "shards")]
     gguf_gsq_rco: bool,
-    /// Keep all packed GSQ-RCO routed experts on CUDA (up to 131,072 positions with --gguf-long).
+    /// Require all packed GSQ-RCO experts to fit on CUDA with the selected KV precision.
     #[arg(long, requires = "gguf_gsq_rco", conflicts_with_all = ["gguf_expert_cache", "gguf_ptq1_expert"])]
     gguf_resident_experts: bool,
+    /// Experimental GPU residual mixing for resident GSQ-RCO up to 6144 positions.
+    #[arg(long, requires = "gguf_resident_experts")]
+    gguf_fused_residual: bool,
+    /// Keep resident expert selection and mixture weights on CUDA.
+    #[arg(long, requires = "gguf_resident_experts")]
+    gguf_gpu_routing: bool,
+    /// Share packed weights among prefill rows selecting the same expert.
+    #[arg(long, requires = "gguf_gpu_routing")]
+    gguf_batched_iq: bool,
+    /// Resident GSQ-RCO prefill rows per step. KV pages retain their 64-row layout.
+    #[arg(long, requires_all = ["gguf_resident_experts", "gguf_long"], conflicts_with = "gguf_reuse_prefix")]
+    gguf_prefill_chunk: Option<usize>,
     /// Enable a CPU expert cache (1 GiB for Q4_K_M or 512 MiB for GSQ-RCO).
     #[arg(
         long,
@@ -71,7 +83,7 @@ struct Args {
         value_parser = clap::value_parser!(u32).range(1..)
     )]
     gguf_context: Option<u32>,
-    /// GSQ-RCO with 64-token chunks and an 8 GiB CPU payload limit (up to 131,072 positions).
+    /// GSQ-RCO with an 8 GiB payload limit. Prefill defaults to 64 rows.
     #[arg(long, requires_all = ["gguf_gsq_rco", "gguf_context"], conflicts_with = "gguf_ptq1_expert")]
     gguf_long: bool,
     /// Compute overflow experts on CUDA through one staging slot in --device auto.
@@ -80,6 +92,9 @@ struct Args {
     /// Opt into F16 attention KV through 65,536 positions. Changes logits. F32 is the default.
     #[arg(long, requires = "gguf_long")]
     gguf_kv_f16: bool,
+    /// Store GSQ-RCO keys and values as Q8_0 through 262,144 positions. Changes logits.
+    #[arg(long, requires = "gguf_long", conflicts_with = "gguf_kv_f16")]
+    gguf_kv_q8: bool,
     /// UTF-8 sources separated by blank lines. Use --prompt for the question.
     #[arg(long, requires = "gguf_long")]
     document_file: Option<PathBuf>,
@@ -343,7 +358,9 @@ fn check_cache_device(args: &Args) -> anyhow::Result<()> {
 }
 
 fn kv_storage(args: &Args) -> gguf_text::KvStorage {
-    if args.gguf_kv_f16 {
+    if args.gguf_kv_q8 {
+        gguf_text::KvStorage::Q8_0
+    } else if args.gguf_kv_f16 {
         gguf_text::KvStorage::F16
     } else {
         gguf_text::KvStorage::F32
@@ -400,7 +417,14 @@ fn place_gguf(
             return Ok((model, device, Some(json!(plan))));
         }
         let model = if args.gguf_resident_experts {
-            model.into_resident_cuda(&device)?
+            model.into_resident_cuda_with(
+                &device,
+                gguf_text::ResidentOptions {
+                    fused_residual: args.gguf_fused_residual,
+                    gpu_routing: args.gguf_gpu_routing,
+                    batched_iq: args.gguf_batched_iq,
+                },
+            )?
         } else {
             model.into_hybrid_cuda(&device)?
         };
@@ -417,6 +441,15 @@ fn place_gguf(
 }
 
 fn gguf_limits(args: &Args, context: usize) -> anyhow::Result<gguf_text::Limits> {
+    anyhow::ensure!(
+        !args.gguf_fused_residual || (args.gguf_resident_experts && context <= 6144),
+        "--gguf-fused-residual requires resident experts and at most 6144 positions"
+    );
+    let max_context = if args.gguf_kv_q8 {
+        gguf_text::MAX_Q8_CONTEXT
+    } else {
+        MAX_LONG_CONTEXT
+    };
     let auto = args.device == "auto";
     anyhow::ensure!(
         !auto
@@ -441,12 +474,16 @@ fn gguf_limits(args: &Args, context: usize) -> anyhow::Result<gguf_text::Limits>
         !args.gguf_resident_experts
             || (args.device == "cuda"
                 && args.gguf_gsq_rco
-                && context <= MAX_LONG_CONTEXT
+                && context <= max_context
                 && (args.gguf_long || context <= 6144)),
-        "--gguf-resident-experts requires --device cuda, --gguf-gsq-rco and --gguf-long above 6144 positions (max {MAX_LONG_CONTEXT})"
+        "--gguf-resident-experts requires --device cuda, --gguf-gsq-rco and --gguf-long above 6144 positions (max {max_context})"
     );
     let (chunk, bytes) = if args.gguf_long {
         const LONG_CHUNK: usize = 64;
+        anyhow::ensure!(
+            !args.gguf_kv_q8 || context > LONG_CHUNK,
+            "--gguf-kv-q8 requires a context longer than {LONG_CHUNK} positions"
+        );
         anyhow::ensure!(
             !args.gguf_kv_f16 || context <= gguf_text::MAX_F16_CONTEXT,
             "--gguf-kv-f16 is limited to {} positions because 128K citation accuracy regressed. Omit this flag to use F32.",
@@ -469,10 +506,17 @@ fn gguf_limits(args: &Args, context: usize) -> anyhow::Result<gguf_text::Limits>
             "--gguf-long requires base GSQ-RCO with CPU, auto, or CUDA with --gguf-resident-experts"
         );
         anyhow::ensure!(
-            (1..=MAX_LONG_CONTEXT).contains(&context),
-            "--gguf-long requires --gguf-context between 1 and {MAX_LONG_CONTEXT}"
+            (1..=max_context).contains(&context),
+            "--gguf-long requires --gguf-context between 1 and {max_context}"
         );
-        (LONG_CHUNK, 8usize << 30)
+        let chunk = args.gguf_prefill_chunk.unwrap_or(LONG_CHUNK);
+        anyhow::ensure!(
+            chunk.is_power_of_two() && (LONG_CHUNK..=gguf_text::MAX_CUDA_PREFILL).contains(&chunk)
+                && (args.gguf_prefill_chunk.is_none() || chunk <= context),
+            "--gguf-prefill-chunk must be a power of two from {LONG_CHUNK} to {} and fit the context",
+            gguf_text::MAX_CUDA_PREFILL
+        );
+        (chunk, 8usize << 30)
     } else {
         (GGUF_CHUNK_TOKENS, GGUF_MAX_BYTES)
     };
@@ -1030,6 +1074,30 @@ mod tests {
     }
 
     #[test]
+    fn q8_kv_alone_allows_gsq_256k() {
+        let opt = "--gguf-kv-q8";
+        assert!(parse_gguf(&[opt]).is_err());
+        let profile = ["--gguf-gsq-rco", "--gguf-context", "262144", "--gguf-long"];
+        assert!(gguf_limits(&parse_gguf(&profile).unwrap(), 262_144).is_err());
+        for mode in ["cpu", "auto", "cuda"] {
+            let mut flags = profile.to_vec();
+            flags.extend([opt, "--device", mode]);
+            if mode == "cuda" {
+                flags.push("--gguf-resident-experts");
+            }
+            let args = parse_gguf(&flags).unwrap();
+            assert_eq!(json!(kv_storage(&args)), "q8_0");
+            assert!(gguf_limits(&args, 64).is_err());
+            assert!(gguf_limits(&args, 65).is_ok());
+            assert!(gguf_limits(&args, 131_073).is_ok());
+            assert_eq!(gguf_limits(&args, 262_144).unwrap().max_bytes, 8 << 30);
+            assert!(gguf_limits(&args, 262_145).is_err());
+            flags.push("--gguf-kv-f16");
+            assert!(parse_gguf(&flags).is_err());
+        }
+    }
+
+    #[test]
     fn long_context_requires_base_gsq_or_resident_cuda() {
         let parse = parse_gguf;
         let normal = parse(&["--gguf-context", "512"]).unwrap();
@@ -1048,7 +1116,52 @@ mod tests {
         ];
         assert!(gguf_limits(&parse(&resident).unwrap(), 6144).is_err());
         let gpu = parse(&[resident.as_slice(), &["--device", "cuda"]].concat()).unwrap();
+        assert!(!gpu.gguf_fused_residual);
+        assert!(!gpu.gguf_gpu_routing);
+        assert!(!gpu.gguf_batched_iq);
+        assert!(parse(&["--gguf-batched-iq"]).is_err());
+        assert!(parse(&["--gguf-gpu-routing"]).is_err());
+        let routed = parse(
+            &[
+                resident.as_slice(),
+                &["--device", "cuda", "--gguf-gpu-routing"],
+            ]
+            .concat(),
+        )
+        .unwrap();
+        assert!(routed.gguf_gpu_routing && gguf_limits(&routed, 6144).is_ok());
+        assert!(parse(&["--gguf-fused-residual"]).is_err());
+        let fused = parse(
+            &[
+                resident.as_slice(),
+                &["--device", "cuda", "--gguf-fused-residual"],
+            ]
+            .concat(),
+        )
+        .unwrap();
+        assert!(gguf_limits(&fused, 6144).is_ok());
+        assert!(gguf_limits(&fused, 6145).is_err());
         assert_eq!(gguf_limits(&gpu, 6144).unwrap().max_chunk_tokens, 64);
+        for chunk in [0, 63, 64, 96, 128, 256, 512, 1024, 2048, usize::MAX] {
+            let number = chunk.to_string();
+            let flags = [
+                resident.as_slice(),
+                &["--device", "cuda", "--gguf-prefill-chunk", &number],
+            ]
+            .concat();
+            let explicit = parse(&flags).unwrap();
+            if [64, 128, 256, 512, 1024].contains(&chunk) {
+                assert_eq!(
+                    gguf_limits(&explicit, 6144).unwrap().max_chunk_tokens,
+                    chunk
+                );
+                assert!(gguf_limits(&explicit, chunk - 1).is_err());
+            } else {
+                assert!(gguf_limits(&explicit, 6144).is_err());
+            }
+            assert!(parse(&[flags.as_slice(), &["--gguf-reuse-prefix"]].concat()).is_err());
+        }
+        assert!(parse(&["--gguf-prefill-chunk", "128"]).is_err());
         assert!(gguf_limits(&gpu, 65_536).is_ok());
         assert!(gguf_limits(&gpu, 131_072).is_ok());
         assert!(gguf_limits(&gpu, 131_073).is_err());

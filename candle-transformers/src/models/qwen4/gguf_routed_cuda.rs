@@ -20,6 +20,8 @@ pub(crate) type Grids = HashMap<GgmlDType, Arc<CudaSlice<u8>>>;
 #[derive(Debug, Default)]
 pub(super) struct Buffers {
     stream: Option<CudaSlice<u8>>,
+    logits: Option<CudaSlice<f32>>,
+    tiles: Option<CudaSlice<u32>>,
     ids: Option<CudaSlice<u32>>,
     weights: Option<CudaSlice<f32>>,
     input: Option<CudaSlice<f32>>,
@@ -36,9 +38,58 @@ struct Matrix {
     dtype: GgmlDType,
     grid: Arc<CudaSlice<u8>>,
     kernel: &'static str,
+    tiled_kernel: String,
     experts: usize,
     rows: u32,
     blocks: u32,
+}
+
+// Reuse one schedule for gate, up and down. A padded slot is never
+// dereferenced and each active route has a unique destination.
+struct Schedule<'a> {
+    ids: CudaView<'a, u32>,
+    tiles: Option<CudaView<'a, u32>>,
+}
+
+impl<'a> Schedule<'a> {
+    fn new(
+        dev: &CudaDevice,
+        ids: CudaView<'a, u32>,
+        experts: usize,
+        slot: Option<&'a mut Option<CudaSlice<u32>>>,
+    ) -> Result<Self> {
+        let Some(slot) = slot else {
+            return Ok(Self { ids, tiles: None });
+        };
+        if !(1..=256).contains(&experts) || !(1..=u16::MAX as usize).contains(&ids.len()) {
+            bail!("qwen4 CUDA: invalid batched IQ schedule")
+        }
+        // At most three unused columns per nonempty expert. Word zero
+        // holds the actual number of tiles so no host readback is needed.
+        let capacity = (ids.len() + 3 * experts.min(ids.len())) / 4;
+        let size = 1 + 4 * capacity;
+        let buf = ensure(slot, dev, size)?;
+        let build = dev.get_or_load_func("qwen4_iq_tiles", &kernels::QWEN4)?;
+        let count = ids.len() as u32;
+        // Every ID was validated or produced by qwen4_route_topk.
+        unsafe {
+            build
+                .builder()
+                .arg(&ids)
+                .arg(&mut buf.slice_mut(..size))
+                .arg(&count)
+                .launch(LaunchConfig {
+                    grid_dim: (1, 1, 1),
+                    block_dim: (256, 1, 1),
+                    shared_mem_bytes: 0,
+                })
+                .map_err(Error::wrap)?;
+        }
+        Ok(Self {
+            ids,
+            tiles: Some(buf.slice(..size)),
+        })
+    }
 }
 
 fn product(a: usize, b: usize) -> Result<usize> {
@@ -225,6 +276,7 @@ impl Matrix {
             dtype,
             grid,
             kernel,
+            tiled_kernel: format!("{kernel}_tile"),
             experts,
             rows,
             blocks,
@@ -238,12 +290,13 @@ impl Matrix {
     fn project<'a>(
         &self,
         dev: &CudaDevice,
-        ids: &CudaView<'_, u32>,
+        schedule: &Schedule<'_>,
         activations: &CudaView<'_, u8>,
         reuse: u32,
         slot: &'a mut Option<CudaSlice<f32>>,
         staged: Option<CudaView<'_, u8>>,
     ) -> Result<CudaViewMut<'a, f32>> {
+        let ids = &schedule.ids;
         let count = product(ids.len(), self.rows as usize)?;
         let groups = product(ids.len(), self.blocks as usize)?;
         if ids.is_empty()
@@ -251,6 +304,7 @@ impl Matrix {
             || reuse == 0
             || !ids.len().is_multiple_of(reuse as usize)
             || count > u32::MAX as usize
+            || groups > u32::MAX as usize
             || product(groups / reuse as usize, GgmlDType::Q8K.type_size())? != activations.len()
         {
             bail!("qwen4 CUDA: invalid IQ projection layout")
@@ -261,22 +315,32 @@ impl Matrix {
             _ => bail!("qwen4 CUDA: inconsistent expert storage"),
         };
         let mut out = scratch(slot, dev, count)?;
-        let dot = dev.get_or_load_func(self.kernel, &kernels::QWEN4)?;
-        // The caller validated every host ID against all three matrices.
-        // A group of eight adjacent threads owns one row of one selected expert.
+        let (name, grid, threads) = match &schedule.tiles {
+            Some(tiles) => (self.tiled_kernel.as_str(), (tiles.len() - 1) / 4, 128),
+            None => (self.kernel, ids.len(), 256),
+        };
+        let dot = dev.get_or_load_func(name, &kernels::QWEN4)?;
+        // Host IDs are checked against all three matrices. Device selection
+        // emits only in-range IDs, including on its nonfinite error path.
+        // Each group of eight threads folds one row for up to four tokens.
+        let mut builder = dot.builder();
+        builder
+            .arg(&packed)
+            .arg(self.grid.as_ref())
+            .arg(ids)
+            .arg(activations)
+            .arg(&mut out)
+            .arg(&self.blocks)
+            .arg(&self.rows)
+            .arg(&reuse);
+        if let Some(plan) = &schedule.tiles {
+            builder.arg(plan);
+        }
         unsafe {
-            dot.builder()
-                .arg(&packed)
-                .arg(self.grid.as_ref())
-                .arg(ids)
-                .arg(activations)
-                .arg(&mut out)
-                .arg(&self.blocks)
-                .arg(&self.rows)
-                .arg(&reuse)
+            builder
                 .launch(LaunchConfig {
-                    grid_dim: (self.rows.div_ceil(32), ids.len() as u32, 1),
-                    block_dim: (256, 1, 1),
+                    grid_dim: (self.rows.div_ceil(threads / 8), grid as u32, 1),
+                    block_dim: (threads, 1, 1),
                     shared_mem_bytes: 0,
                 })
                 .map_err(Error::wrap)?;
@@ -314,6 +378,14 @@ pub(super) fn encode<'a>(
     }
     Ok(data.slice(..size))
 }
+
+enum Routes<'a> {
+    Host(&'a [Vec<u32>], &'a [Vec<f32>]),
+    Device(&'a super::dense::Dense, usize),
+}
+
+#[cfg(test)]
+type ObserveRoute<'a> = &'a mut dyn FnMut(&'static str, &Tensor);
 
 pub(crate) struct Experts {
     gpu: Arc<Hybrid>,
@@ -380,25 +452,74 @@ impl Experts {
         weights: &[Vec<f32>],
         source: Option<Split<'_>>,
     ) -> Result<(Tensor, usize)> {
+        self.execute(
+            xs,
+            Routes::Host(ids, weights),
+            source,
+            #[cfg(test)]
+            None,
+        )
+    }
+
+    pub(crate) fn uses_gpu_routing(&self) -> bool {
+        self.gpu.options.gpu_routing
+    }
+
+    pub(crate) fn route_on_device(
+        &self,
+        xs: &Tensor,
+        router: &super::dense::Dense,
+        k: usize,
+        #[cfg(test)] observe: ObserveRoute<'_>,
+    ) -> Result<(Tensor, usize)> {
+        if !self.uses_gpu_routing() || !Arc::ptr_eq(&self.gpu, &router.gpu) {
+            bail!("qwen4 CUDA: expert routing must share the resident device")
+        }
+        self.execute(
+            xs,
+            Routes::Device(router, k),
+            None,
+            #[cfg(test)]
+            Some(observe),
+        )
+    }
+
+    fn execute(
+        &self,
+        xs: &Tensor,
+        routes: Routes<'_>,
+        source: Option<Split<'_>>,
+        #[cfg(test)] observe: Option<ObserveRoute<'_>>,
+    ) -> Result<(Tensor, usize)> {
         let (tokens, width) = xs.dims2()?;
-        let k = ids.first().map_or(0, Vec::len);
+        let k = match routes {
+            Routes::Device(_, k) => k,
+            Routes::Host(ids, weights) => {
+                let k = ids.first().map_or(0, Vec::len);
+                if tokens != ids.len()
+                    || tokens != weights.len()
+                    || ids.iter().any(|row| {
+                        row.len() != k || row.iter().any(|&id| id as usize >= self.gate.experts)
+                    })
+                    || weights
+                        .iter()
+                        .any(|row| row.len() != k || row.iter().any(|v| !v.is_finite()))
+                {
+                    bail!("qwen4 CUDA: invalid routed input, weights or expert IDs")
+                }
+                k
+            }
+        };
+        let count = product(tokens, k)?;
         if self.streamed() != source.is_some()
             || tokens == 0
             || width != self.gate.width()
             || !xs.device().is_cpu()
-            || tokens != ids.len()
-            || tokens != weights.len()
             || k == 0
             || k > self.gate.experts
-            || product(tokens, k)? > u16::MAX as usize
-            || ids
-                .iter()
-                .any(|row| row.len() != k || row.iter().any(|&id| id as usize >= self.gate.experts))
-            || weights
-                .iter()
-                .any(|row| row.len() != k || row.iter().any(|v| !v.is_finite()))
+            || count > u16::MAX as usize
         {
-            bail!("qwen4 CUDA: invalid routed input, weights or expert IDs")
+            bail!("qwen4 CUDA: invalid routed input or expert count")
         }
         let dev = self.gpu.device.as_cuda_device()?;
         let mut workspace = self
@@ -408,6 +529,8 @@ impl Experts {
             .map_err(|_| Error::msg("qwen4 CUDA: unavailable expert workspace"))?;
         let Buffers {
             stream,
+            logits,
+            tiles,
             ids: indices,
             weights: mixture,
             input,
@@ -419,31 +542,68 @@ impl Experts {
             output,
         } = &mut *workspace;
         let x = stage_input(input, dev, xs)?;
-        let (mut transfer, indices_host) = if let Some(source) = source {
-            let (selected, mapped) = remap(ids)?;
-            let slot = stream
-                .as_mut()
-                .ok_or_else(|| Error::msg("qwen4 CUDA: missing expert staging area"))?;
-            (
-                Some(Transfer {
-                    source,
-                    selected,
-                    slot,
-                    host: Vec::new(),
-                    sent: 0,
-                }),
-                mapped,
-            )
-        } else {
-            (None, ids.concat())
+        let (mut transfer, ids, weights) = match routes {
+            Routes::Device(router, _) => {
+                let ids = ensure(indices, dev, count)?;
+                let weights = ensure(mixture, dev, count)?;
+                router.select(
+                    &x,
+                    (tokens, self.gate.experts, k),
+                    logits,
+                    &mut ids.slice_mut(..count),
+                    &mut weights.slice_mut(..count),
+                )?;
+                (None, ids.slice(..count), weights.slice(..count))
+            }
+            Routes::Host(ids, weights) => {
+                let (transfer, indices_host) = if let Some(source) = source {
+                    let (selected, mapped) = remap(ids)?;
+                    let slot = stream
+                        .as_mut()
+                        .ok_or_else(|| Error::msg("qwen4 CUDA: missing expert staging area"))?;
+                    (
+                        Some(Transfer {
+                            source,
+                            selected,
+                            slot,
+                            host: Vec::new(),
+                            sent: 0,
+                        }),
+                        mapped,
+                    )
+                } else {
+                    (None, ids.concat())
+                };
+                let ids = stage(indices, dev, &indices_host)?;
+                let weights = stage(mixture, dev, &weights.concat())?;
+                (transfer, ids, weights)
+            }
         };
-        let ids = stage(indices, dev, &indices_host)?;
-        let weights = stage(mixture, dev, &weights.concat())?;
+        // Trace only the active views in test builds. Production never
+        // downloads routing intermediates or re-evaluates the router.
+        #[cfg(test)]
+        if let Some(observe) = observe {
+            let shape = (tokens, k);
+            observe(
+                "expert_ids",
+                &Tensor::from_vec(dev.clone_dtoh(&ids)?, shape, &Device::Cpu)?,
+            );
+            observe(
+                "weights",
+                &Tensor::from_vec(dev.clone_dtoh(&weights)?, shape, &Device::Cpu)?,
+            );
+        }
+        let schedule = Schedule::new(
+            dev,
+            ids,
+            self.gate.experts,
+            (self.gpu.options.batched_iq && tokens >= 8).then_some(tiles),
+        )?;
         let k = u32::try_from(k)?;
         let packed = encode(dev, &x, encoded)?;
         let mut gate = self.gate.project(
             dev,
-            &ids,
+            &schedule,
             &packed,
             k,
             gate,
@@ -454,7 +614,7 @@ impl Experts {
         )?;
         let up = self.up.project(
             dev,
-            &ids,
+            &schedule,
             &packed,
             k,
             up,
@@ -483,7 +643,7 @@ impl Experts {
         let activated = encode(dev, &gate.as_view(), encoded)?;
         let down = self.down.project(
             dev,
-            &ids,
+            &schedule,
             &activated,
             1,
             down,
@@ -521,8 +681,17 @@ impl Experts {
             s.streamed_weight_bytes += sent as u64;
             s.upload_bytes += sent as u64;
             s.routed_batches += 1;
-            s.routed_selections += ids.len() as u64;
-            s.upload_bytes += (x.len() + 2 * ids.len()) as u64 * 4;
+            s.routed_selections += schedule.ids.len() as u64;
+            if schedule.tiles.is_some() {
+                s.batched_iq_projections += 3;
+            }
+            if matches!(routes, Routes::Device(..)) {
+                s.dense_projections += 1;
+                s.gpu_routing_batches += 1;
+            } else {
+                s.upload_bytes += 2 * schedule.ids.len() as u64 * 4;
+            }
+            s.upload_bytes += x.len() as u64 * 4;
             s.download_bytes += values.len() as u64 * 4;
         });
         Ok((

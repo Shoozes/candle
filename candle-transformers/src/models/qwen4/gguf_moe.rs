@@ -453,20 +453,37 @@ impl Layer {
         let mix = self.mix.mix(attention)?;
         let input = &mix.mixed;
         observe("ffn_input", input);
-        let route = self.router.forward_gguf(input)?;
-        observe("expert_ids", &route.expert_ids);
-        #[cfg(test)]
-        if self.index == gguf_ternary::LAYER {
-            observe("router_probabilities", &route.probabilities);
-        }
-        observe("weights", &route.weights);
-        let ids = route.expert_ids.to_vec2::<u32>()?;
         let mut ternary = gguf_ternary::Activity::default();
-        if let Some((expert, _)) = &self.ternary_down {
-            ternary.route_rows = ids.iter().filter(|row| row.contains(expert)).count();
-        }
-        let weights = route.weights.to_vec2::<f32>()?;
-        let (routed, bytes) = self.route(parts, input, &ids, &weights, cache, &mut ternary)?;
+        let route = || -> Result<(Tensor, usize)> {
+            #[cfg(feature = "cuda")]
+            if let Some(experts) = self.resident.as_ref().filter(|e| e.uses_gpu_routing()) {
+                if cache.is_some() || self.ternary_down.is_some() {
+                    bail!("qwen4 CUDA: device routing requires unmodified resident experts")
+                }
+                let (router, k) = self.router.resident_router()?;
+                return experts.route_on_device(
+                    input,
+                    router,
+                    k,
+                    #[cfg(test)]
+                    &mut observe,
+                );
+            }
+            let route = self.router.forward_gguf(input)?;
+            observe("expert_ids", &route.expert_ids);
+            #[cfg(test)]
+            if self.index == gguf_ternary::LAYER {
+                observe("router_probabilities", &route.probabilities);
+            }
+            observe("weights", &route.weights);
+            let ids = route.expert_ids.to_vec2::<u32>()?;
+            if let Some((expert, _)) = &self.ternary_down {
+                ternary.route_rows = ids.iter().filter(|row| row.contains(expert)).count();
+            }
+            let weights = route.weights.to_vec2::<f32>()?;
+            self.route(parts, input, &ids, &weights, cache, &mut ternary)
+        };
+        let (routed, bytes) = route()?;
         observe("routed", &routed);
         let (rows, width) = input.dims2()?;
         let router = input.flatten_all()?.to_vec1::<f32>()?;

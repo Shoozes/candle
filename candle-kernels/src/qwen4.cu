@@ -181,45 +181,55 @@ __device__ __forceinline__ float iq_fold(float v) {
     return v;
 }
 
-// Byte sizes uniquely identify the six admitted wire layouts.
-template<int Bytes>
+// A tile owns up to four activation columns for one expert. Keep a
+// route-to-output index so grouping cannot change the final summation order.
+template<int Bytes, int Tile = 1>
 __device__ __forceinline__ void iq_project(
     const Byte * __restrict__ packed, const int * __restrict__ grid,
     const uint32_t * __restrict__ ids, const Activation * __restrict__ input,
-    float * __restrict__ out, unsigned blocks, unsigned rows, unsigned reuse) {
+    float * __restrict__ out, unsigned blocks, unsigned rows, unsigned reuse,
+    const unsigned * __restrict__ plan = nullptr) {
+    if constexpr (Tile > 1) {
+        if (blockIdx.y >= plan[0]) return;
+    }
     const unsigned lane = threadIdx.x % 8;
     const unsigned row = (blockIdx.x * blockDim.x + threadIdx.x) / 8;
-    const unsigned route = blockIdx.y;
+    unsigned route[Tile], start[Tile];
+#pragma unroll
+    for (int t = 0; t < Tile; ++t) {
+        route[t] = Tile == 1 ? blockIdx.y : plan[1 + blockIdx.y * Tile + t];
+        // Every tile starts with a real route. Redirect padding to that
+        // column once, then suppress its store outside the packed dot.
+        const unsigned column = Tile > 1 && route[t] == 0xffffffffu ? route[0] : route[t];
+        start[t] = column / reuse * blocks;
+    }
     const unsigned octet = lane / 2;
     const unsigned half = lane / 4;
-    float acc = 0, delta_acc = 0;
+    float acc[Tile] = {}, delta_acc[Tile] = {};
     if (row < rows) {
-        const size_t base = (size_t(ids[route]) * rows + row) * blocks;
-        input += (route / reuse) * blocks;
+        const size_t base = (size_t(ids[route[0]]) * rows + row) * blocks;
         for (unsigned b = 0; b < blocks; ++b) {
             const Byte *w = packed + (base + b) * Bytes;
-            const Activation &a = input[b];
             unsigned bits;
             if constexpr (Bytes == 56) {
                 bits = (w[49] >> 4) | (w[51] & 240) | ((w[53] & 240) << 4) | ((w[55] & 240) << 8);
             } else {
                 bits = unsigned(w[0]) | unsigned(w[1]) << 8;
             }
-            const float scale = __fmul_rn(__half2float(__ushort_as_half(bits)), a.scale);
-            int sum = 0, delta = 0;
+            const float d = __half2float(__ushort_as_half(bits));
+            int sum[Tile] = {}, delta[Tile] = {};
 #pragma unroll
             for (unsigned g = 0; g < 8; ++g) {
                 const unsigned i = 4*g + octet;
-                const int x = reinterpret_cast<const int *>(a.values)[8*g+lane];
                 unsigned code, signs, group;
-                int values;
+                int values, offset;
                 if constexpr (Bytes == 56) { // IQ1_M
                     const unsigned flags = w[32+i/2] >> (4*(i%2));
                     code = w[i] | ((flags & 7) << 8);
                     const unsigned p = 48 + (g & ~1u);
                     group = ((w[p] | (w[p+1] << 8)) >> (6*(g%2)+3*half)) & 7;
                     values = grid[2*code + lane%2];
-                    delta += iq_dot4(0x01010101, x) * int(2*group+1) * ((flags & 8) ? -1 : 1);
+                    offset = (flags & 8) ? -1 : 1;
                 } else {
                     if constexpr (Bytes == 66) { // IQ2_XXS
                         const unsigned meta = iq_word(w+6+8*g);
@@ -248,18 +258,33 @@ __device__ __forceinline__ void iq_project(
                     }
                     values = iq_signed(grid[code], signs >> (4*(lane%2)));
                 }
-                sum += iq_dot4(values, x) * int(2*group+1);
+#pragma unroll
+                for (int t = 0; t < Tile; ++t) {
+                    const auto &a = input[start[t]+b];
+                    const int x = reinterpret_cast<const int *>(a.values)[8*g+lane];
+                    sum[t] += iq_dot4(values, x) * int(2*group+1);
+                    if constexpr (Bytes == 56)
+                        delta[t] += iq_dot4(0x01010101, x) * int(2*group+1) * offset;
+                }
             }
-            acc = __fmaf_rn(scale, float(sum), acc);
-            if constexpr (Bytes == 56)
-                delta_acc = __fmaf_rn(scale, float(delta), delta_acc);
+#pragma unroll
+            for (int t = 0; t < Tile; ++t) {
+                const float scale = __fmul_rn(d, input[start[t]+b].scale);
+                acc[t] = __fmaf_rn(scale, float(sum[t]), acc[t]);
+                if constexpr (Bytes == 56)
+                    delta_acc[t] = __fmaf_rn(scale, float(delta[t]), delta_acc[t]);
+            }
         }
     }
     constexpr float factor = Bytes == 98 ? 0.25f : (Bytes == 56 || Bytes == 110 ? 1.f : 0.125f);
-    float result = __fmul_rn(iq_fold(acc), factor);
-    if constexpr (Bytes == 56)
-        result = __fadd_rn(result, __fmul_rn(0.125f, iq_fold(delta_acc)));
-    if (lane == 0 && row < rows) out[size_t(route)*rows + row] = result;
+#pragma unroll
+    for (int t = 0; t < Tile; ++t) {
+        if (Tile > 1 && route[t] == 0xffffffffu) continue;
+        float result = __fmul_rn(iq_fold(acc[t]), factor);
+        if constexpr (Bytes == 56)
+            result = __fadd_rn(result, __fmul_rn(0.125f, iq_fold(delta_acc[t])));
+        if (lane == 0 && row < rows) out[size_t(route[t])*rows + row] = result;
+    }
 }
 
 // Same polynomial, range split and rounding points as layer_math::ggml_avx2_exp.
@@ -288,6 +313,10 @@ __device__ __forceinline__ float iq_exp(float x) {
 extern "C" __global__ void name(const Byte *w, const int *grid, const uint32_t *ids, \
     const Activation *a, float *out, unsigned blocks, unsigned rows, unsigned reuse) { \
     iq_project<bytes>(w, grid, ids, a, out, blocks, rows, reuse); \
+} \
+extern "C" __global__ void name##_tile(const Byte *w, const int *grid, const uint32_t *ids, \
+    const Activation *a, float *out, unsigned blocks, unsigned rows, unsigned reuse, const unsigned *plan) { \
+    iq_project<bytes, 4>(w, grid, ids, a, out, blocks, rows, reuse, plan); \
 }
 QWEN4_IQ_KERNEL(qwen4_iq1_m, 56)
 QWEN4_IQ_KERNEL(qwen4_iq2_xxs, 66)
@@ -296,6 +325,104 @@ QWEN4_IQ_KERNEL(qwen4_iq2_s, 82)
 QWEN4_IQ_KERNEL(qwen4_iq3_xxs, 98)
 QWEN4_IQ_KERNEL(qwen4_iq3_s, 110)
 #undef QWEN4_IQ_KERNEL
+
+// One bounded block builds a compact tile list shared by gate, up and
+// down. Atomics place indices only. Every route still writes its own row.
+extern "C" __global__ void qwen4_iq_tiles(const unsigned *ids, unsigned *plan, unsigned count) {
+    __shared__ unsigned sizes[256], offsets[256], tiles;
+    const unsigned e = threadIdx.x;
+    sizes[e] = 0;
+    if (e == 0) tiles = 0;
+    __syncthreads();
+    for (unsigned r = e; r < count; r += blockDim.x) atomicAdd(&sizes[ids[r]], 1u);
+    __syncthreads();
+    const unsigned n = sizes[e];
+    const unsigned groups = (n + 3) / 4;
+    const unsigned first = 1 + 4 * atomicAdd(&tiles, groups);
+    offsets[e] = first;
+    sizes[e] = 0;
+    for (unsigned i = n; i < groups*4; ++i) plan[first+i] = 0xffffffffu;
+    __syncthreads();
+    if (e == 0) plan[0] = tiles;
+    for (unsigned r = e; r < count; r += blockDim.x) {
+        const unsigned expert = ids[r];
+        const unsigned slot = offsets[expert] + atomicAdd(&sizes[expert], 1u);
+        plan[slot] = r;
+    }
+}
+
+// One warp per token. Rank the rounded probabilities, not logits: ggml
+// can collapse two different scores to the same F32 probability.
+extern "C" __global__ void qwen4_route_topk(
+    const float *logits, unsigned *ids, float *weights, unsigned experts, unsigned k) {
+    const unsigned lane = threadIdx.x;
+    logits += blockIdx.x * experts;
+    ids += blockIdx.x * k;
+    weights += blockIdx.x * k;
+    __shared__ float sums[32];
+    float value[8];
+    float peak = -__uint_as_float(0x7f800000u);
+    bool valid = true;
+#pragma unroll
+    for (unsigned i = 0; i < 8; ++i) {
+        const unsigned id = i*32 + lane;
+        value[i] = id < experts ? logits[id] : -__uint_as_float(0x7f800000u);
+        valid &= id >= experts || isfinite(value[i]);
+        peak = fmaxf(peak, value[i]);
+    }
+    if (!__all_sync(0xffffffff, valid)) {
+        // Keep indices safe even on error. The final readback rejects NaN.
+        for (unsigned i = lane; i < k; i += 32) {
+            ids[i] = 0;
+            weights[i] = __uint_as_float(0x7fc00000u);
+        }
+        return;
+    }
+    for (int d = 16; d; d >>= 1)
+        peak = fmaxf(peak, __shfl_xor_sync(0xffffffff, peak, d));
+#pragma unroll
+    for (unsigned i = 0; i < 8; ++i) {
+        value[i] = i*32 + lane < experts ? iq_exp(__fsub_rn(value[i], peak)) : 0.f;
+        const float sum = iq_fold(value[i]);
+        if (lane%8 == 0) sums[i*4 + lane/8] = sum;
+    }
+    __syncwarp();
+    float inv = 0.f;
+    if (lane == 0) {
+        double total = 0;
+        for (unsigned i = 0; i < experts/8; ++i) total += double(sums[i]);
+        inv = __double2float_rn(__ddiv_rn(1., total));
+    }
+    inv = __shfl_sync(0xffffffff, inv, 0);
+    // The high word sorts nonnegative F32. The low word prefers lower IDs.
+    unsigned long long rank[8];
+#pragma unroll
+    for (unsigned i = 0; i < 8; ++i) {
+        const unsigned id = i*32 + lane;
+        const unsigned bits = __float_as_uint(__fmul_rn(value[i], inv));
+        rank[i] = id < experts ? (static_cast<unsigned long long>(bits) << 32) | ~id : 0;
+    }
+    double total = 0;
+    for (unsigned j = 0; j < k; ++j) {
+        unsigned long long best = 0;
+#pragma unroll
+        for (unsigned i = 0; i < 8; ++i) best = max(best, rank[i]);
+        for (int d = 16; d; d >>= 1)
+            best = max(best, __shfl_xor_sync(0xffffffff, best, d));
+        const float probability = __uint_as_float(unsigned(best >> 32));
+        if (lane == 0) {
+            ids[j] = ~unsigned(best);
+            weights[j] = probability;
+        }
+        total += double(probability);
+#pragma unroll
+        for (unsigned i = 0; i < 8; ++i)
+            if (rank[i] == best) rank[i] = 0;
+    }
+    __syncwarp();
+    const float normalizer = fmaxf(__double2float_rn(total), 0x1p-14f);
+    for (unsigned i = lane; i < k; i += 32) weights[i] = __fdiv_rn(weights[i], normalizer);
+}
 
 extern "C" __global__ void qwen4_iq_swiglu(float *gate, const float *up, unsigned count, unsigned *bad) {
     const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -369,6 +496,46 @@ __device__ __forceinline__ unsigned q8_codes(const unsigned char *p, unsigned la
     return unsigned(v[0]) | (unsigned(v[1]) << 16);
 }
 } // namespace
+
+// Qwen4 hyper-connection pre-gate. Keep stream order and separate F32
+// multiply/add rounding. Copy the injection tail unchanged for host sigmoid.
+extern "C" __global__ void qwen4_mix_streams(
+    const float *x, const float *gate, float *out, unsigned hidden,
+    unsigned streams, unsigned mixed, unsigned tail, unsigned capacity) {
+    const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= mixed) {
+        if (i - mixed < tail) out[i] = gate[mixed * streams + (i - mixed)];
+        return;
+    }
+    const unsigned base = (i / hidden) * hidden * streams + i % hidden;
+    float sum = 0.0f;
+    bool repair = false;
+    for (unsigned j = 0; j < streams; ++j) {
+        const unsigned k = base + j * hidden;
+        // The Windows host expf can round differently near F32 midpoints.
+        // Reserve 1/256 ulp on either side, then replay the whole column
+        // in stream order on the host if its sigmoid could change.
+        const double exact = exp(-double(gate[k]));
+        const float e = __double2float_rn(exact);
+        const unsigned low = unsigned(__double_as_longlong(exact)) & 0x1fffffffu;
+        if (low >= 0x0fe00000u && low <= 0x10200000u && e > 0.f && isfinite(e)) {
+            const float adjacent = __uint_as_float(__float_as_uint(e) + (low < 0x10000000u ? 1u : -1u));
+            repair |= __fdiv_rn(1.f, __fadd_rn(adjacent, 1.f)) != __fdiv_rn(1.f, __fadd_rn(e, 1.f));
+        }
+        const float w = __fdiv_rn(1.f, __fadd_rn(e, 1.f));
+        sum = __fadd_rn(sum, __fmul_rn(x[k], w));
+    }
+    out[i] = __fmul_rn(sum, __fdiv_rn(1.f, float(streams)));
+    if (repair) {
+        float *header = out + mixed + tail;
+        const unsigned slot = atomicAdd(reinterpret_cast<unsigned *>(header), 1u);
+        if (slot < capacity) {
+            float *record = header + 1 + slot * (streams + 1);
+            record[0] = __uint_as_float(i);
+            for (unsigned j = 0; j < streams; ++j) record[1+j] = gate[base+j*hidden];
+        }
+    }
+}
 
 extern "C" __global__ void qwen4_q8_project(
     const unsigned char *weights, const unsigned *input, float *out,

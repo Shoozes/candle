@@ -77,9 +77,10 @@ def requests(rows):
                     for row in rows)
 
 
-def work(prompt, generated):
+def work(prompt, generated, chunk=64):
     """The last prefill row and each non-EOS continuation make one decision."""
-    chunks = (prompt + 63) // 64 + generated
+    require(chunk in (64, 128, 256, 512, 1024), "unreviewed prefill size")
+    chunks = (prompt + chunk - 1) // chunk + generated
     rows = prompt + generated
     # A partial last page is replaced on append. Completed pages survive.
     mirrored = prompt + sum(i % 64 + 1 for i in range(prompt, rows))
@@ -125,7 +126,11 @@ def check_dispatch(row, previous, expected, *, historical=False):
     return stats["total"]
 
 
-def check_request(case, cpu, row):
+def check_request(case, cpu, row, *, flags=()):
+    return _check_request(case, cpu, row, flags, "f32")
+
+
+def _check_request(case, cpu, row, flags, storage):
     require(row["device"] == "cuda" and row["gguf_gsq_rco"] is True
             and row["gguf_q4_k_m"] is False and "gguf_ptq1_expert" not in row,
             "expected the base GSQ-RCO CUDA path")
@@ -133,21 +138,27 @@ def check_request(case, cpu, row):
     ids = row["prompt_token_ids"]
     require(len(ids) == n and all(type(i) is int for i in ids)
             and sha256(struct.pack(f"<{n}I", *ids)) == case["ids"], "prompt differs")
-    for field in ("prompt_token_ids", "generated_token_ids", "forwarded_positions", "stop_token",
-                  "stop_reason", "context_limit", "max_new_tokens", "text", "logits_sha256"):
+    exact = storage == "f32"
+    fields = ["prompt_token_ids", "context_limit", "max_new_tokens"]
+    if exact:
+        fields.extend(("generated_token_ids", "forwarded_positions", "stop_token", "stop_reason",
+                       "text", "logits_sha256"))
+    for field in fields:
         require(row[field] == cpu[field], f"CPU mismatch in {field}")
     generated = len(row["generated_token_ids"])
-    require(row["text"].strip() == case["expected"] and row["stop_reason"] == "eos"
+    require((not exact or row["text"].strip() == case["expected"])
+            and row["stop_reason"] == "eos" and row["forwarded_positions"] == n + generated
             and len(row["logits_sha256"]) == generated + 1, "answer or decision count differs")
     document = row["document"]
     require("requested_format" not in document and document["retrieved"] is False
             and document["full_prompt_tokens"] == n
             and document["sources"] == case["sources"]
             and document["included_source_ids"] == list(range(1, case["sources"] + 1))
-            and document["cited_source_ids"] == cpu["document"]["cited_source_ids"]
+            and (not exact or document["cited_source_ids"] == cpu["document"]["cited_source_ids"])
             and not document["citations_outside_prompt"] and not document.get("skipped_for_budget"),
             "source coverage or citation differs")
     profile = row["gguf_profile"]
+    chunk = int(flags[flags.index("--gguf-prefill-chunk")+1]) if "--gguf-prefill-chunk" in flags else 64
     replay = profile.get("warm_replay")
     require(row["reset_verified"] is True and isinstance(replay, dict) and nonnegative(replay.get("reset_ms")),
             "missing exact reset replay")
@@ -158,8 +169,8 @@ def check_request(case, cpu, row):
                 f"invalid {name} timing")
     require("prompt_cache" not in row and "expert_cache" not in profile
             and profile["startup_read_bytes"] == cpu["gguf_profile"]["startup_read_bytes"]
-            and profile["memory_plan"]["max_chunk_tokens"] == 64
-            and row["long_context"]["kv_storage"] == "f32"
+            and profile["memory_plan"]["max_chunk_tokens"] == chunk
+            and row["long_context"]["kv_storage"] == storage
             and row["long_context"]["payload_limit_bytes"] == 8 * 1024 ** 3,
             "wrong chunk, KV, authentication or cache mode")
     timing = row["long_context"]
@@ -170,7 +181,21 @@ def check_request(case, cpu, row):
             "throughput differs from measured steps")
     check_counts(profile["packed_expert_reads"], {"prefill_bytes": 0, "decode_bytes": 0}, "expert reads")
     check_counts(profile["output_projection"], {"rows": generated + 1, "calls": generated + 1}, "head")
-    return work(n, generated)
+    counts = work(n, generated, chunk)
+    if storage == "q8_0":
+        # 32 F32 values become one 34-byte block, including its F16 scale.
+        counts["kv_upload_bytes"] = counts["kv_upload_bytes"] // 128 * 34
+    if "fused_residual_batches" in row.get("cuda", {}).get("before", {}):
+        mixed = n // chunk + int(n % chunk > 4)
+        counts["fused_residual_batches"] = 80 * mixed if "--gguf-fused-residual" in flags else 0
+    routed = "--gguf-gpu-routing" in flags
+    if routed or "gpu_routing_batches" in row.get("cuda", {}).get("before", {}):
+        counts["gpu_routing_batches"] = counts["routed_batches"] if routed else 0
+    tiled = "--gguf-batched-iq" in flags
+    if tiled or "batched_iq_projections" in row.get("cuda", {}).get("before", {}):
+        require(not tiled or routed, "batched IQ requires GPU routing")
+        counts["batched_iq_projections"] = 120 * (n // chunk + int(n % chunk >= 8)) if tiled else 0
+    return counts
 
 
 def first_token_ms(row):
@@ -183,7 +208,7 @@ def time_ms(row):
     return first_token_ms(row) + sum(row["decode_step_ms"])
 
 
-def grade(references, rows):
+def grade(references, rows, *, flags=()):
     require(len(references) == len(rows) == 12, "expected exactly twelve requests")
     historical = "streamed_batches" not in rows[0]["cuda"]["before"]
     if historical:
@@ -193,7 +218,7 @@ def grade(references, rows):
     previous = None
     scores = []
     for i, ((name, case, cpu, _), row) in enumerate(zip(references, rows)):
-        expected = check_request(case, cpu, row)
+        expected = check_request(case, cpu, row, flags=flags)
         check_counts(row, {"request_index": i}, "request")
         require((row["shard_authentication_ms"] > 0) == (i == 0)
                 and row.get("placement") == rows[0].get("placement"),
@@ -210,10 +235,80 @@ def grade(references, rows):
             "median_cpu_cold_ms": middle("cpu_ms"), "median_native_one_load_ms": middle("native_ms")}
 
 
-def build_pair(base, trees, builds):
+def grade_q8(references, rows):
+    """Score Q8_0 answer preservation independently of bit-exact F32 parity."""
+    require(len(references) == len(rows) == 12, "expected exactly twelve requests")
+    results, previous = [], None
+    for i, ((name, case, cpu, _), row) in enumerate(zip(references, rows)):
+        expected = _check_request(case, cpu, row, (), "q8_0")
+        check_counts(row, {"request_index": i}, "request")
+        require((row["shard_authentication_ms"] > 0) == (i == 0)
+                and row.get("placement") == rows[0].get("placement"),
+                "unexpected model reload or placement change")
+        previous = check_dispatch(row, previous, expected)
+        # The frozen CPU reference additionally reserved a 512 MiB expert cache.
+        saved = row["context_limit"] * (40960 - 10880)
+        plan = row["gguf_profile"]["memory_plan"]
+        control = cpu["gguf_profile"]["memory_plan"]["committed_cache_bytes"]
+        require(row["context_limit"] == 6144 and "expert_cache" in cpu["gguf_profile"]
+                and plan["committed_cache_bytes"] == control - 512 * MIB - saved
+                and plan["required_bytes"] == sum(plan[k] for k in (
+                    "fixed_weight_bytes", "committed_cache_bytes", "tentative_cache_bytes",
+                    "peak_workspace_bytes")) <= 8 * 1024 ** 3, "wrong Q8_0 allocation")
+        hashes = row["logits_sha256"]
+        require(all(isinstance(h, str) and len(h) == 64 and set(h) <= set("0123456789abcdef")
+                    for h in hashes) and all(type(x) is int and 0 <= x < 248320
+                                            for x in row["generated_token_ids"]), "invalid decision")
+        same = sum(a == b for a, b in zip(hashes, cpu["logits_sha256"]))
+        results.append(dict(case=name, answer=row["text"], expected=case["expected"],
+                            correct=(row["text"].strip() == case["expected"]
+                                     and row["document"]["cited_source_ids"] == cpu["document"]["cited_source_ids"]
+                                     and row["stop_token"] == cpu["stop_token"]),
+                            same_tokens=row["generated_token_ids"] == cpu["generated_token_ids"],
+                            decisions=len(hashes), same_logits=same))
+    return dict(storage="q8_0", score=sum(x["correct"] for x in results), cases=results,
+                same_tokens=sum(x["same_tokens"] for x in results),
+                same_logits=sum(x["same_logits"] for x in results),
+                decisions=sum(x["decisions"] for x in results))
+
+
+# Each arm runs with forced full residency. Keep the list finite so the
+# same-build comparison cannot silently change inputs or placement.
+ROUTED = ("--gguf-gpu-routing",)
+BATCHED = (*ROUTED, "--gguf-batched-iq")
+WIDE = ("--gguf-prefill-chunk", "1024")
+FUSED = ("--gguf-fused-residual",)
+EXPERIMENTS = {
+    "fusion": ((), FUSED),
+    "routing": ((), ROUTED),
+    "iq": (ROUTED, BATCHED),
+    "iq1024": ((*ROUTED, *WIDE), (*BATCHED, *WIDE)),
+    "fusion1024": ((*BATCHED, *WIDE), (*BATCHED, *WIDE, *FUSED)),
+    "combined1024": ((), (*BATCHED, *WIDE, *FUSED)),
+    **{f"chunk{n}": (BATCHED, (*BATCHED, "--gguf-prefill-chunk", str(n)))
+       for n in (128, 256, 512, 1024)},
+    **{f"route{n}": (ROUTED, (*ROUTED, "--gguf-prefill-chunk", str(n)))
+       for n in (128, 256, 512, 1024)},
+}
+
+
+def resident_flags(experiment, role):
+    require(role in ("baseline", "candidate"), "unknown benchmark arm")
+    if experiment is None:
+        return ["--device", "auto"]
+    require(experiment in EXPERIMENTS, "unknown same-binary comparison")
+    flags = EXPERIMENTS[experiment][int(role == "candidate")]
+    return ["--device", "cuda", "--gguf-resident-experts", *flags]
+
+
+def build_pair(base, trees, builds, experiment=None):
     """Bind both artifacts to independent review pins before either run."""
     require(set(trees) == set(builds) == {"baseline", "candidate"}, "expected two builds")
-    require(trees["baseline"] != trees["candidate"], "identical trees")
+    if experiment is None:
+        require(trees["baseline"] != trees["candidate"], "identical trees")
+    else:
+        require(experiment in EXPERIMENTS and builds["baseline"] == builds["candidate"],
+                "expected one pinned binary")
     for role, build in builds.items():
         tree = trees[role]
         for value, length in ((base, 40), (tree, 40), (build["settings_sha256"], 64),
@@ -227,8 +322,9 @@ def build_pair(base, trees, builds):
         with path.open("rb") as stream:
             require(hashlib.file_digest(stream, "sha256").hexdigest() == build["exe_sha256"],
                     "executable differs")
-    require(builds["baseline"]["exe_sha256"] != builds["candidate"]["exe_sha256"],
-            "identical executables")
+    if experiment is None:
+        require(builds["baseline"]["exe_sha256"] != builds["candidate"]["exe_sha256"],
+                "identical executables")
 
 
 def gpu_sample(uuid):
@@ -254,15 +350,16 @@ def gpu_children(pid, exe):
 
 
 def timed_run(base, trees, builds, role, uuid, launch, job_report, capture_path, sample=gpu_sample,
-              children=gpu_children, desktop_pids=()):
+              children=gpu_children, desktop_pids=(), *, experiment=None):
     """Wrap the owner's bounded process context. Grade captures independently."""
     require(role in ("baseline", "candidate") and uuid.startswith("GPU-"), "invalid run")
-    build_pair(base, trees, builds)
+    build_pair(base, trees, builds, experiment)
     exe = Path(builds[role]["exe"]).resolve(strict=True)
     before, existing = sample(uuid)
     require(before > 20480, "insufficient free VRAM")
     require(existing <= set(desktop_pids), "unreviewed GPU process before launch")
     workers = set()
+    identities = {}
     observations = []
     errors = set()
     last = time.monotonic()
@@ -280,6 +377,14 @@ def timed_run(base, trees, builds, role, uuid, launch, job_report, capture_path,
         last = now
         if free < 2048 or before - free > 16384:
             errors.add("VRAM pressure")
+        if sample is gpu_sample:
+            import psutil
+            for pid in pids - existing - identities.keys():
+                try:
+                    task = psutil.Process(pid)
+                    identities[pid] = [task.name(), task.create_time()]
+                except psutil.Error:
+                    continue
         observations.append((now, free, sorted(pids - existing)))
 
     with launch(exe, uuid) as process:
@@ -296,9 +401,12 @@ def timed_run(base, trees, builds, role, uuid, launch, job_report, capture_path,
     observe()
     job = job_report()
     if (job["cleanup_verified"] is not True or job["cleanup_forced"] is not False
-            or job["limits"]["job_memory_bytes"] != 20 * 1024 ** 3 or job["runner_exit_code"] != 0
+            or job["limits"]["job_memory_bytes"] != 20 * 1024 ** 3
             or job["child_exit_code"] != 0 or job["job_processes"]["active_after_wait"]):
         errors.add("unclean Job")
+    if job["runner_exit_code"] != 0:
+        errors.add("Job postflight memory below minimum" if
+                   job.get("status") == "postflight_memory_below_minimum" else "runner failed")
     if job["owner_pid"] != process.pid or job["command_executable"] != exe.name:
         errors.add("unbound Job")
     owned = {pid for parent, pid in workers if parent == job["assigned_child_pid"]}
@@ -308,11 +416,96 @@ def timed_run(base, trees, builds, role, uuid, launch, job_report, capture_path,
         errors.add("concurrent GPU process")
     if len(observations) <= count or observations[-1][1] <= before - 1024 or observations[-1][2]:
         errors.add("GPU release unverified")
-    build_pair(base, trees, builds)
+    build_pair(base, trees, builds, experiment)
     rows = captures(read_bounded(capture_path, 4 * MIB))
     return dict(row_hashes=[row_hash(row) for row in rows],
-                role=role, build=dict(builds[role]), gpu=uuid, before=before, samples=observations,
+                role=role, build=dict(builds[role]), gpu=uuid, before=before, samples=observations, identities=identities,
                 timing_valid=not errors, reasons=sorted(errors))
+
+
+def windows_run(base, trees, builds, role, uuid, desktop_pids, runner, directory,
+                cpu_run, inputs, vocab, weights, *, code_only=False, experiment=None):
+    """Run the frozen resident comparison in a fresh Windows Job."""
+    import os
+    import sys
+    import psutil
+    from contextlib import contextmanager
+
+    flags = resident_flags(experiment, role)
+    runner = Path(runner).resolve(strict=True)
+    require(sha256(runner.read_bytes()) ==
+            "6d057befc842e3949fc06fa4045b2d80b20d9ffcfb02185979307b382159b9a9",
+            "wrong Windows Job runner")
+    require(sha256(Path(vocab).read_bytes()) ==
+            "0962a705e31bbe4a227efd28017240ad97378a5aeb16ea0fa0b818048dda7315",
+            "wrong vocabulary")
+    refs = list(reference(Path(cpu_run)))
+    if code_only:
+        refs = [ref for ref in refs if ref[0] == "dev-blocks"]
+        require(len(refs) == 1 and refs[0][1]["n"] == 5048, "wrong code case")
+    directory = Path(directory).resolve()
+    directory.mkdir()
+    packet = directory / "requests.jsonl"
+    packet.write_bytes(requests(refs))
+    log = directory / "log"
+    job = directory / "job.json"
+
+    def save(name, data):
+        with (directory / name).open("x", encoding="utf8") as output:
+            json.dump(data, output, indent=2, allow_nan=False)
+
+    @contextmanager
+    def launch(exe, gpu):
+        args = [sys.executable, "-B", str(runner), "--bounded", "--timeout-seconds", "3600",
+                "--job-memory-bytes", str(20 << 30), "--minimum-available-memory-bytes",
+                str(22 << 30), "--active-process-limit", "8", "--report", str(job), "--",
+                str(exe), *flags, "--inputs", str(inputs), "--vocab", str(vocab),
+                "--requests-jsonl", str(packet), "--gguf-dir", str(weights), "--gguf-gsq-rco",
+                "--gguf-context", "6144", "--gguf-long", "--max-new-tokens", "32", "--verify-reset"]
+        env = dict(os.environ, CUDA_VISIBLE_DEVICES=gpu, HF_HUB_OFFLINE="1",
+                   HF_DATASETS_OFFLINE="1", RAYON_NUM_THREADS="8", RUST_TEST_THREADS="1")
+        with log.open("xb") as output, subprocess.Popen(
+                args, stdout=output, stderr=subprocess.STDOUT, env=env) as child:
+            try:
+                save("launch.json", dict(args=args, pid=child.pid, gpu=gpu, endpoints=[],
+                     created=psutil.Process(child.pid).create_time(), output=str(directory),
+                     builds=builds, trees=trees, role=role, experiment=experiment, packet=sha256(packet.read_bytes()),
+                     cleanup="Windows Job kill on close or timeout"))
+                yield child
+            finally:
+                if child.poll() is None:
+                    child.terminate()
+                    child.wait()
+
+    timing = timed_run(base, trees, builds, role, uuid, launch,
+                       lambda: json_value(job.read_bytes()), log, desktop_pids=desktop_pids,
+                       experiment=experiment)
+    if experiment is not None:
+        receipt = json_value((directory / "launch.json").read_bytes())
+        require(receipt["args"][16:16 + len(flags)] == flags
+                and receipt["packet"] == sha256(requests(refs)) == sha256(packet.read_bytes()),
+                "benchmark launch or input changed")
+        timing.update(experiment=experiment, flags=flags, packet=receipt["packet"])
+    save("timing.json", timing)
+    rows = captures(read_bounded(log, 4 * MIB))
+    if code_only:
+        row, = rows
+        work_counts = check_request(refs[0][1], refs[0][2], row, flags=flags)
+        check_dispatch(row, None, work_counts)
+        verdict = dict(exact=1, decisions=len(row["logits_sha256"]))
+    else:
+        report = grade(refs, rows, flags=flags)
+        verdict = dict(exact=report["exact"], decisions=report["decisions"],
+                       cases=[{k: v for k, v in case.items() if not k.endswith("_ms")}
+                              for case in report["cases"]])
+    save("numerical.json", verdict)
+    require(timing["timing_valid"], f"timing rejected: {timing['reasons']}")
+    rates = [row["long_context"]["decode_tokens_per_second"] for row in rows]
+    result = dict(median_first_ms=median(map(first_token_ms, rows)), rates=rates,
+                  prefill_ms=[row["prefill_ms"] for row in rows],
+                  all_at_least_30=min(rates) >= 30)
+    save("performance.json", result)
+    return result
 
 
 def row_hash(row):
@@ -326,9 +519,17 @@ def prefill_win(baseline, candidate, baseline_row, candidate_row):
                 and not result["reasons"], "invalid timing evidence")
     require(baseline["gpu"] == candidate["gpu"], "different GPUs")
     left, right = baseline["build"], candidate["build"]
-    require(left["base"] == right["base"] and left["tree"] != right["tree"]
-            and left["settings_sha256"] == right["settings_sha256"]
-            and left["exe_sha256"] != right["exe_sha256"], "incompatible builds")
+    experiment = baseline.get("experiment")
+    require(experiment == candidate.get("experiment"), "different experiments")
+    if experiment is None:
+        require(left["base"] == right["base"] and left["tree"] != right["tree"]
+                and left["settings_sha256"] == right["settings_sha256"]
+                and left["exe_sha256"] != right["exe_sha256"], "incompatible builds")
+    else:
+        require(left == right and baseline.get("packet") and baseline["packet"] == candidate.get("packet")
+                and baseline.get("flags") == resident_flags(experiment, "baseline")
+                and candidate.get("flags") == resident_flags(experiment, "candidate"),
+                "incompatible benchmark arms")
     for result, row in ((baseline, baseline_row), (candidate, candidate_row)):
         require(row_hash(row) in result["row_hashes"], "unbound capture")
         require(row["reset_verified"] is True and nonnegative(row["prefill_ms"])
@@ -344,12 +545,23 @@ def main():
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--write-requests", type=Path)
     action.add_argument("--verify", type=Path)
+    action.add_argument("--verify-q8", type=Path, help="grade Q8_0 storage separately from exact F32")
+    parser.add_argument("--experiment", choices=sorted(EXPERIMENTS),
+                        help="require the candidate's counters and prefill size for --verify")
     args = parser.parse_args()
+    if args.experiment and not args.verify:
+        parser.error("--experiment requires --verify")
     rows = list(reference(args.cpu_run))
     if args.write_requests:
         publish_bytes(args.write_requests, requests(rows))
+    elif args.verify_q8:
+        report = grade_q8(rows, captures(read_bounded(args.verify_q8, 4 * MIB)))
+        print(json.dumps(report, indent=2))
+        if report["score"] != len(rows):
+            raise SystemExit("Q8_0 lost a frozen answer or citation")
     else:
-        print(json.dumps(grade(rows, captures(read_bounded(args.verify, 4 * MIB))), indent=2))
+        flags = resident_flags(args.experiment, "candidate")
+        print(json.dumps(grade(rows, captures(read_bounded(args.verify, 4 * MIB)), flags=flags), indent=2))
 
 
 if __name__ == "__main__":

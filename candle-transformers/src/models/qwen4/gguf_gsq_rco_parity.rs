@@ -127,6 +127,80 @@ fn run_schedule(
     Ok(trace)
 }
 
+#[cfg(feature = "cuda")]
+#[test]
+#[ignore = "requires both pinned GSQ-RCO parts and the Windows GPU Job"]
+fn resident_device_routes_and_tiles_match_pinned_ggml() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let assets = local_path("CANDLE_QWEN4_GSQ_ASSETS")?;
+    let limits = Limits {
+        max_tokens: 6144,
+        max_chunk_tokens: 512,
+        max_bytes: 8usize << 30,
+    };
+    let mut model = Model::open_gsq_rco(&assets, limits)?.into_resident_cuda_with(
+        &candle::Device::new_cuda(0)?,
+        ResidentOptions {
+            gpu_routing: true,
+            batched_iq: true,
+            ..Default::default()
+        },
+    )?;
+    let mut session = model.start()?;
+    let empty = cache_bits(&session.decoder)?;
+    // Retained ggml control and decision traces, layer-major for routing,
+    // token-major over the full vocabulary for logits.
+    let control = [17, 289, 248044, 23, 42, 248319];
+    let decision = [
+        248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198,
+        46270, 78592, 5346, 7810, 26401, 4590, 13, 248046, 198, 248045, 74455, 198, 248068, 248069,
+    ];
+    for (tokens, schedules, expected) in [
+        (
+            control.as_slice(),
+            [&[5, 1][..], &[3, 2, 1][..]],
+            [
+                "b7cee62419cca670d9bde0ff0b821dbdbf05125c63f0ce00cecb4d58efc00fd3",
+                "6d58c09a77d0c10d37afcf4ff26208639442b31a98784a71aaf5543113624091",
+                "51b8c317dd5e9a1330c4caa1917b5fe8ee99e4d4edb294f699615570afa62950",
+            ],
+        ),
+        (
+            decision.as_slice(),
+            [&[30][..], &[17, 12, 1][..]],
+            [
+                "18a79cfa95f1be373459fdbd34142aaa9c51b1d76f2602b4a4372a3c07661a14",
+                "0a84c22fc85296478961e53337e90124feaec61c6a7f7ce797a5d7a5419f4d87",
+                "42a6794dede33fe6b0242320505ce20699370a0d1b83f68ad62d5a327378f12f",
+            ],
+        ),
+    ] {
+        for schedule in schedules {
+            let trace = run_schedule(&mut session, tokens, schedule, true)?;
+            for (name, bytes, pin) in [
+                ("routes", trace.expert_ids.concat(), expected[0]),
+                ("weights", trace.expert_weights.concat(), expected[1]),
+                ("logits", trace.logits, expected[2]),
+            ] {
+                assert_eq!(
+                    format!("{:x}", Sha256::digest(bytes)),
+                    pin,
+                    "{schedule:?} {name}"
+                );
+            }
+            assert_eq!(trace.selected_expert_bytes, 0);
+            session.reset()?;
+            assert_eq!(session.position(), 0);
+            assert!(cache_bits(&session.decoder)? == empty);
+        }
+    }
+    let stats = session.cuda_stats().unwrap();
+    // Each schedule includes a deliberately rejected last chunk.
+    assert_eq!(stats.gpu_routing_batches, (3 + 4 + 2 + 4) * LAYERS as u64);
+    assert_eq!(stats.batched_iq_projections, 4 * 3 * LAYERS as u64);
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires the pinned GSQ-RCO pair, ternary sidecar and bounded Windows CPU Job"]
 fn gsq_rco_ternary_expert_follows_natural_route() -> Result<()> {

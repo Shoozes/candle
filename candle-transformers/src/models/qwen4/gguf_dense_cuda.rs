@@ -94,7 +94,10 @@ impl Dense {
         slot: &'a mut Option<CudaSlice<f32>>,
     ) -> Result<(usize, CudaView<'a, f32>)> {
         let (batch, width) = input.dims2()?;
-        if !input.device().is_cpu() || width != self.width as usize || !(1..=64).contains(&batch) {
+        if !input.device().is_cpu()
+            || width != self.width as usize
+            || !(1..=super::super::gguf_text::MAX_CUDA_PREFILL).contains(&batch)
+        {
             bail!("qwen4 CUDA: invalid dense projection input")
         }
         Ok((
@@ -147,6 +150,52 @@ impl Dense {
         }
 
         Ok(out.slice(..count))
+    }
+
+    /// Consume the expert input already on this stream. No host logits, IDs
+    /// or mixture weights cross the routing boundary.
+    pub(super) fn select(
+        &self,
+        x: &CudaView<'_, f32>,
+        shape: (usize, usize, usize),
+        logits: &mut Option<CudaSlice<f32>>,
+        ids: &mut super::CudaViewMut<'_, u32>,
+        weights: &mut super::CudaViewMut<'_, f32>,
+    ) -> Result<()> {
+        let (tokens, experts, k) = shape;
+        if !matches!(self.format, Format::Router)
+            || !(1..=u16::MAX as usize).contains(&tokens)
+            || experts != self.rows as usize
+            || experts > 256
+            || !experts.is_multiple_of(8)
+            || !(1..=experts).contains(&k)
+            || tokens.checked_mul(self.width as usize) != Some(x.len())
+            || tokens * k != ids.len()
+            || ids.len() != weights.len()
+        {
+            bail!("qwen4 CUDA: incompatible device routing dimensions")
+        }
+        let projected = self.project(x, tokens, &mut None, logits)?;
+        let dev = self.gpu.device.as_cuda_device()?;
+        let select = dev.get_or_load_func("qwen4_route_topk", &kernels::QWEN4)?;
+        let k = k as u32;
+        // Each warp consumes one complete row of <=32 groups of eight.
+        unsafe {
+            select
+                .builder()
+                .arg(&projected)
+                .arg(ids)
+                .arg(weights)
+                .arg(&self.rows)
+                .arg(&k)
+                .launch(LaunchConfig {
+                    grid_dim: (tokens as u32, 1, 1),
+                    block_dim: (32, 1, 1),
+                    shared_mem_bytes: 0,
+                })
+                .map_err(Error::wrap)?;
+        }
+        Ok(())
     }
 
     /// Both GDN projections consume the same activation. Only the sigmoid

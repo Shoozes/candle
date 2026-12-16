@@ -1,7 +1,7 @@
 //! Authenticated Qwen4-Exp GGUF text generation on CPU or hybrid CUDA.
 
 #[cfg(feature = "cuda")]
-pub use super::gguf_hybrid::CudaStats;
+pub use super::gguf_hybrid::{CudaStats, ResidentOptions};
 
 #[cfg(all(test, windows))]
 use super::model::serial::generate_greedy;
@@ -35,6 +35,10 @@ use std::path::Path;
 
 /// Maximum GSQ-RCO context for exact, paged CUDA attention, including generation.
 pub const MAX_RESIDENT_CONTEXT: usize = 131_072;
+/// Only the explicitly selected Q8_0 storage profile admits longer inputs.
+pub const MAX_Q8_CONTEXT: usize = 262_144;
+/// Upper bound on rows in one resident CUDA prefill. KV pages stay at 64.
+pub const MAX_CUDA_PREFILL: usize = 1024;
 /// Beyond 64K an F16 cache changed the cited source after exact reset.
 pub const MAX_F16_CONTEXT: usize = 65_536;
 
@@ -124,39 +128,85 @@ impl Model {
     /// addition to the hybrid projections. Recurrent state stays on CUDA and
     /// sealed KV pages retain only their device copy on the model's stream.
     #[cfg(feature = "cuda")]
-    pub fn into_resident_cuda(mut self, device: &candle::Device) -> Result<Self> {
-        self.check_resident_limits()?;
-        if self.limits.max_tokens > 6144 {
-            let plan = self.cuda_plan(device, None)?;
-            if !plan.uses_cuda() || plan.routed_layers != plan.total_routed_layers {
-                bail!("qwen4 CUDA: full residency exceeds available VRAM at this context. Use adaptive placement or reduce the context")
-            }
-            return self.place_cuda(device, Some(plan.routed_layers), 0);
+    pub fn into_resident_cuda(self, device: &candle::Device) -> Result<Self> {
+        self.into_resident_cuda_with(device, ResidentOptions::default())
+    }
+
+    fn placement_capacity(&mut self) -> usize {
+        match self.prefix.retained_parts().kv_storage {
+            KvStorage::Q8_0 => MAX_Q8_CONTEXT,
+            KvStorage::F16 => MAX_F16_CONTEXT,
+            KvStorage::F32 => MAX_RESIDENT_CONTEXT,
         }
-        let layers = self.prefix.routed_costs()?.len();
-        self.place_cuda(device, Some(layers), 0)
     }
 
     #[cfg(feature = "cuda")]
     fn check_resident_limits(&mut self) -> Result<()> {
+        let capacity = self.placement_capacity();
         // The startup byte limit includes directory alignment padding. Identify
         // the model by the verified slot binding on the retained file handles.
         if !self.prefix.retained_parts().is_gsq_rco()
             || self.ternary_identity.is_some()
-            || self.limits.max_chunk_tokens > 64
-            || self.limits.max_tokens > super::gguf_hybrid::RESIDENT_CONTEXT
+            || self.limits.max_chunk_tokens > MAX_CUDA_PREFILL
+            || self.limits.max_tokens > capacity
         {
-            bail!("qwen4 CUDA: resident experts require base GSQ-RCO, up to {MAX_RESIDENT_CONTEXT} positions and chunks of at most 64")
+            bail!("qwen4 CUDA: resident experts require base GSQ-RCO, up to {capacity} positions and chunks of at most {MAX_CUDA_PREFILL}")
         }
         Ok(())
     }
 
+    /// Experimental full-residency GSQ-RCO with the residual pre-gate on CUDA.
+    #[cfg(feature = "cuda")]
+    pub fn into_fused_resident_cuda(self, device: &candle::Device) -> Result<Self> {
+        self.into_resident_cuda_with(
+            device,
+            ResidentOptions {
+                fused_residual: true,
+                ..Default::default()
+            },
+        )
+    }
+
+    /// Select experimental operations without changing adaptive or CPU placement.
+    #[cfg(feature = "cuda")]
+    pub fn into_resident_cuda_with(
+        mut self,
+        device: &candle::Device,
+        options: ResidentOptions,
+    ) -> Result<Self> {
+        self.check_resident_limits()?;
+        if options.fused_residual && self.limits.max_tokens > 6144 {
+            bail!("qwen4 CUDA: fused residual requires at most 6144 positions")
+        }
+        let layers = self.prefix.routed_costs()?.len();
+        if self.limits.max_tokens > 6144
+            || self.limits.max_chunk_tokens > super::attention::paged::ROWS
+        {
+            let plan = self.cuda_plan(device, None)?;
+            if !plan.uses_cuda() || plan.routed_layers != layers {
+                bail!("qwen4 CUDA: full residency exceeds available VRAM at this context. Use adaptive placement or reduce the context")
+            }
+        }
+        self.place_with_options(device, Some(layers), 0, options)
+    }
+
     #[cfg(feature = "cuda")]
     fn place_cuda(
+        self,
+        device: &candle::Device,
+        resident: Option<usize>,
+        slot: usize,
+    ) -> Result<Self> {
+        self.place_with_options(device, resident, slot, ResidentOptions::default())
+    }
+
+    #[cfg(feature = "cuda")]
+    fn place_with_options(
         mut self,
         device: &candle::Device,
         resident: Option<usize>,
         slot: usize,
+        options: ResidentOptions,
     ) -> Result<Self> {
         if self.expert_cache.is_some() {
             bail!("qwen4 expert cache: only supported on CPU")
@@ -164,7 +214,7 @@ impl Model {
         if self.ternary_identity.is_some() || self.limits.max_chunk_tokens > u16::MAX as usize {
             bail!("qwen4 CUDA: requires a base GGUF profile and chunks of at most 65535 tokens")
         }
-        let gpu = super::gguf_hybrid::Hybrid::new(device)?;
+        let gpu = super::gguf_hybrid::Hybrid::with_options(device, options)?;
         self.prefix.offload(&gpu)?;
         gpu.upload(&mut self.head.output, true)?;
         if let Some(layers) = resident {
@@ -204,13 +254,18 @@ impl Model {
     }
 
     /// Select storage before allocating any attention state or placing CUDA layers.
-    /// F16 changes logits and can change answers. The optional expert cache is CPU-only.
+    /// F16 and Q8_0 change logits and can change answers. The optional expert cache is CPU-only.
     pub fn open_gsq_rco_with_kv(
         directory: &Path,
         limits: Limits,
         storage: KvStorage,
         cache_experts: bool,
     ) -> Result<Self> {
+        if storage == KvStorage::Q8_0
+            && !(super::attention::paged::ROWS + 1..=MAX_Q8_CONTEXT).contains(&limits.max_tokens)
+        {
+            bail!("qwen4 Q8_0 KV requires GSQ-RCO with 65 to {MAX_Q8_CONTEXT} positions")
+        }
         if storage == KvStorage::F16
             && !(super::attention::paged::ROWS + 1..=MAX_F16_CONTEXT).contains(&limits.max_tokens)
         {
@@ -386,7 +441,7 @@ impl Model {
             || !matches!(self.head.output, Projection::Gguf(_))
             || self.limits.max_chunk_tokens != super::attention::paged::ROWS
             || self.limits.max_tokens <= 2 * super::attention::paged::ROWS
-            || self.limits.max_tokens > MAX_RESIDENT_CONTEXT
+            || self.limits.max_tokens > self.placement_capacity()
         {
             bail!("qwen4 prompt cache: select base GSQ-RCO with 64-token chunks and room for 128 prompt tokens plus generation before placement, without a sidecar or expert cache")
         }

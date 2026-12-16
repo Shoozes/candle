@@ -2,9 +2,12 @@
 
 ## Current boundary
 
-[Current work](TODO.md) starts with first-token latency on fresh documents.
-The [F32 controls](RESIDENT_CUDA.md#final-f32-controls-on-this-build)
-separate that cost from decoding and follow-up questions.
+[Current work](TODO.md) covers answer preservation with
+[Q8_0 KV](RESIDENT_CUDA.md#experimental-q8_0-kv) and clean timing for
+[GPU routing and batched IQ](RESIDENT_CUDA.md#gpu-routing-and-batched-iq).
+The local F32 run with 1,024-row prefill and fused residuals matched
+all 91 CPU decisions and reset exactly across 12 cases. Concurrent
+GPU activity excluded its timing. Keep these options off by default.
 
 For GSQ-RCO on Windows, use the [native CLI and launcher](RESIDENT_CUDA.md).
 CPU is the default. With `--device auto`, the available VRAM determines
@@ -1541,4 +1544,4 @@ reference fixtures exist. This queue does not consume another experiment's
 sealed execution allowance or rewrite earlier LFM/Qwen receipts.
 
 ---
-AI-edited: 2026-12-15T17:33:53-05:00 | agent=Codex/root | task=docs | change=route current work and scope historical CPU evidence
+AI-edited: 2026-12-16T05:10:37-05:00 | agent=Codex/root | task=work | change=link bounded Q8 and resident CUDA results

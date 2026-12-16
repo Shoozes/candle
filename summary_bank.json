@@ -1451,7 +1451,7 @@
       ]
     },
     "workflow__qwen4_long_context": {
-      "description": "Qwen4 GSQ-RCO full-input documents, CPU and CUDA long context, paged KV and masked attention. See workflow__qwen4_resident_cuda for GPU placement and CUDA kernels, workflow__qwen4_gguf_prefix for routing and rollback and workflow__qwen4_gguf_text for generation and prefix reuse.",
+      "description": "Qwen4 GSQ-RCO full-input documents, paged F32, F16 and Q8_0 KV, and masked CPU and CUDA attention. See workflow__qwen4_resident_cuda for placement, workflow__qwen4_gguf_prefix for rollback and workflow__qwen4_gguf_text for generation and prefix reuse.",
       "status": "active",
       "paths": [
         "docs/qwen4/LONG_CONTEXT.md",
@@ -1463,7 +1463,9 @@
         "candle-transformers/src/models/qwen4/gguf_kv.rs",
         "candle-transformers/src/models/qwen4/gguf_prefix_memory.rs",
         "candle-transformers/src/models/qwen4/gguf_qsa.rs",
-        "candle-transformers/src/models/qwen4/gguf_router.rs"
+        "candle-transformers/src/models/qwen4/gguf_router.rs",
+        "candle-transformers/src/models/qwen4/gguf_attention_cuda.rs",
+        "candle-kernels/src/qwen4_attention.cuh"
       ]
     },
     "feature__qwen4_tiny_cpu": {
@@ -1551,11 +1553,10 @@
       ]
     },
     "workflow__qwen4_hybrid": {
-      "description": "Qwen4 shared and residual Q8 projections and Windows hybrid GGUF regression. See workflow__qwen4_resident_cuda for gguf_moe.rs, profile tests and adaptive placement, workflow__qwen4_gguf_prefix for decoder staging and caching, feature__qwen4_moe for bf16_projection.rs, feature__qwen4_ple_layer for PLE and workflow__qwen4_gguf_mixed_cpu for IQ fixtures.",
+      "description": "Qwen4 shared and residual Q8 projections and Windows hybrid GGUF regression. See workflow__qwen4_gguf_text for the CLI, workflow__qwen4_resident_cuda for adaptive placement, workflow__qwen4_cuda_experts for routing and feature__qwen4_ple_layer for PLE.",
       "status": "active",
       "paths": [
         "docs/qwen4/HYBRID.md",
-        "candle-examples/examples/qwen4/main.rs",
         "candle-transformers/src/models/qwen4/gguf_generation.rs",
         "candle-transformers/src/models/qwen4/gguf_text.rs",
         "candle-transformers/src/models/qwen4/gguf_hybrid.rs",
@@ -1578,30 +1579,46 @@
         "docs/qwen4/GGUF_CPU_REPLAY.md"
       ]
     },
+    "workflow__qwen4_cuda_experts": {
+      "description": "Qwen4 GPU routing, ordered mixture weights, packed IQ tiles and natural route comparison with ggml. See workflow__qwen4_cuda_prefill for timing, workflow__qwen4_resident_cuda for placement and workflow__qwen4_gguf_mixed_cpu for CPU fixtures.",
+      "status": "active",
+      "paths": [
+        "candle-transformers/src/models/qwen4/gguf_hybrid.rs",
+        "candle-transformers/src/models/qwen4/gguf_moe.rs",
+        "candle-transformers/src/models/qwen4/moe.rs",
+        "candle-transformers/src/models/qwen4/gguf_router.rs",
+        "candle-transformers/src/models/qwen4/gguf_dense_cuda.rs",
+        "candle-transformers/src/models/qwen4/gguf_routed_cuda.rs",
+        "candle-transformers/src/models/qwen4/gguf_routed_cuda_tests.rs",
+        "candle-transformers/src/models/qwen4/gguf_hybrid_tests.rs",
+        "candle-transformers/src/models/qwen4/gguf_gsq_rco_parity.rs",
+        "candle-kernels/src/qwen4.cu",
+        "candle-kernels/src/qwen4_dense.cuh",
+        "tools/qwen4/resident_experts.py",
+        "tools/qwen4/test_resident_experts.py"
+      ]
+    },
     "workflow__qwen4_resident_cuda": {
-      "description": "Qwen4 automatic GPU budgeting, resident and streamed GSQ-RCO experts, sparse attention and CPU comparison. See workflow__qwen4_cuda_prefill for GDN and residual projections, workflow__qwen4_gguf_text for the CLI, workflow__qwen4_long_context for KV and documents and workflow__qwen4_gguf_mixed_cpu for IQ fixtures.",
+      "description": "Qwen4 CUDA placement, memory budgets, streamed GSQ-RCO experts and exact CPU comparison. Open workflow__qwen4_cuda_experts for device routing and IQ kernels, workflow__qwen4_cuda_prefill for GDN and residuals, workflow__qwen4_gguf_text for the CLI and workflow__qwen4_long_context for KV.",
       "status": "active",
       "paths": [
         "docs/qwen4/RESIDENT_CUDA.md",
         "candle-examples/examples/qwen4/requests.rs",
         "candle-transformers/src/models/qwen4/gguf_hybrid.rs",
         "candle-transformers/src/models/qwen4/gguf_placement.rs",
-        "candle-transformers/src/models/qwen4/gguf_moe.rs",
         "candle-transformers/src/models/qwen4/gguf_profile_tests.rs",
         "candle-kernels/src/qwen4.cu",
         "candle-kernels/build.rs",
         "candle-kernels/src/qwen4_attention.cuh",
         "candle-kernels/src/qwen4_dense.cuh",
         "candle-transformers/src/models/qwen4/gguf_attention_cuda.rs",
-        "candle-transformers/src/models/qwen4/gguf_dense_cuda.rs",
         "candle-transformers/src/models/qwen4/gguf_routed_cuda.rs",
-        "candle-transformers/src/models/qwen4/gguf_routed_cuda_tests.rs",
         "tools/qwen4/resident_experts.py",
         "tools/qwen4/test_resident_experts.py"
       ]
     },
     "workflow__qwen4_cuda_prefill": {
-      "description": "Qwen4 fresh-document prefill on CUDA. Trace GDN and residual readbacks, test arithmetic and replay the twelve resident requests. Follow mix_resident and combine_resident in layer_math.rs via feature__qwen4_ple_layer. Use workflow__qwen4_resident_cuda for expert and attention dispatch and workflow__qwen4_gguf_text for CLI timings.",
+      "description": "Qwen4 CUDA prefill and resident request replay. Trace GDN, Q8 and residual readbacks. Follow mix_resident and combine_resident via feature__qwen4_ple_layer. See workflow__qwen4_cuda_experts for routing and batched IQ, workflow__qwen4_gguf_text for chunk sizes and timings and workflow__qwen4_resident_cuda for placement.",
       "status": "active",
       "paths": [
         "docs/qwen4/RESIDENT_CUDA.md",
@@ -1615,8 +1632,6 @@
         "candle-kernels/src/qwen4.cu",
         "candle-kernels/src/qwen4_dense.cuh",
         "candle-kernels/src/qwen4_scan.cuh",
-        "candle-transformers/src/models/qwen4/gguf_hybrid_tests.rs",
-        "candle-transformers/src/models/qwen4/gguf_profile_tests.rs",
         "tools/qwen4/resident_experts.py",
         "tools/qwen4/test_resident_experts.py"
       ]

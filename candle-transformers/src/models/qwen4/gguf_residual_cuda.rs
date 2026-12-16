@@ -1,5 +1,4 @@
-//! CUDA Q8 projections with one ordered CPU pass on each side. The sigmoid
-//! intentionally uses the host's expf, as in the GGUF CPU implementation.
+//! CUDA Q8 projections with host sigmoid by default and optional device mixing.
 
 use super::{divide, sigmoid, GatedResidual, MixedResidual, Projection};
 use candle::{bail, CpuStorage, Device, Error, Layout, Result, Storage, Tensor};
@@ -63,35 +62,43 @@ impl GatedResidual {
         }
         let (gate, tail) = gpu.residual_pair(down, up, &normalized, rank, g.streams)?;
         let injection = (sigmoid(&divide(&tail, g.streams as f64)?)? * 2.0)?;
-        g.check(&gate, &[rows, g.channels], "residual gates")?;
-        let (x_storage, x_layout) = normalized.storage_and_layout();
-        let (gate_storage, gate_layout) = gate.storage_and_layout();
-        let normalized = slice(&x_storage, x_layout)?;
-        let gates = slice(&gate_storage, gate_layout)?;
-        let mut mixed = vec![
-            0.0f32;
-            rows.checked_mul(g.hidden)
-                .ok_or_else(|| Error::msg("qwen4 CUDA: residual shape overflow"))?
-        ];
-        let inv = (g.streams as f32).recip();
-        mixed
-            .par_chunks_exact_mut(g.hidden)
-            .with_min_len(4)
-            .zip(normalized.par_chunks_exact(g.channels))
-            .zip(gates.par_chunks_exact(g.channels))
-            .for_each(|((out, x), logits)| {
-                for (stream, weights) in x.chunks_exact(g.hidden).zip(logits.chunks_exact(g.hidden))
-                {
-                    for ((y, v), w) in out.iter_mut().zip(stream).zip(weights) {
-                        *y += v * ((-w).exp() + 1.0).recip();
+        let mixed = if gpu.options.fused_residual && gate.dims() == [rows, g.hidden] {
+            g.check(&gate, &[rows, g.hidden], "mixed residual")?;
+            gate
+        } else {
+            g.check(&gate, &[rows, g.channels], "residual gates")?;
+            let (x_storage, x_layout) = normalized.storage_and_layout();
+            let (gate_storage, gate_layout) = gate.storage_and_layout();
+            let normalized = slice(&x_storage, x_layout)?;
+            let gates = slice(&gate_storage, gate_layout)?;
+            let mut mixed = vec![
+                0.0f32;
+                rows.checked_mul(g.hidden).ok_or_else(|| Error::msg(
+                    "qwen4 CUDA: residual shape overflow"
+                ))?
+            ];
+            let inv = (g.streams as f32).recip();
+            mixed
+                .par_chunks_exact_mut(g.hidden)
+                .with_min_len(4)
+                .zip(normalized.par_chunks_exact(g.channels))
+                .zip(gates.par_chunks_exact(g.channels))
+                .for_each(|((out, x), logits)| {
+                    for (stream, weights) in
+                        x.chunks_exact(g.hidden).zip(logits.chunks_exact(g.hidden))
+                    {
+                        for ((y, v), w) in out.iter_mut().zip(stream).zip(weights) {
+                            *y += v * ((-w).exp() + 1.0).recip();
+                        }
                     }
-                }
-                for v in out {
-                    *v *= inv;
-                }
-            });
+                    for v in out {
+                        *v *= inv;
+                    }
+                });
+            Tensor::from_vec(mixed, (rows, g.hidden), &Device::Cpu)?
+        };
         Ok(MixedResidual {
-            mixed: Tensor::from_vec(mixed, (rows, g.hidden), &Device::Cpu)?,
+            mixed,
             residual: residual.clone(),
             injection: Some(injection),
             geometry: g,
@@ -141,13 +148,25 @@ impl MixedResidual {
 #[test]
 #[ignore = "requires a CUDA device"]
 fn resident_mixer_matches_gguf_and_scoped_budget() -> Result<()> {
+    check_mixer(false)?;
+    check_mixer(true)
+}
+
+#[cfg(test)]
+fn check_mixer(fused: bool) -> Result<()> {
     use super::{Geometry, GroupedRmsNorm, Projection};
     use crate::models::qwen4::gguf_hybrid::Hybrid;
     use candle::{
         quantized::{GgmlDType, QTensor},
         DType,
     };
-    let gpu = Hybrid::new(&Device::new_cuda(0)?)?;
+    let gpu = Hybrid::with_options(
+        &Device::new_cuda(0)?,
+        crate::models::qwen4::gguf_hybrid::ResidentOptions {
+            fused_residual: fused,
+            ..Default::default()
+        },
+    )?;
     assert!(gpu.check_upload(usize::MAX).is_err());
     let g = Geometry::new(4, 2048, DType::F32)?;
     let values = |n: usize, seed: usize| {
@@ -178,7 +197,7 @@ fn resident_mixer_matches_gguf_and_scoped_budget() -> Result<()> {
     };
     // Include a multi-row long dot, fallback, full tiles, and a
     // one-token decode from the high-water workspace.
-    for n in [1, 4, 5, 64, 1] {
+    for n in [1, 4, 5, 64, 7, 64, 1] {
         let x = Tensor::from_vec(
             values(n * (g.channels + 1), 127),
             (n, g.channels + 1),
@@ -188,19 +207,32 @@ fn resident_mixer_matches_gguf_and_scoped_budget() -> Result<()> {
         assert!(bits(&cpu.norm.forward(&x)?)? == bits(&resident.normalized(&x)?)?);
         let a = cpu.mix(&x)?;
         let b = resident.mix(&x)?;
-        assert!(bits(&a.mixed)? == bits(&b.mixed)?);
-        assert!(bits(a.injection_weights().unwrap())? == bits(b.injection_weights().unwrap())?);
+        let lhs = bits(&a.mixed)?;
+        let rhs = bits(&b.mixed)?;
+        let mismatches = lhs.iter().zip(&rhs).filter(|(x, y)| x != y).count();
+        assert_eq!(mismatches, 0, "mixed rows={n}");
+        assert_eq!(
+            bits(a.injection_weights().unwrap())?,
+            bits(b.injection_weights().unwrap())?,
+            "rows={n}"
+        );
         assert!(bits(&a.combine(&a.mixed)?)? == bits(&b.combine(&b.mixed)?)?);
     }
     let counts = gpu.snapshot();
-    assert_eq!(counts.residual_projections, 10);
+    assert_eq!(counts.residual_projections, 14);
+    assert_eq!(counts.fused_residual_batches, if fused { 4 } else { 0 });
     assert_eq!(
         counts.upload_bytes - counts.resident_packed_bytes as u64,
-        75 * g.channels as u64 * 4
+        146 * g.channels as u64 * 4
     );
     assert_eq!(
         counts.download_bytes,
-        75 * (g.channels + g.streams) as u64 * 4
+        if fused {
+            let payload = 140 * (g.hidden / 32) * (g.streams + 1) + 4;
+            (6 * g.channels + 140 * g.hidden + 146 * g.streams + payload) as u64 * 4
+        } else {
+            146 * (g.channels + g.streams) as u64 * 4
+        }
     );
     Ok(())
 }

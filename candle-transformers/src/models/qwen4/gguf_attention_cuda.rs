@@ -14,8 +14,8 @@ use candle::cuda::{
 use candle::{bail, Device, Error, Result, Tensor};
 use std::sync::Arc;
 
-// The largest format can address 12 bits of position / 32.
-const _: () = assert!(RESIDENT_CONTEXT <= 1 << 17);
+// The largest format can address 13 bits of position / 32.
+const _: () = assert!(RESIDENT_CONTEXT <= 1 << 18);
 
 // Store only occupied eight-position softmax groups, in source order.
 // A second index splits those groups by their original lane within the
@@ -72,10 +72,14 @@ fn selections(ids: &Tensor, past: usize, len: usize) -> Result<(Vec<u32>, usize,
     // the four buckets following the key table in each query's record.
     let pitch = gguf_reduction_width(largest * 8)?;
     // Keep the low byte for the lane mask. Dense 64K uses 11 bits
-    // for position/32 and 13 for the compact group. Longer contexts
-    // need 12 position bits. The pinned top-k plus tail fits 12 group
-    // bits even when every selected token is in a different group.
-    let shift = if len <= 1 << 16 { 21u32 } else { 20u32 };
+    // for position/32. Above 64K and 128K, reserve an additional bit
+    // each. The 256K format permits 2048 occupied groups. The pinned
+    // indexer picks 512 aligned four-token pools plus one incomplete tail.
+    let shift = match len {
+        ..=65_536 => 21u32,
+        ..=131_072 => 20,
+        _ => 19,
+    };
     if pitch / 8 > 1 << (shift - 8) {
         bail!("qwen4 CUDA: too many occupied attention groups for this context")
     }
@@ -121,6 +125,9 @@ impl<T: PageValue + DeviceRepr> Pages<T> {
         let (key_kernel, value_kernel) = match T::DTYPE {
             candle::DType::F32 => ("qwen4_qsa_scores", "qwen4_qsa_values"),
             candle::DType::F16 => ("qwen4_qsa_scores_f16", "qwen4_qsa_values_f16"),
+            candle::DType::U8 if cfg!(target_endian = "little") => {
+                ("qwen4_qsa_scores_q8_0", "qwen4_qsa_values_q8_0")
+            }
             _ => bail!("qwen4 CUDA: unsupported KV page type"),
         };
         let (tokens, heads, width) = query.dims3()?;
@@ -162,7 +169,7 @@ impl<T: PageValue + DeviceRepr> Pages<T> {
             let n = ROWS.min(self.len - i * ROWS);
             let len = n
                 .checked_mul(self.heads)
-                .and_then(|v| v.checked_mul(width))
+                .and_then(|v| v.checked_mul(self.stored_width))
                 .ok_or_else(overflow)?;
             if page.cuda.is_none() {
                 let page = Arc::get_mut(page)
@@ -297,7 +304,8 @@ impl<T: PageValue + DeviceRepr> Pages<T> {
 #[ignore = "requires a CUDA device"]
 fn resident_attention_matches_sparse_and_dense_page_edges() -> Result<()> {
     check_page_edges::<f32>()?;
-    check_page_edges::<half::f16>()
+    check_page_edges::<half::f16>()?;
+    check_page_edges::<u8>()
 }
 
 #[cfg(test)]
@@ -317,7 +325,7 @@ fn check_page_edges<T: PageValue + DeviceRepr>() -> Result<()> {
     let query = data(3, heads * 2, 177)?;
     let mut uploaded = 0;
     let offsets = [
-        0usize, 62, 2047, 4094, 6143, 32766, 65533, 65534, 65536, 131069,
+        0usize, 62, 2047, 4094, 6143, 32766, 65533, 65534, 65536, 131069, 131070, 262141,
     ];
     for past in offsets {
         let n = past + 3;
@@ -331,7 +339,12 @@ fn check_page_edges<T: PageValue + DeviceRepr>() -> Result<()> {
                     dense
                         || i == past + t
                         || (65_532..=65_540).contains(&i)
-                        || i.is_multiple_of([33, 131, 37][t])
+                        || (131_068..=131_075).contains(&i)
+                        || i.is_multiple_of(if n <= 131_072 {
+                            [33, 131, 37][t]
+                        } else {
+                            [133, 151, 137][t]
+                        })
                 })
                 .map(|i| i as u32)
                 .collect();
@@ -370,7 +383,10 @@ fn check_page_edges<T: PageValue + DeviceRepr>() -> Result<()> {
             .iter()
             .map(|p| (p.key.capacity() + p.value.capacity()) * size_of::<T>())
             .sum();
-        assert_eq!(host, n % ROWS * 2 * heads * width * size_of::<T>());
+        assert_eq!(
+            host,
+            n % ROWS * 2 * heads * T::stored_width(width)? * size_of::<T>()
+        );
         if n == 65 {
             let mut gather = super::Selection::default();
             assert!(pages.gather(&[0], &mut gather).is_err());
@@ -389,7 +405,7 @@ fn check_page_edges<T: PageValue + DeviceRepr>() -> Result<()> {
                     candidate.narrow(0, 0, n)?.flatten_all()?.to_vec1::<f32>()?
                 );
             }
-            uploaded += (2 * heads * width * 2 * size_of::<T>()) as u64;
+            uploaded += (2 * heads * T::stored_width(width)? * 2 * size_of::<T>()) as u64;
             assert_eq!(gpu.snapshot().kv_upload_bytes, uploaded);
         }
         for invalid in [[0i32, 0], [-1, -1], [-2, 0], [0, past as i32 + 1]] {
@@ -454,5 +470,23 @@ fn sparse_groups_preserve_the_last_128k_position_and_refuse_overflow() -> Result
     assert!(pack(&ids, 131_073).is_err());
     ids.push(32_760);
     assert!(pack(&ids, 131_072).is_err());
+    Ok(())
+}
+
+#[test]
+fn sparse_groups_preserve_the_last_256k_position_and_refuse_overflow() -> Result<()> {
+    let pack = |rows: &[i32], len| {
+        let input = Tensor::from_slice(rows, (1, rows.len()), &Device::Cpu)?;
+        selections(&input, len - 1, len)
+    };
+    let mut ids: Vec<_> = (0..16_376i32).chain(262_136..262_144).collect();
+    let (data, pitch, shift) = pack(&ids, 262_144)?;
+    assert_eq!((pitch, shift), (16_384, 19));
+    assert_eq!(data[2047], (262_136 << 8) | 255);
+    assert_eq!(data.last(), Some(&u32::MAX));
+    assert!(pack(&ids, 262_143).is_err());
+    assert!(pack(&ids, 262_145).is_err());
+    ids.push(16_376);
+    assert!(pack(&ids, 262_144).is_err());
     Ok(())
 }

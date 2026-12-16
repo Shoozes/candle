@@ -172,14 +172,20 @@ pub(in crate::models::qwen4) fn admit(
                 (sequence, 0)
             };
             // Only committed K/V rows shrink. Keep the F32 append, indexer,
-            // gather and replay allowances for either storage format.
-            let row_element = pages.map_or(size_of::<f32>(), |p| p.element_bytes());
+            // gather and replay allowances for every storage format.
+            let row_bytes = match pages {
+                Some(storage) => product(&[
+                    storage.row_bytes(head_width)?,
+                    dim("attention.head_count_kv")?,
+                ])?,
+                None => f32s(&[kv_width])?,
+            };
             let index_cache = sum(&[pool_cache, directory, f32s(&[2, staged_rows, kv_width])?])?;
             cache = sum(&[
                 cache,
                 pool_cache,
                 directory,
-                product(&[2, sequence, kv_width, row_element])?,
+                product(&[2, sequence, row_bytes])?,
             ])?;
             tentative = sum(&[tentative, index_cache])?;
             // Cover the append/rotation buffers, per-chunk IDs and per-row

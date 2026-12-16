@@ -90,12 +90,24 @@ fn pinned_routes_and_packed_dots() -> Result<()> {
         let mut dst = None;
         let a = encode(dev, &dev.clone_htod(&input)?.as_view(), &mut encoded)?;
         let ids = dev.clone_htod(&[0u32, 1, 1, 0, 0, 1])?;
+        let schedule = Schedule::new(dev, ids.as_view(), 2, None)?;
         let out = dev.clone_dtoh(
             &matrix
-                .project(dev, &ids.as_view(), &a, 2, &mut dst, None)?
+                .project(dev, &schedule, &a, 2, &mut dst, None)?
                 .as_view(),
         )?;
         assert_eq!(out[0].to_le_bytes(), oracle, "{dtype:?} ggml row");
+        let mut plan = None;
+        let tiled = Schedule::new(dev, ids.as_view(), 2, Some(&mut plan))?;
+        let result = matrix.project(dev, &tiled, &a, 2, &mut dst, None)?;
+        assert_eq!(
+            dev.clone_dtoh(&result.as_view())?
+                .iter()
+                .map(|x| x.to_bits())
+                .collect::<Vec<_>>(),
+            out.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+            "{dtype:?} batched columns"
+        );
         let cpu = QMatMul::from_qtensor(qtensor_from_ggml(
             dtype,
             &bytes,
@@ -115,10 +127,86 @@ fn pinned_routes_and_packed_dots() -> Result<()> {
             "{dtype:?} selected rows"
         );
         assert!(matrix
-            .project(dev, &ids.as_view(), &a, 1, &mut dst, None)
+            .project(dev, &schedule, &a, 1, &mut dst, None)
             .is_err());
     }
     assert_eq!(grids.len(), 6);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn batched_iq_reuses_weights_and_restores_sparse_route_order() -> Result<()> {
+    let gpu = Hybrid::new(&Device::new_cuda(0)?)?;
+    let dev = gpu.device.as_cuda_device()?;
+    let mut grids = Grids::new();
+    let mut plan = None;
+    let mut dst = None;
+    let mut encoded = None;
+    for (dtype, base, data) in [
+        (GgmlDType::Iq1M, 0, ROUTED.as_slice()),
+        (GgmlDType::Iq2Xxs, 1508, ROUTED),
+        (GgmlDType::Iq2Xs, 3096, ROUTED),
+        (GgmlDType::Iq2S, 4748, ROUTED),
+        (GgmlDType::Iq3S, 6464, ROUTED),
+        (GgmlDType::Iq3Xxs, 0, IQ3),
+    ] {
+        let rows = 33;
+        let experts = 17;
+        let width = 512;
+        let stride = dtype.type_size();
+        let mut bytes = Vec::new();
+        for j in 0..experts * rows {
+            for offset in [j % 2, (j / rows + j) % 2] {
+                let start = base + stride * offset;
+                bytes.extend_from_slice(&data[start..start + stride]);
+            }
+        }
+        let m = Matrix::upload(
+            &gpu,
+            &mut grids,
+            qtensor_from_ggml(dtype, &bytes, vec![experts, rows, width], &Device::Cpu)?,
+        )?;
+        for (tokens, k, reuse) in [(129usize, 8, 8), (33, 8, 1), (7, 1, 1), (1, 1, 1)] {
+            let count = tokens * k;
+            let host: Vec<u32> = (0..count)
+                .map(|i| ((3 * (i / k) % experts + i % k) % experts) as u32)
+                .collect();
+            let ids = dev.clone_htod(&host)?;
+            let input: Vec<f32> = (0..count * width / reuse)
+                .map(|i| ((53 * i % 337) as f32 - 168.) / 32.)
+                .collect();
+            let act = encode(dev, &dev.clone_htod(&input)?.as_view(), &mut encoded)?;
+            let mut project = |schedule: &Schedule<'_>| -> Result<Vec<u32>> {
+                let out = m.project(dev, schedule, &act, reuse as u32, &mut dst, None)?;
+                Ok(dev
+                    .clone_dtoh(&out.as_view())?
+                    .into_iter()
+                    .map(f32::to_bits)
+                    .collect())
+            };
+            let reference = project(&Schedule::new(dev, ids.as_view(), experts, None)?)?;
+            let schedule = Schedule::new(dev, ids.as_view(), experts, Some(&mut plan))?;
+            let map = dev.clone_dtoh(schedule.tiles.as_ref().unwrap())?;
+            let mut seen = Vec::new();
+            for group in map[1..1 + 4 * map[0] as usize].chunks_exact(4) {
+                let expert = host[group[0] as usize];
+                for &i in group.iter().filter(|&&i| i != u32::MAX) {
+                    assert_eq!(host[i as usize], expert);
+                    seen.push(i);
+                }
+            }
+            seen.sort_unstable();
+            assert!(seen.into_iter().eq(0..count as u32));
+            let actual = project(&schedule)?;
+            assert_eq!(actual.len(), reference.len());
+            assert_eq!(
+                actual.iter().zip(&reference).position(|(x, y)| x != y),
+                None,
+                "{dtype:?} {tokens}x{k} reuse {reuse}"
+            );
+        }
+    }
     Ok(())
 }
 

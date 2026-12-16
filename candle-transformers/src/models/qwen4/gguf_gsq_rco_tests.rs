@@ -202,13 +202,18 @@ fn check_long_context_plans(
         for cached in [false, true] {
             // Only the ten QSA layers store 2 x 256 values per K and V.
             let saving = context * 10 * 2 * 2 * 256 * (size_of::<f32>() - size_of::<half::f16>());
-            let estimate = |parts: &gguf_split::Parts, max_bytes, checkpoint| -> Result<usize> {
+            let estimate_at = |parts: &gguf_split::Parts,
+                               max_bytes,
+                               checkpoint,
+                               max_tokens,
+                               max_chunk_tokens|
+             -> Result<usize> {
                 let limits = Limits {
-                    max_tokens: context,
-                    max_chunk_tokens: 64,
+                    max_tokens,
+                    max_chunk_tokens,
                     max_bytes,
                 };
-                limits.validate_generation(context - 32, 32)?;
+                limits.validate_generation(max_tokens - 32, 32)?;
                 let mut plan = SplitPlan::locate(parts, table, limits, Some(bindings))?;
                 let budget = if cached {
                     plan.reserve_cache(max_bytes, Some(bindings))?.1
@@ -231,7 +236,18 @@ fn check_long_context_plans(
                 }
                 memory::sum(&[total.required_bytes, budget, budget])
             };
+            let estimate = |parts: &gguf_split::Parts, budget, checkpoint| {
+                estimate_at(parts, budget, checkpoint, context, 64)
+            };
             parts.kv_storage = KvStorage::F32;
+            if !cached && context == 32_768 {
+                // The forced-resident comparison changes the work chunk, never the KV page.
+                for chunk in [64, 128, 256, 512, MAX_CUDA_PREFILL] {
+                    let bytes = estimate_at(parts, 8 << 30, false, 6144, chunk)?;
+                    assert!(estimate_at(parts, bytes - 1, false, 6144, chunk).is_err());
+                    println!("gsq_prefill context=6144 chunk={chunk} bytes={bytes}");
+                }
+            }
             let required = estimate(parts, 64 << 30, false)?;
             assert_eq!(estimate(parts, required, false)?, required);
             assert!(estimate(parts, required - 1, false).is_err());
@@ -257,6 +273,12 @@ fn check_long_context_plans(
                     context <= MAX_RESIDENT_CONTEXT
                 );
                 println!("gsq_f16_checkpoint context={context} bytes={compact}");
+                parts.kv_storage = KvStorage::Q8_0;
+                let packed = shared - context * 10 * 2 * 2 * (256 / 32) * (128 - 34);
+                assert_eq!(estimate(parts, packed, true)?, packed);
+                assert!(estimate(parts, packed - 1, true).is_err());
+                assert_eq!(estimate(parts, 8 << 30, true)?, packed);
+                println!("gsq_q8_checkpoint context={context} bytes={packed}");
             }
             parts.kv_storage = KvStorage::F16;
             let compact = required - saving;

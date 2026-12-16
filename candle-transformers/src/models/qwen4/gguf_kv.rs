@@ -1,4 +1,4 @@
-//! Immutable F32 or opt-in F16 pages for the GGUF KV history. A failed forward drops
+//! Immutable GGUF KV pages. A failed forward drops
 //! the new directory and tail without writing into any committed allocation.
 use super::overflow;
 use candle::{bail, Error, Result, Tensor};
@@ -13,18 +13,25 @@ pub enum KvStorage {
     #[default]
     F32,
     F16,
+    /// Candle Q8_0 blocks, rounded once at append. Changes logits.
+    Q8_0,
 }
 
 impl KvStorage {
-    pub(in crate::models::qwen4) fn element_bytes(self) -> usize {
+    pub(in crate::models::qwen4) fn row_bytes(self, width: usize) -> Result<usize> {
         match self {
-            Self::F32 => size_of::<f32>(),
-            Self::F16 => size_of::<f16>(),
+            Self::F32 => width.checked_mul(size_of::<f32>()).ok_or_else(overflow),
+            Self::F16 => width.checked_mul(size_of::<f16>()).ok_or_else(overflow),
+            Self::Q8_0 => u8::stored_width(width),
         }
     }
 }
 
 pub(super) trait PageValue: candle::WithDType {
+    // Logical channels per head and stored elements per head differ for Q8_0.
+    fn stored_width(width: usize) -> Result<usize> {
+        Ok(width)
+    }
     fn append(dst: &mut Vec<Self>, data: &[f32]) -> Result<()>;
     fn gather(dst: &mut Vec<f32>, data: &[Self]);
     #[cfg(all(test, feature = "cuda"))]
@@ -75,6 +82,51 @@ impl PageValue for f16 {
     }
 }
 
+impl PageValue for u8 {
+    fn stored_width(width: usize) -> Result<usize> {
+        use candle::quantized::GgmlDType::Q8_0;
+        if width == 0 || !width.is_multiple_of(Q8_0.block_size()) {
+            bail!("qwen4 GGUF: Q8_0 KV needs whole 32-channel blocks per head")
+        }
+        (width / Q8_0.block_size())
+            .checked_mul(Q8_0.type_size())
+            .ok_or_else(overflow)
+    }
+
+    fn append(dst: &mut Vec<Self>, data: &[f32]) -> Result<()> {
+        use candle::quantized::{GgmlDType, QTensor};
+        let expected = Self::stored_width(data.len())?;
+        if data.iter().any(|v| !v.is_finite()) {
+            bail!("qwen4 GGUF: nonfinite Q8_0 KV input")
+        }
+        let input = Tensor::from_slice(data, data.len(), &candle::Device::Cpu)?;
+        let packed = QTensor::quantize(&input, GgmlDType::Q8_0)?;
+        let raw = packed.data()?;
+        if raw.len() != expected
+            || raw
+                .chunks_exact(34)
+                .any(|block| !f16::from_ne_bytes([block[0], block[1]]).is_finite())
+        {
+            bail!("qwen4 GGUF: invalid Q8_0 KV block or scale overflow")
+        }
+        dst.extend_from_slice(&raw);
+        Ok(())
+    }
+
+    fn gather(dst: &mut Vec<f32>, data: &[Self]) {
+        // One complete, validated head at a time. The output bank is F32.
+        for block in data.chunks_exact(34) {
+            let scale = f16::from_ne_bytes([block[0], block[1]]).to_f32();
+            dst.extend(block[2..].iter().map(|&v| scale * f32::from(v as i8)));
+        }
+    }
+
+    #[cfg(all(test, feature = "cuda"))]
+    fn readback(slice: &candle::cuda::cudarc::driver::CudaSlice<Self>) -> Vec<Self> {
+        slice.stream().clone_dtoh(slice).unwrap()
+    }
+}
+
 #[cfg(feature = "cuda")]
 #[path = "gguf_attention_cuda.rs"]
 mod cuda;
@@ -100,6 +152,7 @@ pub(super) struct Pages<T> {
     pub(super) len: usize,
     heads: usize,
     width: usize,
+    stored_width: usize,
     #[cfg(test)]
     snapshot: Arc<std::sync::OnceLock<(Tensor, Tensor)>>,
 }
@@ -129,8 +182,13 @@ impl<T: PageValue> Pages<T> {
             bail!("qwen4 GGUF: inconsistent KV page geometry")
         }
         let stride = heads.checked_mul(width).ok_or_else(overflow)?;
+        let stored_width = T::stored_width(width)?;
+        let stored_stride = heads.checked_mul(stored_width).ok_or_else(overflow)?;
         let past = old.map_or(0, |p| p.len);
         let len = past.checked_add(n).ok_or_else(overflow)?;
+        len.checked_mul(stored_stride)
+            .and_then(|n| n.checked_mul(2 * size_of::<T>()))
+            .ok_or_else(overflow)?;
         let mut pages = buffer(len.div_ceil(ROWS))?;
         let full = past / ROWS;
         if let Some(old) = old {
@@ -142,7 +200,9 @@ impl<T: PageValue> Pages<T> {
         while pos < n {
             let carry = (past + pos) % ROWS;
             let take = (ROWS - carry).min(n - pos);
-            let count = (carry + take).checked_mul(stride).ok_or_else(overflow)?;
+            let count = (carry + take)
+                .checked_mul(stored_stride)
+                .ok_or_else(overflow)?;
             let mut page = Page {
                 key: buffer(count)?,
                 value: buffer(count)?,
@@ -151,7 +211,9 @@ impl<T: PageValue> Pages<T> {
             };
             if carry != 0 {
                 let tail = old.and_then(|o| o.pages.last()).ok_or_else(overflow)?;
-                if tail.key.len() != carry * stride || tail.value.len() != carry * stride {
+                if tail.key.len() != carry * stored_stride
+                    || tail.value.len() != carry * stored_stride
+                {
                     bail!("qwen4 GGUF: missing open KV tail")
                 }
                 page.key.extend_from_slice(&tail.key);
@@ -168,19 +230,21 @@ impl<T: PageValue> Pages<T> {
             len,
             heads,
             width,
+            stored_width,
             #[cfg(test)]
             snapshot: Default::default(),
         })
     }
 
     pub(super) fn bytes(&self) -> usize {
-        self.len * self.width * self.heads * 2 * size_of::<T>()
+        self.len * self.stored_width * self.heads * 2 * size_of::<T>()
     }
 
     /// Gather straight into head-major order. No whole-history concatenation
     /// or intermediate token-major gather is needed.
     pub(super) fn gather(&self, selected: &[u32], dst: &mut Selection) -> Result<()> {
         let stride = self.heads * self.width;
+        let stored_stride = self.heads * self.stored_width;
         let count = selected.len().checked_mul(stride).ok_or_else(overflow)?;
         let Selection { keys, values } = dst;
         for out in [&mut *keys, &mut *values] {
@@ -194,8 +258,8 @@ impl<T: PageValue> Pages<T> {
                     bail!("qwen4 GGUF: KV selection {row} outside {} rows", self.len)
                 }
                 let page = &self.pages[row / ROWS];
-                let start = (row % ROWS) * stride + head * self.width;
-                let end = start + self.width;
+                let start = (row % ROWS) * stored_stride + head * self.stored_width;
+                let end = start + self.stored_width;
                 if end > page.key.len() || end > page.value.len() {
                     bail!("qwen4 GGUF: CPU gather requires host KV rows")
                 }
@@ -305,6 +369,94 @@ mod tests {
                     .eq(values.iter().map(|v| v.to_bits())));
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(target_endian = "little")]
+    fn q8_page_bytes_and_decode_match_ggml_b13304() -> Result<()> {
+        use sha2::{Digest, Sha256};
+        // ggml-base b13304 quantize_row_q8_0_ref and dequantize_row_q8_0.
+        // Hash the stored bytes and all 128 widened floats independently.
+        let mut data = vec![127., -127., 0.5, -0.5, 1.5, -1.5, 63.5, -63.5];
+        data.resize(64, 0.);
+        data.extend((0..32).map(|i| (((i * 31 + 9) % 71) - 35) as f32 / 29.));
+        data.extend((0..32).map(|i| (((i * 41 + 7) % 127) - 63) as f32 / 115.));
+        let mut packed = Vec::new();
+        u8::append(&mut packed, &data)?;
+        assert_eq!(packed.len(), 136);
+        assert_eq!(
+            format!("{:x}", Sha256::digest(&packed)),
+            "74517023e3f16ce8595fe672a81eda2c6653d6e7375a4f8f3b4b4c02bf851060"
+        );
+        let mut decoded = Vec::new();
+        u8::gather(&mut decoded, &packed);
+        assert_eq!(decoded.len(), data.len());
+        let bytes: Vec<u8> = decoded.iter().flat_map(|v| v.to_le_bytes()).collect();
+        assert_eq!(
+            format!("{:x}", Sha256::digest(bytes)),
+            "908cafd778ff8093c9d98ed04632a332fde8d21fa9e63891f5f609e5235e1b18"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn q8_pages_pack_each_head_once_and_roll_back_on_invalid_input() -> Result<()> {
+        // Inputs span two blocks with distinct scales and signed half-step ties.
+        let row: Vec<f32> = (0..128)
+            .map(|i| {
+                let value = match i % 32 {
+                    0 => 127.,
+                    1 => -127.,
+                    2 => 0.5,
+                    3 => -0.5,
+                    _ => (i % 32) as f32 - 17.,
+                };
+                value * (1 << (i / 32)) as f32
+            })
+            .collect();
+        let zeros = vec![0f32; 128];
+        let rows = |a: &[f32], n| Tensor::from_vec(a.repeat(n), (n, 2, 64), &Device::Cpu);
+        let first = Pages::<u8>::append(None, &rows(&row, 65)?, &rows(&zeros, 65)?)?;
+        let packed = &first.pages[1].key;
+        assert_eq!(packed.len(), 136);
+        for (index, block) in packed.chunks_exact(34).enumerate() {
+            assert_eq!(
+                f16::from_ne_bytes([block[0], block[1]]).to_f32(),
+                (1 << index) as f32
+            );
+            assert_eq!(&block[2..6], &[127, 129, 1, 255]);
+        }
+        assert_eq!(first.pages[1].value, [0; 136]);
+        let next = Pages::append(Some(&first), &rows(&zeros, 65)?, &rows(&row, 65)?)?;
+        assert_eq!(next.bytes(), 130 * 2 * 4 * 34);
+        assert!(Arc::ptr_eq(&first.pages[0], &next.pages[0]));
+        assert!(!Arc::ptr_eq(&first.pages[1], &next.pages[1]));
+        assert_eq!(&next.pages[1].key[..136], packed);
+        let mut bank = Selection::default();
+        next.gather(&[64, 65, 127, 129], &mut bank)?;
+        for (h, channels) in row.chunks_exact(64).enumerate() {
+            for (i, v) in channels.iter().enumerate() {
+                let scale = (1 << (h * 2 + i / 32)) as f32;
+                let expected = (v / scale).round() * scale;
+                assert_eq!(bank.keys[h * 256 + i], expected);
+                assert_eq!(bank.values[h * 256 + i], 0.);
+                for t in 1..4 {
+                    assert_eq!(bank.keys[h * 256 + t * 64 + i], 0.);
+                    assert_eq!(bank.values[h * 256 + t * 64 + i], expected);
+                }
+            }
+        }
+        for bad in [f32::NAN, f32::INFINITY, -f32::INFINITY, 1e8] {
+            let mut invalid = row.clone();
+            invalid[60] = bad;
+            assert!(Pages::append(Some(&first), &rows(&row, 1)?, &rows(&invalid, 1)?).is_err());
+            assert!(Pages::append(Some(&first), &rows(&invalid, 1)?, &rows(&row, 1)?).is_err());
+        }
+        assert_eq!(first.len, 65);
+        assert_eq!(&next.pages[1].key[..136], &first.pages[1].key);
+        let wrong = Tensor::zeros((1, 2, 16), candle::DType::F32, &Device::Cpu)?;
+        assert!(Pages::<u8>::append(None, &wrong, &wrong).is_err());
         Ok(())
     }
 

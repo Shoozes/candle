@@ -58,6 +58,7 @@ enum Kv {
     Dense { key: Tensor, value: Tensor },
     Paged(paged::Pages<f32>),
     Half(paged::Pages<half::f16>),
+    Q8(paged::Pages<u8>),
 }
 
 impl Kv {
@@ -66,6 +67,7 @@ impl Kv {
             Self::Dense { key, .. } => key.dims()[0],
             Self::Paged(pages) => pages.len,
             Self::Half(pages) => pages.len,
+            Self::Q8(pages) => pages.len,
         }
     }
 
@@ -77,6 +79,7 @@ impl Kv {
                 .sum(),
             Self::Paged(pages) => pages.bytes(),
             Self::Half(pages) => pages.bytes(),
+            Self::Q8(pages) => pages.bytes(),
         }
     }
 
@@ -86,6 +89,7 @@ impl Kv {
             Self::Dense { key, value } => (key, value),
             Self::Paged(pages) => pages.tensors(),
             Self::Half(pages) => pages.tensors(),
+            Self::Q8(pages) => pages.tensors(),
         }
     }
 }
@@ -333,6 +337,10 @@ impl State<'_> {
                 Kv::Paged(paged::Pages::append(Some(history), &key, &value)?)
             }
             Some(Kv::Half(history)) => Kv::Half(paged::Pages::append(Some(history), &key, &value)?),
+            Some(Kv::Q8(history)) => Kv::Q8(paged::Pages::append(Some(history), &key, &value)?),
+            None if layer.paged == Some(paged::KvStorage::Q8_0) => {
+                Kv::Q8(paged::Pages::append(None, &key, &value)?)
+            }
             None if layer.paged == Some(paged::KvStorage::F16) => {
                 Kv::Half(paged::Pages::append(None, &key, &value)?)
             }
@@ -359,6 +367,10 @@ impl State<'_> {
             }
             #[cfg(feature = "cuda")]
             (Projection::CudaDense(dense), Kv::Half(pages)) => {
+                pages.attend_cuda(&dense.gpu, &query, &ids, past)?
+            }
+            #[cfg(feature = "cuda")]
+            (Projection::CudaDense(dense), Kv::Q8(pages)) => {
                 pages.attend_cuda(&dense.gpu, &query, &ids, past)?
             }
             _ => {
@@ -425,6 +437,10 @@ impl Layer {
                 return attend_gguf_rows(&q, &gathered.keys, &gathered.values, &selected, visible);
             }
             Kv::Half(pages) => {
+                pages.gather(&selected, gathered)?;
+                return attend_gguf_rows(&q, &gathered.keys, &gathered.values, &selected, visible);
+            }
+            Kv::Q8(pages) => {
                 pages.gather(&selected, gathered)?;
                 return attend_gguf_rows(&q, &gathered.keys, &gathered.values, &selected, visible);
             }
