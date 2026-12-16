@@ -462,6 +462,51 @@ checks cover the [small CPU run](D:/Compact_Evidence/candle/runs/qwen4-adaptive-
 [launcher](D:/Compact_Evidence/candle/runs/qwen4-adaptive-9fbc2995-20261215-01/exact/half/proof.json), CUDA page edges and refusal.
 Full F16 replay and a 64K quality check remain open.
 
+### Timing admission for fresh prompts
+
+Use [resident_experts.py](../../tools/qwen4/resident_experts.py) from the Windows
+Job driver. Keep the numerical CLI independent. Supply reviewed baseline and
+candidate Git trees separately from trusted build receipts. Each receipt needs
+`base` (the same reviewed commit), `tree`, `exe`, `exe_sha256` and
+`settings_sha256` covering the same toolchain, features and build options.
+Keep binaries at distinct immutable paths. A prior executable hash alone
+cannot establish source equivalence.
+
+For each role, call
+`timed_run(base, trees, builds, role, uuid, launch, job_report, capture_path, desktop_pids=reviewed)`.
+Key both mappings by `baseline` and `candidate`. The owner callback
+`launch(exe, uuid)` must return a context manager yielding the bounded
+Python runner process, selecting that device and writing a fresh merged
+log at the supplied path. Keep the same frozen inputs and flags. Read
+the terminal Job JSON via `job_report()`. Use Python 3.11+, psutil and
+nvidia-smi. Admit only reviewed desktop PIDs. The guard samples at roughly
+one-second intervals and rejects gaps over five seconds. Sampling cannot
+exclude shorter interference.
+
+Retain the returned records. Grade the captures independently first.
+Call `prefill_win(control, trial, control_row, trial_row)` for each cold
+pair. An exception invalidates the comparison. A false result stops the
+screen. Neither outcome invalidates separately established numerical parity.
+The [model-free controls](../../tools/qwen4/test_resident_experts.py)
+exercise admission, contamination, Job release and capture substitution.
+
+### Residual buffer trial at d723c82c
+
+The [host buffer trial](D:/Compact_Evidence/candle/runs/qwen4-prefill-d723c82c-01/summary.json)
+kept the CPU sigmoid and reused normalized inputs and Q8 gate readbacks.
+The first dev-blocks timings were 129.18 and 33.14 s. The control
+executable came from a build at 9fbc2995 without proven equivalence
+to d723c82c. This pair cannot establish a regression or a speedup.
+The reset replays took 30.05 and 34.29 s. The first-pass outlier remains
+unexplained. The patch stays outside the runtime.
+
+The separate 12-case replay preserved all 91 decisions and exact reset.
+Median first token was 33.05 s and 79 decode steps took 5.18 s. Another
+GPU workload started after admission. The Windows Job closed cleanly but
+device-wide free memory did not recover to the starting level. Exclude
+this run from speed comparisons. The six-second Nsight sample is diagnostic
+only. Its Job forced cleanup of two remaining processes and exited 125.
+
 ### Final F32 controls on this build
 
 On `e48d4b620818` the [12 complete questions](D:/Compact_Evidence/candle/runs/qwen4-adaptive-9fbc2995-20261215-01/stream1default/independent.json)
@@ -746,4 +791,4 @@ or a prefix hit needs its own comparison. Check hardware admission, memory,
 process cleanup and VRAM release in the separate runtime records.
 
 ---
-AI-edited: 2026-12-15T17:33:53-05:00 | agent=Codex/root | task=docs | change=bind fresh prompt latency and full residency replay
+AI-edited: 2026-12-15T22:59:18-05:00 | agent=Codex/root | task=work | change=bind Qwen4 timing evidence and separate numerical replay

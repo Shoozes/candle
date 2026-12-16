@@ -6,6 +6,9 @@ independent process receipts. CPU logs already include a 512 MiB expert cache.
 """
 
 import argparse
+import hashlib
+import subprocess
+import time
 import json
 import struct
 from pathlib import Path
@@ -205,6 +208,134 @@ def grade(references, rows):
     return {"cases": scores, "exact": len(scores), "decisions": sum(s["decisions"] for s in scores),
             "prefill_speedup": middle("cpu_prefill_ms") / middle("native_prefill_ms"),
             "median_cpu_cold_ms": middle("cpu_ms"), "median_native_one_load_ms": middle("native_ms")}
+
+
+def build_pair(base, trees, builds):
+    """Bind both artifacts to independent review pins before either run."""
+    require(set(trees) == set(builds) == {"baseline", "candidate"}, "expected two builds")
+    require(trees["baseline"] != trees["candidate"], "identical trees")
+    for role, build in builds.items():
+        tree = trees[role]
+        for value, length in ((base, 40), (tree, 40), (build["settings_sha256"], 64),
+                              (build["exe_sha256"], 64)):
+            require(isinstance(value, str) and len(value) == length and
+                    all(ch in "0123456789abcdef" for ch in value), "invalid build identity")
+        require(build["base"] == base and build["tree"] == tree, "unreviewed source")
+        require(build["settings_sha256"] == builds["baseline"]["settings_sha256"],
+                "build settings differ")
+        path = Path(build["exe"]).resolve(strict=True)
+        with path.open("rb") as stream:
+            require(hashlib.file_digest(stream, "sha256").hexdigest() == build["exe_sha256"],
+                    "executable differs")
+    require(builds["baseline"]["exe_sha256"] != builds["candidate"]["exe_sha256"],
+            "identical executables")
+
+
+def gpu_sample(uuid):
+    def query(field):
+        result = subprocess.run(["nvidia-smi", "-i", uuid, field, "--format=csv,noheader,nounits"],
+                                timeout=3, check=True, capture_output=True, text=True)
+        return result.stdout.strip().splitlines()
+
+    free, = query("--query-gpu=memory.free")
+    return int(free), {int(pid) for pid in query("--query-compute-apps=pid")}
+
+
+def gpu_children(pid, exe):
+    # The Job owns a Python wrapper. Its child runs the actual model.
+    import psutil
+    try:
+        for wrapper in psutil.Process(pid).children():
+            for child in wrapper.children():
+                if Path(child.exe()) == exe:
+                    yield wrapper.pid, child.pid
+    except psutil.NoSuchProcess:
+        return
+
+
+def timed_run(base, trees, builds, role, uuid, launch, job_report, capture_path, sample=gpu_sample,
+              children=gpu_children, desktop_pids=()):
+    """Wrap the owner's bounded process context. Grade captures independently."""
+    require(role in ("baseline", "candidate") and uuid.startswith("GPU-"), "invalid run")
+    build_pair(base, trees, builds)
+    exe = Path(builds[role]["exe"]).resolve(strict=True)
+    before, existing = sample(uuid)
+    require(before > 20480, "insufficient free VRAM")
+    require(existing <= set(desktop_pids), "unreviewed GPU process before launch")
+    workers = set()
+    observations = []
+    errors = set()
+    last = time.monotonic()
+
+    def observe():
+        nonlocal last
+        try:
+            free, pids = sample(uuid)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            errors.add("missing GPU telemetry")
+            return
+        now = time.monotonic()
+        if now - last > 5:
+            errors.add("GPU sampling gap")
+        last = now
+        if free < 2048 or before - free > 16384:
+            errors.add("VRAM pressure")
+        observations.append((now, free, sorted(pids - existing)))
+
+    with launch(exe, uuid) as process:
+        while process.poll() is None:
+            workers.update(children(process.pid, exe))
+            observe()
+            try:
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                continue
+        if process.returncode != 0:
+            errors.add("runner failed")
+    count = len(observations)
+    observe()
+    job = job_report()
+    if (job["cleanup_verified"] is not True or job["cleanup_forced"] is not False
+            or job["limits"]["job_memory_bytes"] != 20 * 1024 ** 3 or job["runner_exit_code"] != 0
+            or job["child_exit_code"] != 0 or job["job_processes"]["active_after_wait"]):
+        errors.add("unclean Job")
+    if job["owner_pid"] != process.pid or job["command_executable"] != exe.name:
+        errors.add("unbound Job")
+    owned = {pid for parent, pid in workers if parent == job["assigned_child_pid"]}
+    if not any(owned.intersection(ids) for _, _, ids in observations[:count]):
+        errors.add("GPU worker unobserved")
+    if any(set(ids) - owned for _, _, ids in observations):
+        errors.add("concurrent GPU process")
+    if len(observations) <= count or observations[-1][1] <= before - 1024 or observations[-1][2]:
+        errors.add("GPU release unverified")
+    build_pair(base, trees, builds)
+    rows = captures(read_bounded(capture_path, 4 * MIB))
+    return dict(row_hashes=[row_hash(row) for row in rows],
+                role=role, build=dict(builds[role]), gpu=uuid, before=before, samples=observations,
+                timing_valid=not errors, reasons=sorted(errors))
+
+
+def row_hash(row):
+    return sha256(json.dumps(row, sort_keys=True, allow_nan=False).encode())
+
+
+def prefill_win(baseline, candidate, baseline_row, candidate_row):
+    """Compare the same cold request after separate numerical grading."""
+    for result, role in ((baseline, "baseline"), (candidate, "candidate")):
+        require(result["role"] == role and result["timing_valid"] is True
+                and not result["reasons"], "invalid timing evidence")
+    require(baseline["gpu"] == candidate["gpu"], "different GPUs")
+    left, right = baseline["build"], candidate["build"]
+    require(left["base"] == right["base"] and left["tree"] != right["tree"]
+            and left["settings_sha256"] == right["settings_sha256"]
+            and left["exe_sha256"] != right["exe_sha256"], "incompatible builds")
+    for result, row in ((baseline, baseline_row), (candidate, candidate_row)):
+        require(row_hash(row) in result["row_hashes"], "unbound capture")
+        require(row["reset_verified"] is True and nonnegative(row["prefill_ms"])
+                and row["prefill_ms"] > 0, "invalid prefill")
+    for key in ("prompt_token_ids", "generated_token_ids", "logits_sha256", "stop_reason"):
+        require(baseline_row[key] == candidate_row[key], f"comparison mismatch in {key}")
+    return candidate_row["prefill_ms"] < baseline_row["prefill_ms"]
 
 
 def main():

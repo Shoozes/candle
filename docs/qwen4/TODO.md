@@ -8,7 +8,10 @@ Open `workflow__qwen4_cuda_prefill`. Use [the F32 baseline](RESIDENT_CUDA.md#fin
 and [the 12-case replay](RESIDENT_CUDA.md#reproduce-the-comparison). Keep
 one authenticated load, all 40 expert layers resident and prefix reuse off.
 
-1. Profile `dev-blocks` at 5,048 prompt tokens. Separate GPU work, waits
+1. Use [the buffer trial](RESIDENT_CUDA.md#residual-buffer-trial-at-d723c82c)
+   to guide a 5,048-token `dev-blocks` trace. Apply [timing admission](RESIDENT_CUDA.md#timing-admission-for-fresh-prompts)
+   to both builds in the next live Windows Job. Time host normalization, sigmoid and combine separately
+   from blocking copies. Separate GPU work, waits
    and host copies for GDN and residual gates. Compare expert dispatch
    and attention. Screen one change at the largest measured cost.
 2. Require three alternating uninstrumented prefill wins with identical
@@ -76,4 +79,4 @@ The Apple SDK host is the missing prerequisite. Run
 with both encoder error propagations present.
 
 ---
-AI-edited: 2026-12-15T17:33:53-05:00 | agent=Codex/root | task=docs | change=prioritize reproducible fresh document prefill and trim follow-ups
+AI-edited: 2026-12-15T22:59:18-05:00 | agent=Codex/root | task=work | change=bind Qwen4 timing evidence and separate numerical replay

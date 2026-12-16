@@ -1,6 +1,11 @@
 """Controls for the Qwen4 GPU-resident JSONL comparison."""
 
+import json
+import contextlib
 import copy
+import tempfile
+from pathlib import Path
+from unittest.mock import Mock, patch
 import struct
 import unittest
 
@@ -40,6 +45,86 @@ def phase(n):
                 resident_grid_bytes=33_792, resident_dense_bytes=946_405_376,
                 streamed_batches=0, streamed_weight_bytes=0,
                 upload_bytes=13_969_499_136 + n * 10_000_000, download_bytes=n * 2_000_000)
+
+
+class TimingTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.log = Path(temp.name) / "log"
+        self.log.write_text(json.dumps(fixture()[2]))
+        self.base = "a" * 40
+        self.trees = {"baseline": "b" * 40, "candidate": "c" * 40}
+        self.builds = {}
+        for role, tree in self.trees.items():
+            path = Path(temp.name) / (role + ".exe")
+            path.write_bytes(role.encode())
+            self.builds[role] = dict(base=self.base, tree=tree, exe=str(path),
+                                     exe_sha256=check.sha256(path.read_bytes()), settings_sha256="f" * 64)
+        self.job = dict(limits={"job_memory_bytes": 20 << 30}, owner_pid=1, assigned_child_pid=2, command_executable="candidate.exe",
+                        cleanup_verified=True, cleanup_forced=False, child_exit_code=0,
+                        runner_exit_code=0, job_processes={"active_after_wait": []})
+        self.launch = Mock()
+        self.samples = [(23000, {8}), (9000, {8, 3}), (9100, {8, 3}), (22990, {8})]
+
+    def screen(self, role="candidate"):
+        process = Mock(pid=1, returncode=0)
+        process.poll.side_effect = [None, None, 0]
+        self.launch.return_value = contextlib.nullcontext(process)
+        return check.timed_run(self.base, self.trees, self.builds, role, "GPU-test",
+                               self.launch, lambda: self.job, self.log, Mock(side_effect=self.samples),
+                               lambda pid, exe: [(2, 3)], desktop_pids={8})
+
+    def test_clean_pair(self):
+        result = self.screen()
+        self.assertTrue(result["timing_valid"], result)
+        self.launch.assert_called_once_with(Path(self.builds["candidate"]["exe"]).resolve(), "GPU-test")
+
+    def test_wrong_source_settings_or_substitution_blocks_launch(self):
+        for key, bad in (("base", "0" * 40), ("tree", "1" * 40), ("settings_sha256", "0" * 64)):
+            with self.subTest(key=key), patch.dict(self.builds["baseline"], {key: bad}):
+                with self.assertRaises(ValueError):
+                    self.screen()
+        Path(self.builds["candidate"]["exe"]).write_bytes(b"other")
+        with self.assertRaises(ValueError):
+            self.screen()
+        self.launch.assert_not_called()
+
+    def test_late_contention_and_missing_evidence(self):
+        for bad in ((100, {8, 3}), (9000, {8, 3, 4}), OSError()):
+            self.samples[2] = bad
+            self.assertFalse(self.screen()["timing_valid"])
+
+    def test_unknown_process_blocks_admission(self):
+        self.samples[0] = (23000, {8, 99})
+        with self.assertRaises(ValueError):
+            self.screen()
+        self.launch.assert_not_called()
+
+    def test_timing_refusal_preserves_numerical_grade(self):
+        _, _, row = fixture()
+        with patch.dict(self.job, command_executable="baseline.exe"):
+            control = self.screen("baseline")
+        faster = dict(row, prefill_ms=row["prefill_ms"] - 1)
+        self.log.write_text(json.dumps(faster))
+        trial = self.screen()
+        self.assertTrue(check.prefill_win(control, trial, row, faster))
+        with self.assertRaisesRegex(ValueError, "unbound capture"):
+            check.prefill_win(control, trial, row, dict(faster, prefill_ms=1))
+        self.samples[1] = (140, {3, 31924})
+        noisy = self.screen()
+        with self.assertRaisesRegex(ValueError, "invalid timing"):
+            check.prefill_win(control, noisy, row, faster)
+        case, cpu, capture = fixture()
+        check.check_request(case, cpu, capture)
+
+    def test_job_and_release(self):
+        for key, value in (("runner_exit_code", 125), ("cleanup_forced", True),
+                           ("assigned_child_pid", 4), ("owner_pid", 7)):
+            with patch.dict(self.job, {key: value}):
+                self.assertFalse(self.screen()["timing_valid"])
+        self.samples[-1] = (14000, {8})
+        self.assertFalse(self.screen()["timing_valid"])
 
 
 class ResidentTests(unittest.TestCase):
