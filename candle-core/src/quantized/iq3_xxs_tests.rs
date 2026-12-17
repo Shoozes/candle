@@ -104,6 +104,50 @@ fn gguf_iq3_xxs_import_and_packed_cpu_matmul_match_ggml() -> Result<()> {
 }
 
 #[test]
+fn gguf_iq_keeps_the_read_buffer() -> Result<()> {
+    use crate::quantized::gguf_file::TensorInfo;
+    use std::io::{Read, Seek, SeekFrom};
+
+    struct Tracked(Cursor<Vec<u8>>, usize);
+
+    impl Seek for Tracked {
+        fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+            self.0.seek(pos)
+        }
+    }
+
+    impl Read for Tracked {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.1 = buf.as_ptr().addr();
+            self.0.read(buf)
+        }
+    }
+
+    for dtype in [
+        GgmlDType::Iq1M,
+        GgmlDType::Iq2Xxs,
+        GgmlDType::Iq2Xs,
+        GgmlDType::Iq2S,
+        GgmlDType::Iq3Xxs,
+        GgmlDType::Iq3S,
+        GgmlDType::Iq4Xs,
+    ] {
+        let info = TensorInfo {
+            ggml_dtype: dtype,
+            shape: (1, 1, dtype.block_size()).into(),
+            offset: 0,
+        };
+        let mut reader = Tracked(Cursor::new(vec![0; dtype.type_size()]), 0);
+        let tensor = info.read(&mut reader, 0, &Device::Cpu)?;
+        let view = tensor.data()?;
+        assert!(matches!(view, Cow::Borrowed(_)));
+        assert_eq!(view.as_ptr().addr(), reader.1, "{dtype:?} read allocation");
+        assert_eq!(view.as_ref(), reader.0.get_ref());
+    }
+    Ok(())
+}
+
+#[test]
 fn iq3_xxs_rejects_invalid_storage_and_dimensions() -> Result<()> {
     let dtype = GgmlDType::Iq3Xxs;
     let block = &WEIGHT_ROW[..BLOCK_BYTES];
@@ -122,6 +166,13 @@ fn iq3_xxs_rejects_invalid_storage_and_dimensions() -> Result<()> {
     for bits in [0x7c00u16, 0x7e00, 0xfc00] {
         let mut invalid = block.to_vec();
         invalid[..2].copy_from_slice(&bits.to_le_bytes());
+        let mut file = Cursor::new(gguf(&[("projection", &[1, 256], 18, 0)], &invalid));
+        let directory = Content::read(&mut file)?;
+        assert!(directory
+            .tensor(&mut file, "projection", &Device::Cpu)
+            .expect_err("non-finite GGUF scale")
+            .to_string()
+            .contains("scale must be finite"));
         let error = QStorage::from_data(Cow::Borrowed(&invalid), &Device::Cpu, dtype)
             .err()
             .expect("non-finite scale");

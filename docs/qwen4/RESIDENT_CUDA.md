@@ -247,6 +247,19 @@ same counters showed 631.6 GiB on the cold request and 1.08 GiB on a
 prefix hit. These numbers count transfers over time. They do not measure
 peak memory or physical PCIe traffic.
 
+### IQ read buffer reuse
+
+The GGUF reader transfers validated bytes into CPU storage for seven IQ
+formats. Borrowed inputs still get a private copy. See
+`workflow__qwen4_iq_storage` and `gguf_iq_keeps_the_read_buffer`.
+
+The [5,048-token GSQ-RCO comparison](D:/Compact_Evidence/candle/runs/qwen4-resident-owned-20261217-0836/receipt.json)
+reused all 120 routed buffers across six formats, avoiding 12,108,955,648
+bytes of cumulative copying. Peak memory savings were not measured.
+All seven launches preserved shard checks, decisions, citations and reset.
+Other GPU activity left one complete timing pair. Loading took 27.694 s
+with reuse and 27.031 s without it. A speedup remains unproven.
+
 ### Placement and document reuse
 
 [Four short questions per mode](D:/Compact_Evidence/candle/runs/qwen4-adaptive-9fbc2995-20261215-01/placement-comparison.json)
@@ -969,4 +982,4 @@ or a prefix hit needs its own comparison. Check hardware admission, memory,
 process cleanup and VRAM release in the separate runtime records.
 
 ---
-AI-edited: 2026-12-16T05:23:37-05:00 | agent=Codex/root | task=work | change=record cited Q8 prefix replay and route remaining long-context checks
+AI-edited: 2026-12-17T09:47:35-05:00 | agent=Codex/root | task=work | change=bind IQ buffer reuse and separate cold load timing

@@ -20,6 +20,8 @@ release. Keep F32 and 64-row prefill as the baseline.
    with one authenticated load and no prefix reuse. Require exact F32
    decisions and resets, under 10 s to first token and at least 30
    tokens/s per case. Repeat 32K and 64K before changing defaults.
+   Use the [same loader](RESIDENT_CUDA.md#iq-read-buffer-reuse) in both
+   arms and time authentication separately from prefill.
 3. Finish [direct readback](RESIDENT_CUDA.md#synchronized-direct-readback)
    separately. Its three pairs apply only to the original binaries.
 
@@ -81,4 +83,4 @@ The Apple SDK host is the missing prerequisite. Run
 with both encoder error propagations present.
 
 ---
-AI-edited: 2026-12-16T05:23:37-05:00 | agent=Codex/root | task=work | change=record cited Q8 prefix replay and route remaining long-context checks
+AI-edited: 2026-12-17T09:47:35-05:00 | agent=Codex/root | task=work | change=bind IQ buffer reuse and separate cold load timing

@@ -1340,13 +1340,24 @@
         "candle-transformers/src/models/qwen4/gsq_rco_slots.tsv"
       ]
     },
+    "workflow__qwen4_iq_storage": {
+      "description": "Trace owned GGUF read buffers into CPU IQ storage. Check borrowed inputs, finite scales and allocation reuse. See workflow__qwen4_gguf_mixed_cpu for codec arithmetic.",
+      "status": "active",
+      "paths": [
+        "candle-core/src/quantized/ggml_file.rs",
+        "candle-core/src/quantized/gguf_file.rs",
+        "candle-core/src/quantized/mod.rs",
+        "candle-core/src/quantized/iq3_xxs_tests.rs",
+        "candle-core/tests/gguf_tests.rs",
+        "docs/qwen4/RESIDENT_CUDA.md"
+      ]
+    },
     "workflow__qwen4_gguf_mixed_cpu": {
-      "description": "Qwen4 GSQ-RCO CPU admission, IQ codecs, authenticated split parity, and the pinned PTQ1_0 routed-down row and expert. Use workflow__qwen4_gsq_rco_slots for full-profile binding. Open workflow__gguf_artifact_inspection for the GGUF header reader.",
+      "description": "See workflow__qwen4_iq_storage for IQ storage and IQ3_XXS tests. Qwen4 GSQ-RCO CPU admission, IQ codecs, authenticated split parity, and the pinned PTQ1_0 routed-down row and expert. Use workflow__qwen4_gsq_rco_slots for full-profile binding. Open workflow__gguf_artifact_inspection for the GGUF header reader.",
       "status": "active",
       "paths": [
         "docs/qwen4/CPU_ADMISSION.md",
         "candle-core/src/quantized/iq3_xxs.rs",
-        "candle-core/src/quantized/iq3_xxs_tests.rs",
         "candle-core/src/quantized/iq4_xs.rs",
         "candle-core/src/quantized/iq_cpu.rs",
         "candle-core/src/quantized/iq1_m.rs",

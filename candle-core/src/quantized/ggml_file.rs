@@ -3,6 +3,7 @@
 use super::{k_quants, GgmlDType, QStorage};
 use crate::{Device, Result};
 use byteorder::{LittleEndian, ReadBytesExt};
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 // https://github.com/ggerganov/llama.cpp/blob/468ea24fb4633a0d681f7ac84089566c1c6190cb/llama.h#L37
@@ -141,6 +142,15 @@ pub fn qtensor_from_ggml(
     dims: Vec<usize>,
     device: &Device,
 ) -> Result<super::QTensor> {
+    qtensor_from_ggml_bytes(ggml_dtype, Cow::Borrowed(raw_data), dims, device)
+}
+
+pub(super) fn qtensor_from_ggml_bytes(
+    ggml_dtype: GgmlDType,
+    raw_data: Cow<'_, [u8]>,
+    dims: Vec<usize>,
+    device: &Device,
+) -> Result<super::QTensor> {
     if ggml_dtype.requires_exact_storage() {
         let shape = crate::Shape::from(dims);
         let expected = super::packed_size(&shape, ggml_dtype)?;
@@ -150,10 +160,10 @@ pub fn qtensor_from_ggml(
                 raw_data.len()
             )
         }
-        let storage =
-            QStorage::from_data(std::borrow::Cow::Borrowed(raw_data), device, ggml_dtype)?;
+        let storage = QStorage::from_data(raw_data, device, ggml_dtype)?;
         return super::QTensor::new(storage, shape);
     }
+    let raw_data = raw_data.as_ref();
     let tensor_elems = dims.iter().product::<usize>();
     let block_size = ggml_dtype.block_size();
     if tensor_elems % block_size != 0 {

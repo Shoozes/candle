@@ -103,15 +103,15 @@ pub enum QStorage {
 }
 
 impl QStorage {
-    pub fn from_data(data: Cow<'_, [u8]>, device: &Device, dtype: GgmlDType) -> Result<Self> {
-        let data: &[u8] = &data;
+    pub fn from_data(bytes: Cow<'_, [u8]>, device: &Device, dtype: GgmlDType) -> Result<Self> {
+        let data = bytes.as_ref();
         dtype.require_device(device)?;
         dtype.validate_iq(data)?;
         if dtype.is_bonsai_low_bit() && !data.len().is_multiple_of(dtype.type_size()) {
             crate::bail!("invalid {dtype:?} storage length {}", data.len())
         }
         match device {
-            Device::Cpu => Ok(Self::Cpu(dtype.from_data(Cow::Borrowed(data)))),
+            Device::Cpu => Ok(Self::Cpu(dtype.from_data(bytes))),
             Device::Metal(d) => match dtype {
                 GgmlDType::F32 => metal::load_quantized(d, as_t_slice::<f32>(data)),
                 GgmlDType::F16 => metal::load_quantized(d, as_t_slice::<f16>(data)),
@@ -540,8 +540,8 @@ impl GgmlDType {
         }
     }
 
-    pub fn from_data(&self, data: Cow<'_, [u8]>) -> Box<dyn QuantizedType> {
-        let data: &[u8] = &data;
+    pub fn from_data(&self, bytes: Cow<'_, [u8]>) -> Box<dyn QuantizedType> {
+        let data = bytes.as_ref();
         match self {
             Self::F32 => Box::new(as_t_slice::<f32>(data).to_vec()),
             Self::F16 => Box::new(as_t_slice::<f16>(data).to_vec()),
@@ -557,13 +557,13 @@ impl GgmlDType {
             Self::Q5K => Box::new(as_t_slice::<BlockQ5K>(data).to_vec()),
             Self::Q6K => Box::new(as_t_slice::<BlockQ6K>(data).to_vec()),
             Self::Q8K => Box::new(as_t_slice::<BlockQ8K>(data).to_vec()),
-            Self::Iq3Xxs => Box::new(iq3_xxs::Iq3Xxs::new(data.to_vec())),
-            Self::Iq4Xs => Box::new(iq4_xs::Iq4Xs::new(data.to_vec())),
-            Self::Iq1M => Box::new(iq1_m::Iq1M::new(data.to_vec())),
-            Self::Iq2Xxs => Box::new(iq2::Iq2Xxs::new(data.to_vec())),
-            Self::Iq2Xs => Box::new(iq2::Iq2Xs::new(data.to_vec())),
-            Self::Iq2S => Box::new(iq2::Iq2S::new(data.to_vec())),
-            Self::Iq3S => Box::new(iq3_s::Iq3S::new(data.to_vec())),
+            Self::Iq3Xxs => Box::new(iq3_xxs::Iq3Xxs::new(bytes.into_owned())),
+            Self::Iq4Xs => Box::new(iq4_xs::Iq4Xs::new(bytes.into_owned())),
+            Self::Iq1M => Box::new(iq1_m::Iq1M::new(bytes.into_owned())),
+            Self::Iq2Xxs => Box::new(iq2::Iq2Xxs::new(bytes.into_owned())),
+            Self::Iq2Xs => Box::new(iq2::Iq2Xs::new(bytes.into_owned())),
+            Self::Iq2S => Box::new(iq2::Iq2S::new(bytes.into_owned())),
+            Self::Iq3S => Box::new(iq3_s::Iq3S::new(bytes.into_owned())),
             Self::BF16 => Box::new(as_t_slice::<bf16>(data).to_vec()),
             Self::Q1_0 => Box::new(as_t_slice::<BlockQ1_0>(data).to_vec()),
             Self::Q2_0 => Box::new(as_t_slice::<BlockQ2_0>(data).to_vec()),

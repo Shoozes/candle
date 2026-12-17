@@ -136,9 +136,9 @@ impl TensorInfo {
         raw_data.resize(size_in_bytes, 0);
         reader.seek(std::io::SeekFrom::Start(tensor_start))?;
         reader.read_exact(&mut raw_data)?;
-        super::ggml_file::qtensor_from_ggml(
+        super::ggml_file::qtensor_from_ggml_bytes(
             self.ggml_dtype,
-            &raw_data,
+            std::borrow::Cow::Owned(raw_data),
             self.shape.dims().to_vec(),
             device,
         )
