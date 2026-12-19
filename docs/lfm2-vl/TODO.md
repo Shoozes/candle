@@ -137,9 +137,9 @@ additional checkpoints or formats follow separate scope decisions.
 
 ### Separate batch — Qwen4 runtime follow-ups
 
-The [Qwen4 queue](../qwen4/TODO.md) owns the pending CUDA and Metal gates.
-The expert-103 control and fixed Windows CPU holdouts are complete at
-their [sealed scope](../qwen4/CPU_ADMISSION.md#expert-103-sealed-cpu-quality).
+The [Qwen4 queue](../qwen4/TODO.md) owns the next resident CUDA timing
+batch, KV quality and remaining platform gates. The
+[Qwen4 status](../qwen4/STATUS.md) owns completed proof.
 
 The selected implementation is [LFM2-MoE](../lfm2-moe/TODO.md): native and GGUF
 support, CPU/CUDA fixture proof and an opt-in Edge adapter. Its independent queue

@@ -144,6 +144,35 @@ without truncation. Earlier complete responses survive a later input error.
 This mode excludes sidecars and recording raw logits. CPU expert caching
 and prefix reuse cannot be enabled together.
 
+### Request context diagnostic
+
+The local [CUDA build receipt](D:/Compact_Evidence/candle/runs/qwen4-reset-context-20261218-01/receipt.json)
+binds `--trace-request-context --verify-reset --requests-jsonl -` to tree
+`c7a39ffd855c696f6a26e7737bd23e80d152209a`. Each accepted report
+includes `request_context.request_index`, `position_before` (committed
+decoder position before generation), `prefix_reuse_enabled`,
+`prefix_reuse_active` and `prefix_reused_tokens`. Isolated requests must
+have position zero, both flags false and zero reused tokens. The added
+guard refuses a nonzero position before generation. Its model-free
+negative test used a simulated position of seven. The CUDA release build
+and focused test passed. The [December 19 timing run](#clean-1024-row-timing-after-iq-buffer-reuse)
+proved inference with tracing disabled. Live diagnostic fields on this
+exact binary remain untested.
+
+Symbio Code's [matched benchmark](D:/Compact_Evidence/symbio-code/runs/candle-matched-benchmark-20261219-01/live-receipt.json)
+used a separate [benchmark-only patch](D:/Compact_Evidence/symbio-code/runs/candle-matched-benchmark-20261219-01/benchmark-only.patch)
+to allow tracing without a replay. Its binary SHA-256 is
+`df102adf6c0035d9e5de5eaeb87e00d0084b4745f1a51e172e5f1af4c29a1e78`.
+Eight independently accepted jobs reported zero starting position and
+zero prefix reuse. Through EOF and cleanup, fresh launches took
+139.88 and 139.32 s; one load took 114.15 and 114.48 s. Median pair
+completion improved by 18.1%. First accepted results took 69.48–70.05 s
+fresh and 69.65–69.71 s resident. Per-job asset pinning took about 32 s
+and a model load about 25 s. This benchmark includes both costs and
+used two distinct orderings with uncontrolled OS cache state.
+Symbio Code owns any later real-pair trial and the Janitor integration.
+The benchmark is complete; retain ordinary CLI replay semantics.
+
 ## Ask for a single cited integer
 
 Use `--document-integer` for a question with one integer answer. Supply
@@ -617,6 +646,30 @@ projections and 5,040 fused residual batches. Peak Job memory was
 15.80 GiB. Free VRAM returned from a low of 8,167 MiB to 23,352 MiB.
 Other GPU activity invalidated the timing. Keep all options opt-in.
 
+### Clean 1,024-row timing after IQ buffer reuse
+
+The [December 19 screen](D:/Compact_Evidence/candle/runs/qwen4-prefill-0fe5d267-20261219-01/closeout-review.json)
+used one CUDA binary on tree `c7a39ffd855c696f6a26e7737bd23e80d152209a`
+(base `0fe5d267`, request-context diagnostic included but disabled).
+Three alternating F32 pairs on the 5,048-token code case compared
+the 64-row control against 1,024 rows with GPU routing, batched IQ and
+fusion. Prefill medians fell from 32.523 to 18.605 s (42.8%).
+The separate fusion comparison reduced the median from 20.639 to
+18.590 s (9.9%), winning all three pairs. The combined candidate
+decoded at 31.65–32.19 tokens/s; cold first tokens took 43.07–43.44 s.
+
+The same combined flags passed all 12 frozen requests with one load,
+91 exact CPU decisions, all citations and resets. Median prefill was
+18.222 s and median decode 33.33 tokens/s (24.39–36.36).
+Ten cases reached 30 tokens/s. The first cold result took 40.662 s;
+the remaining first-token times were 15.671–19.677 s. The 20 GiB Job
+peaked at 15.79 GiB, free VRAM stayed above 8,197 MiB and returned
+to 23,240 MiB. All 13 launches had clean timing and zero child/Job exit.
+The ten-second first-token target and 30 tokens/s on every case remain
+open. Keep the flags opt-in. Retained [terminal rows and pair timings](D:/Compact_Evidence/candle/runs/qwen4-prefill-0fe5d267-20261219-01/terminal.json)
+separate authentication from prefill. Profile the remaining warm
+prefill before changing arithmetic or context defaults.
+
 ### Synchronized direct readback
 
 The [candidate receipt](D:/Compact_Evidence/candle/runs/qwen4-prefill-bf2e00b0-01/readback-verdict.json)
@@ -647,6 +700,8 @@ with 26.74–29.13 tokens/s decode. Neither target passed on code.
 The subsequent 12-case replay matched all 91 decisions and resets.
 Chrome GPU activity and 20.76 GiB free at cleanup invalidated timing.
 The model exited zero and the runner returned 125. No retry was admitted.
+Keep direct readback deferred until a later profile justifies it; any
+selected adoption needs clean full-suite timing on its own binary.
 
 ### Timing admission for fresh prompts
 
@@ -983,3 +1038,5 @@ process cleanup and VRAM release in the separate runtime records.
 
 ---
 AI-edited: 2026-12-17T09:47:35-05:00 | agent=Codex/root | task=work | change=bind IQ buffer reuse and separate cold load timing
+AI-edited: 2026-12-19T14:42:26-05:00 | agent=Codex/root | task=cleanup | change=record separate diagnostic and matched isolation evidence
+AI-edited: 2026-12-19T17:29:41-05:00 | agent=Codex/root | task=resident-prefill-closeout | change=record exact six paired wins and 12-case boundary

@@ -1579,7 +1579,7 @@
       ]
     },
     "workflow__qwen4_gguf_text": {
-      "description": "Qwen4-Exp GGUF model, CLI, token prefix reuse, packed vocabulary projection and decision-only generation. See workflow__qwen4_resident_cuda for placement, workflow__qwen4_gguf_prefix for admission and checkpoint state, feature__qwen4_ple_layer for mixer arithmetic and feature__qwen4_tokenizer for the tokenizer.",
+      "description": "Qwen4-Exp GGUF CLI, JSONL request isolation and context diagnostics, token prefix reuse, packed vocabulary projection and decision-only generation. See workflow__qwen4_resident_cuda for placement and benchmark receipts, workflow__qwen4_gguf_prefix for memory admission, feature__qwen4_ple_layer for mixer arithmetic and feature__qwen4_tokenizer for the tokenizer.",
       "status": "active",
       "paths": [
         "candle-transformers/src/models/qwen4/gguf_generation.rs",
@@ -1587,6 +1587,8 @@
         "candle-transformers/src/models/qwen4/gguf_text.rs",
         "candle-transformers/src/models/qwen4/serial.rs",
         "candle-examples/examples/qwen4/main.rs",
+        "candle-examples/examples/qwen4/requests.rs",
+        "candle-transformers/src/models/qwen4/gguf_prefix.rs",
         "docs/qwen4/GGUF_CPU_REPLAY.md"
       ]
     },
@@ -1629,11 +1631,10 @@
       ]
     },
     "workflow__qwen4_cuda_prefill": {
-      "description": "Qwen4 CUDA prefill and resident request replay. Trace GDN, Q8 and residual readbacks. Follow mix_resident and combine_resident via feature__qwen4_ple_layer. See workflow__qwen4_cuda_experts for routing and batched IQ, workflow__qwen4_gguf_text for chunk sizes and timings and workflow__qwen4_resident_cuda for placement.",
+      "description": "Qwen4 CUDA prefill and resident request replay. Trace GDN, Q8 and residual readbacks. Open feature__qwen4_gdn for the general recurrence and feature__qwen4_ple_layer for mix_resident and combine_resident. See workflow__qwen4_cuda_experts for routing and batched IQ, workflow__qwen4_gguf_text for chunk sizes and timings and workflow__qwen4_resident_cuda for placement.",
       "status": "active",
       "paths": [
         "docs/qwen4/RESIDENT_CUDA.md",
-        "candle-transformers/src/models/qwen4/gdn.rs",
         "candle-transformers/src/models/qwen4/gdn_gguf.rs",
         "candle-transformers/src/models/qwen4/gguf_hybrid.rs",
         "candle-transformers/src/models/qwen4/gguf_dense_cuda.rs",

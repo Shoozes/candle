@@ -143,6 +143,9 @@ struct Args {
     /// Replay in the same session and compare the answer and each decision's logits.
     #[arg(long)]
     verify_reset: bool,
+    /// Report the actual cache position and prefix reuse for each JSONL request.
+    #[arg(long, requires_all = ["requests_jsonl", "verify_reset"])]
+    trace_request_context: bool,
     /// Directory with the pinned layer-39 shared-down.gguf and retained.safetensors.
     #[arg(long, conflicts_with = "gguf_dir")]
     q8_shared_down_dir: Option<PathBuf>,
@@ -316,6 +319,18 @@ fn read_shared_down_package(directory: &Path) -> anyhow::Result<(Vec<u8>, Vec<u8
         read_pin(&directory.join("shared-down.gguf"), 2 * 1024 * 1024)?,
         read_pin(&directory.join("retained.safetensors"), 2 * 1024 * 1024)?,
     ))
+}
+
+fn with_fresh_request<T>(
+    position: usize,
+    index: u64,
+    run: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    anyhow::ensure!(
+        position == 0,
+        "request {index} refused: context position is {position}"
+    );
+    run()
 }
 
 fn run_generation(
@@ -685,12 +700,24 @@ fn main() -> anyhow::Result<()> {
             Session::Gguf(inner) => inner.cuda_stats(),
             _ => None,
         };
-        let first = run_generation(
-            &mut session,
-            &input,
-            limit,
-            record.as_mut().map(|(writer, _)| writer),
-        )?;
+        let position_before = session.position();
+        let first = if args.trace_request_context {
+            with_fresh_request(position_before, index, || {
+                run_generation(
+                    &mut session,
+                    &input,
+                    limit,
+                    record.as_mut().map(|(writer, _)| writer),
+                )
+            })?
+        } else {
+            run_generation(
+                &mut session,
+                &input,
+                limit,
+                record.as_mut().map(|(writer, _)| writer),
+            )?
+        };
         #[cfg(feature = "cuda")]
         let cuda_first = match &session {
             Session::Gguf(inner) => inner.cuda_stats(),
@@ -863,6 +890,15 @@ fn main() -> anyhow::Result<()> {
             break;
         };
         report["request_index"] = json!(index);
+        if args.trace_request_context {
+            report["request_context"] = json!({
+                "request_index": index,
+                "position_before": position_before,
+                "prefix_reuse_enabled": prefix.is_some(),
+                "prefix_reuse_active": reused > 0,
+                "prefix_reused_tokens": reused,
+            });
+        }
         let mut stdout = std::io::stdout().lock();
         writeln!(stdout, "{report}")?;
         stdout.flush()?;
@@ -898,6 +934,29 @@ fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_context_refuses_nonzero_before_running() -> anyhow::Result<()> {
+        let mut position = 0;
+        let mut processed = Vec::new();
+        with_fresh_request(position, 0, || {
+            processed.push(0);
+            Ok(())
+        })?;
+        // Simulate a failed reset by retaining the prior sequence position.
+        position = 7;
+        let error = with_fresh_request(position, 1, || {
+            processed.push(1);
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "request 1 refused: context position is 7"
+        );
+        assert_eq!(processed, [0]);
+        Ok(())
+    }
 
     #[test]
     fn resident_requests_are_exclusive_and_local() {

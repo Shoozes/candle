@@ -2,12 +2,26 @@
 
 ## Current boundary
 
-[Current work](TODO.md) covers answer preservation with
-[Q8_0 KV](RESIDENT_CUDA.md#experimental-q8_0-kv) and clean timing for
-[GPU routing and batched IQ](RESIDENT_CUDA.md#gpu-routing-and-batched-iq).
-The local F32 run with 1,024-row prefill and fused residuals matched
-all 91 CPU decisions and reset exactly across 12 cases. Concurrent
-GPU activity excluded its timing. Keep these options off by default.
+[Current work](TODO.md) starts with the remaining warm prefill bottleneck,
+then answer preservation with [Q8_0 KV](RESIDENT_CUDA.md#experimental-q8_0-kv).
+The [IQ read-buffer reuse](RESIDENT_CUDA.md#iq-read-buffer-reuse) is published
+at `0fe5d267`; its retained proof established copy elimination and parity.
+Repeatable loading speed remains unproven.
+The [clean resident F32 timing screen](RESIDENT_CUDA.md#clean-1024-row-timing-after-iq-buffer-reuse)
+on the 4090 passed three alternating pairs each for combined routing,
+batched IQ and fusion (42.8% prefill reduction) and for fusion alone
+(9.9%). The same binary matched all 91 CPU decisions, citations and
+resets on 12 cases. Median suite prefill was 18.222 s and decode
+33.33 tokens/s. Ten of 12 cases reached 30 tokens/s. The ten-second
+first-token target remains open. Keep these options opt-in.
+
+The local [request context diagnostic](RESIDENT_CUDA.md#request-context-diagnostic)
+has a CUDA-enabled build and model-free refusal proof. A separate Symbio
+Code benchmark verified two isolated, accepted results per resident pair,
+cutting median completion from 139.60 to 114.31 s with cleanup verified.
+Its trace-only build and product trial have separate identities. The
+benchmark is closed. The local replay build has live numerical and
+timing proof with tracing disabled.
 
 For GSQ-RCO on Windows, use the [native CLI and launcher](RESIDENT_CUDA.md).
 CPU is the default. With `--device auto`, the available VRAM determines
@@ -1545,3 +1559,5 @@ sealed execution allowance or rewrite earlier LFM/Qwen receipts.
 
 ---
 AI-edited: 2026-12-16T05:10:37-05:00 | agent=Codex/root | task=work | change=link bounded Q8 and resident CUDA results
+AI-edited: 2026-12-19T14:42:26-05:00 | agent=Codex/root | task=cleanup | change=bind current timing gate and completed isolation evidence
+AI-edited: 2026-12-19T17:29:41-05:00 | agent=Codex/root | task=resident-prefill-closeout | change=record exact six paired wins and 12-case boundary
