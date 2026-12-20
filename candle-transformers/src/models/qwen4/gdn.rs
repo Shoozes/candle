@@ -269,7 +269,23 @@ impl Layer {
         self.out.offload_dense(gpu)
     }
 
-    fn project_input(&self, input: &Tensor) -> Result<(Tensor, Tensor, Tensor, Tensor)> {
+    fn project_input(
+        &self,
+        input: &Tensor,
+        #[cfg(feature = "cuda")] resident: Option<&candle::cuda::cudarc::driver::CudaSlice<f32>>,
+    ) -> Result<(Tensor, Tensor, Tensor, Tensor)> {
+        #[cfg(feature = "cuda")]
+        if resident.is_some()
+            && !matches!(
+                &self.input,
+                InputWeights::Gguf {
+                    qkv_gate: Projection::CudaDense(_),
+                    beta_alpha: Projection::CudaDense(_),
+                }
+            )
+        {
+            bail!("qwen4 CUDA: resident GDN input requires dense projections");
+        }
         match &self.input {
             InputWeights::Split {
                 qkv,
@@ -290,7 +306,8 @@ impl Layer {
                 if let (Projection::CudaDense(qkv), Projection::CudaDense(ba)) =
                     (qkv_gate, beta_alpha)
                 {
-                    let (qkv, z, controls) = qkv.gdn_input(ba, input, self.conv_features)?;
+                    let (qkv, z, controls) =
+                        qkv.gdn_input(ba, input, self.conv_features, resident)?;
                     return Ok((
                         qkv,
                         z,
@@ -491,6 +508,44 @@ impl State<'_> {
     pub(super) fn forward_with(
         &mut self,
         input: &Tensor,
+        observe: impl FnMut(&'static str, &Tensor),
+    ) -> Result<Tensor> {
+        self.forward_impl(
+            input,
+            #[cfg(feature = "cuda")]
+            None,
+            #[cfg(feature = "cuda")]
+            false,
+            observe,
+        )
+    }
+
+    #[cfg(feature = "cuda")]
+    pub(super) fn resident_gpu(&self) -> Option<std::sync::Arc<super::gguf_hybrid::Hybrid>> {
+        match &self.layer.out {
+            Projection::CudaDense(dense)
+                if dense.gpu.options.batched_iq && dense.gpu.options.fused_residual =>
+            {
+                Some(dense.gpu.clone())
+            }
+            _ => None,
+        }
+    }
+
+    #[cfg(feature = "cuda")]
+    pub(super) fn forward_resident(
+        &mut self,
+        input: &Tensor,
+        resident: Option<&candle::cuda::cudarc::driver::CudaSlice<f32>>,
+    ) -> Result<Tensor> {
+        self.forward_impl(input, resident, true, |_, _| {})
+    }
+
+    fn forward_impl(
+        &mut self,
+        input: &Tensor,
+        #[cfg(feature = "cuda")] resident: Option<&candle::cuda::cudarc::driver::CudaSlice<f32>>,
+        #[cfg(feature = "cuda")] project_resident: bool,
         mut observe: impl FnMut(&'static str, &Tensor),
     ) -> Result<Tensor> {
         let layer = self.layer;
@@ -503,7 +558,11 @@ impl State<'_> {
         let input_rows = tokens
             .checked_add(c.conv_kernel - 1)
             .ok_or_else(shape_overflow)?;
-        let (qkv, z, beta, alpha) = layer.project_input(input)?;
+        let (qkv, z, beta, alpha) = layer.project_input(
+            input,
+            #[cfg(feature = "cuda")]
+            resident,
+        )?;
         observe("qkv", &qkv);
         observe("z", &z);
         if layer.gguf() {
@@ -515,11 +574,33 @@ impl State<'_> {
         observe("log_decay", &log_decay);
 
         let history = Tensor::cat(&[&self.conv, &qkv], 0)?;
+        #[cfg(feature = "cuda")]
+        let resident_output = match &layer.out {
+            Projection::CudaDense(dense)
+                if project_resident
+                    && layer.gguf()
+                    && matches!(c.output_gate, OutputGate::Sigmoid)
+                    && dense.is_packed() =>
+            {
+                Some(dense)
+            }
+            _ => None,
+        };
+        #[cfg(feature = "cuda")]
+        let mut conv_bad = None;
         // GGUF holds K-1 rows. The Safetensors cache also retains the preceding row.
         let conv = if layer.gguf() {
             match &layer.out {
                 #[cfg(feature = "cuda")]
-                Projection::CudaDense(dense) => dense.gpu.shortconv(&history, &layer.conv_f32)?,
+                Projection::CudaDense(dense) => {
+                    if resident_output.is_some() {
+                        let (conv, bad) = dense.gpu.shortconv_device(&history, &layer.conv_f32)?;
+                        conv_bad = Some(bad);
+                        conv
+                    } else {
+                        dense.gpu.shortconv(&history, &layer.conv_f32)?
+                    }
+                }
                 _ => gguf::shortconv(&history, &layer.conv_f32)?,
             }
         } else {
@@ -549,43 +630,72 @@ impl State<'_> {
         observe("query_f32", &q);
         observe("key_f32", &k);
         let beta = beta.to_dtype(DType::F32)?;
-        let (attention, recurrent) = if layer.gguf() {
-            match &layer.out {
-                #[cfg(feature = "cuda")]
-                Projection::CudaDense(dense) => {
-                    dense
-                        .gpu
-                        .scan(&self.recurrent, &q, &k, &v, &beta, &log_decay)?
+        #[cfg(feature = "cuda")]
+        let resident_result = if let Some(dense) = resident_output {
+            let (context, next) =
+                dense
+                    .gpu
+                    .scan_device(&self.recurrent, &q, &k, &v, &beta, &log_decay)?;
+            let gate = super::layer_math::resident_sigmoid(&z)?;
+            let bad = conv_bad
+                .as_ref()
+                .ok_or_else(|| candle::Error::msg("missing recurrent convolution status"))?;
+            let output = dense.forward_gdn_context(
+                context,
+                &gate,
+                &layer.norm,
+                c.value_width,
+                c.rms_epsilon,
+                bad,
+            )?;
+            Some((output, next))
+        } else {
+            None
+        };
+        #[cfg(not(feature = "cuda"))]
+        let resident_result: Option<(Tensor, Tensor)> = None;
+        let (output, recurrent) = if let Some(result) = resident_result {
+            result
+        } else {
+            let (attention, recurrent) = if layer.gguf() {
+                match &layer.out {
+                    #[cfg(feature = "cuda")]
+                    Projection::CudaDense(dense) => {
+                        dense
+                            .gpu
+                            .scan(&self.recurrent, &q, &k, &v, &beta, &log_decay)?
+                    }
+                    _ => gguf::scan(&self.recurrent, &q, &k, &v, &beta, &log_decay)?,
                 }
-                _ => gguf::scan(&self.recurrent, &q, &k, &v, &beta, &log_decay)?,
+            } else if layer.released_bf16 && tokens > 1 {
+                prefill::scan(&self.recurrent, &q, &k, &v, &beta, &log_decay)?
+            } else {
+                scan(
+                    &self.recurrent,
+                    &q,
+                    &k,
+                    &v,
+                    &beta,
+                    &log_decay.exp()?,
+                    cached_decode,
+                )?
+            };
+            let attention = if layer.gguf() {
+                (attention * f64::from((c.value_width as f32).sqrt().recip()))?
+            } else {
+                attention.to_dtype(layer.dtype)?
+            };
+            observe("attention", &attention);
+            let normalized = layer.gated_norm(&attention, &z)?;
+            observe("gated_norm", &normalized);
+            let output = layer
+                .out
+                .forward(&normalized.reshape((tokens, layer.value_features))?)?;
+            if layer.gguf() {
+                observe("projected", &output);
             }
-        } else if layer.released_bf16 && tokens > 1 {
-            prefill::scan(&self.recurrent, &q, &k, &v, &beta, &log_decay)?
-        } else {
-            scan(
-                &self.recurrent,
-                &q,
-                &k,
-                &v,
-                &beta,
-                &log_decay.exp()?,
-                cached_decode,
-            )?
+            (output, recurrent)
         };
-        let attention = if layer.gguf() {
-            (attention * f64::from((c.value_width as f32).sqrt().recip()))?
-        } else {
-            attention.to_dtype(layer.dtype)?
-        };
-        observe("attention", &attention);
-        let normalized = layer.gated_norm(&attention, &z)?;
-        observe("gated_norm", &normalized);
-        let output = layer
-            .out
-            .forward(&normalized.reshape((tokens, layer.value_features))?)?;
-        if layer.gguf() {
-            observe("projected", &output);
-        }
 
         let next_conv = history
             .narrow(0, tokens, self.conv.dim(0)?)?

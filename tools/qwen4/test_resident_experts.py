@@ -250,6 +250,84 @@ class ResidentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check.check_dispatch(row, None, counts)
 
+    def test_joined_experts_require_one_combined_result_per_layer(self):
+        case, cpu, row = fixture()
+        flags = check.resident_flags("iq", "candidate")
+        row["cuda"] = {"before": phase(0), "first": phase(1), "total": phase(2)}
+        for stats in row["cuda"].values():
+            stats["joined_expert_batches"] = stats["routed_batches"]
+            stats["gpu_routing_batches"] = stats["routed_batches"]
+            stats["batched_iq_projections"] = stats["routed_batches"]
+            stats["shared_gate_up_uploads"] = 0
+        counts = check.check_request(case, cpu, row, flags=flags)
+        self.assertEqual(counts["joined_expert_batches"], 120)
+        self.assertEqual(counts["shared_gate_up_uploads"], 0)
+        check.check_dispatch(row, None, counts)
+        row["cuda"]["total"]["joined_expert_batches"] -= 1
+        with self.assertRaises(ValueError):
+            check.check_dispatch(row, None, counts)
+
+    def test_resident_mixed_reuse_and_ple_compact_payload(self):
+        case, cpu, row = fixture()
+        flags = check.resident_flags("iq", "candidate") + ["--gguf-fused-residual"]
+        row["cuda"] = {"before": phase(0), "first": phase(1), "total": phase(2)}
+        for scale, stats in enumerate(row["cuda"].values()):
+            stats.update(gpu_routing_batches=120 * scale, batched_iq_projections=120 * scale,
+                         joined_expert_batches=120 * scale, shared_gate_up_uploads=0,
+                         fused_residual_batches=80 * scale, mixed_reuse_batches=40 * scale,
+                         mixed_reuse_bytes=40 * 63 * 2048 * 4 * scale,
+                         mixed_repair_upload_bytes=16 * scale,
+                         ple_bf16_convolutions=3 * scale)
+        counts = check.check_request(case, cpu, row, flags=flags)
+        self.assertEqual(counts["mixed_reuse_batches"], 40)
+        self.assertEqual(counts["ple_bf16_convolutions"], 3)
+        check.check_dispatch(row, None, counts)
+        for field in ("mixed_reuse_batches", "ple_bf16_convolutions", "mixed_repair_upload_bytes"):
+            with self.subTest(field=field):
+                corrupt = copy.deepcopy(row)
+                corrupt["cuda"]["total"][field] -= 1
+                with self.assertRaises(ValueError):
+                    check.check_dispatch(corrupt, None, counts)
+
+    def test_attention_reuse_requires_gdn_and_qsa_counts(self):
+        case, cpu, row = fixture()
+        flags = check.resident_flags("iq", "candidate") + ["--gguf-fused-residual"]
+        row["cuda"] = {"before": phase(0), "first": phase(1), "total": phase(2)}
+        for scale, stats in enumerate(row["cuda"].values()):
+            stats.update(gpu_routing_batches=120 * scale, batched_iq_projections=120 * scale,
+                         joined_expert_batches=120 * scale, shared_gate_up_uploads=0,
+                         fused_residual_batches=80 * scale, mixed_reuse_batches=40 * scale,
+                         mixed_reuse_bytes=40 * 63 * 2048 * 4 * scale,
+                         mixed_repair_upload_bytes=24 * scale, ple_bf16_convolutions=3 * scale,
+                         gdn_mixed_reuse_batches=30 * scale,
+                         gdn_mixed_reuse_bytes=30 * 63 * 2048 * 4 * scale,
+                         qsa_input_reuse_projections=120 * scale,
+                         qsa_input_reuse_bytes=40 * 65 * 2048 * 4 * scale,
+                         qsa_input_staged_batches=20 * scale,
+                         qsa_input_staged_bytes=10 * 2 * 2048 * 4 * scale,
+                         qsa_grouped_readbacks=30 * scale,
+                         qsa_gate_overlap_batches=30 * scale,
+                         qsa_resident_output_batches=30 * scale,
+                         qsa_context_readback_avoided_bytes=10 * 65 * 4096 * 4 * scale,
+                         gdn_resident_output_batches=90 * scale,
+                         gdn_status_merged_batches=90 * scale,
+                         gdn_scan_readback_avoided_bytes=30 * 65 * 4096 * 4 * scale,
+                         gdn_norm_upload_bytes=90 * 128 * 4 * scale,
+                         parallel_sparse_repair_records=512 * scale)
+        counts = check.check_request(case, cpu, row, flags=flags)
+        check.check_dispatch(row, None, counts)
+        for field in ("gdn_mixed_reuse_batches", "qsa_input_reuse_projections", "qsa_input_staged_bytes",
+                      "qsa_grouped_readbacks", "qsa_gate_overlap_batches",
+                      "qsa_resident_output_batches", "qsa_context_readback_avoided_bytes",
+                      "gdn_resident_output_batches", "gdn_status_merged_batches",
+                      "gdn_scan_readback_avoided_bytes", "gdn_norm_upload_bytes",
+                      "parallel_sparse_repair_records"):
+            with self.subTest(field=field):
+                invalid = copy.deepcopy(row)
+                invalid["cuda"]["total"][field] -= 1
+                with self.assertRaises(ValueError):
+                    check.check_dispatch(invalid, None, counts)
+
     def test_chunking_counts_attention_pages_and_skips_short_iq_tails(self):
         case, cpu, row = fixture()
         flags = check.resident_flags("chunk128", "candidate")

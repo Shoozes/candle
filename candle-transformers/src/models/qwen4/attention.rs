@@ -284,6 +284,76 @@ impl State<'_> {
         hidden: &Tensor,
         cos: &Tensor,
         sin: &Tensor,
+        observe: impl FnMut(&'static str, &Tensor) -> Result<()>,
+    ) -> Result<Tensor> {
+        self.forward_impl(
+            hidden,
+            cos,
+            sin,
+            #[cfg(feature = "cuda")]
+            None,
+            #[cfg(feature = "cuda")]
+            false,
+            observe,
+        )
+    }
+
+    #[cfg(feature = "cuda")]
+    pub(super) fn resident_gpu(&self) -> Option<std::sync::Arc<super::gguf_hybrid::Hybrid>> {
+        match &self.layer.query_gate {
+            Projection::CudaDense(dense)
+                if dense.gpu.options.batched_iq && dense.gpu.options.fused_residual =>
+            {
+                Some(dense.gpu.clone())
+            }
+            _ => None,
+        }
+    }
+
+    #[cfg(feature = "cuda")]
+    pub(super) fn forward_resident(
+        &mut self,
+        hidden: &Tensor,
+        cos: &Tensor,
+        sin: &Tensor,
+        resident: Option<&candle::cuda::cudarc::driver::CudaSlice<f32>>,
+        project_resident: bool,
+        observe: impl FnMut(&'static str, &Tensor) -> Result<()>,
+    ) -> Result<Tensor> {
+        let (
+            Projection::CudaDense(query),
+            Projection::CudaDense(key),
+            Projection::CudaDense(value),
+        ) = (&self.layer.query_gate, &self.layer.key, &self.layer.value)
+        else {
+            bail!("qwen4 CUDA: resident QSA requires dense projections");
+        };
+        let (query, key, value) = (query.clone(), key.clone(), value.clone());
+        let index = self.indexer.dense_projection()?.clone();
+        query.with_qsa_input(hidden, resident, |input| {
+            let projections = query.qsa_group(
+                [index.as_ref(), query.as_ref(), key.as_ref(), value.as_ref()],
+                hidden,
+                input,
+            )?;
+            self.forward_impl(
+                hidden,
+                cos,
+                sin,
+                Some(&projections),
+                project_resident,
+                observe,
+            )
+        })
+    }
+
+    fn forward_impl(
+        &mut self,
+        hidden: &Tensor,
+        cos: &Tensor,
+        sin: &Tensor,
+        #[cfg(feature = "cuda")] grouped: Option<&[Tensor; 4]>,
+        #[cfg(feature = "cuda")] project_resident: bool,
         mut observe: impl FnMut(&'static str, &Tensor) -> Result<()>,
     ) -> Result<Tensor> {
         let layer = self.layer;
@@ -293,26 +363,42 @@ impl State<'_> {
 
         // Work against tentative index and KV states until output projection succeeds.
         let mut next_indexer = self.indexer.clone();
+        #[cfg(feature = "cuda")]
+        let ids = if let Some(grouped) = grouped {
+            next_indexer.forward_preprojected(hidden, cos, sin, &grouped[0])?
+        } else {
+            next_indexer.forward(hidden, cos, sin)?
+        };
+        #[cfg(not(feature = "cuda"))]
         let ids = next_indexer.forward(hidden, cos, sin)?;
         observe("selected_ids", &ids)?;
-        let qg = layer.query_gate.forward(hidden)?;
+        let project = |_index: usize, projection: &Projection| {
+            #[cfg(feature = "cuda")]
+            if let Some(grouped) = grouped {
+                return Ok(grouped[_index].clone());
+            }
+            projection.forward(hidden)
+        };
+        let normalize = |norm: &GroupedRmsNorm, input: &Tensor| {
+            #[cfg(feature = "cuda")]
+            if grouped.is_some() {
+                return norm.forward_resident_cpu(input);
+            }
+            norm.forward(input)
+        };
+        let qg = project(1, &layer.query_gate)?;
         observe("query_gate", &qg)?;
         let qg = qg.reshape((n, c.query_heads, c.head_width * 2))?;
         let query = qg.narrow(2, 0, c.head_width)?.reshape(((), c.head_width))?;
         let gate = qg
             .narrow(2, c.head_width, c.head_width)?
             .reshape((n, layer.query_width))?;
-        let query = layer
-            .query_norm
-            .forward(&query)?
-            .reshape((n, c.query_heads, c.head_width))?;
-        let key = layer.key.forward(hidden)?;
+        let query =
+            normalize(&layer.query_norm, &query)?.reshape((n, c.query_heads, c.head_width))?;
+        let key = project(2, &layer.key)?;
         observe("key_raw", &key)?;
         let key = key.reshape(((), c.head_width))?;
-        let key = layer
-            .key_norm
-            .forward(&key)?
-            .reshape((n, c.kv_heads, c.head_width))?;
+        let key = normalize(&layer.key_norm, &key)?.reshape((n, c.kv_heads, c.head_width))?;
         observe("query_norm", &query)?;
         observe("key_norm", &key)?;
         let (query, key) = if layer.gguf {
@@ -328,10 +414,7 @@ impl State<'_> {
                 qsa::rotate(&key, &cos, &sin, c.indexer.rotary_width)?,
             )
         };
-        let value = layer
-            .value
-            .forward(hidden)?
-            .reshape((n, c.kv_heads, c.head_width))?;
+        let value = project(3, &layer.value)?.reshape((n, c.kv_heads, c.head_width))?;
         let mut next_kv = match &self.kv {
             Some(Kv::Paged(history)) => {
                 Kv::Paged(paged::Pages::append(Some(history), &key, &value)?)
@@ -360,18 +443,62 @@ impl State<'_> {
             observe("keys", key)?;
             observe("values", value)?;
         }
-        let context = match (&layer.query_gate, &mut next_kv) {
+        #[cfg(feature = "cuda")]
+        if project_resident && grouped.is_some() {
+            if let (Projection::CudaDense(query_weight), Projection::CudaDense(output_weight)) =
+                (&layer.query_gate, &layer.output)
+            {
+                if output_weight.is_packed() {
+                    let gpu = &query_weight.gpu;
+                    let output = match &mut next_kv {
+                        Kv::Paged(pages) => Some(pages.attend_projected(
+                            gpu,
+                            &query,
+                            &ids,
+                            past,
+                            &gate,
+                            output_weight,
+                        )?),
+                        Kv::Half(pages) => Some(pages.attend_projected(
+                            gpu,
+                            &query,
+                            &ids,
+                            past,
+                            &gate,
+                            output_weight,
+                        )?),
+                        Kv::Q8(pages) => Some(pages.attend_projected(
+                            gpu,
+                            &query,
+                            &ids,
+                            past,
+                            &gate,
+                            output_weight,
+                        )?),
+                        Kv::Dense { .. } => None,
+                    };
+                    if let Some(output) = output {
+                        self.kv = Some(next_kv);
+                        self.indexer = next_indexer;
+                        return Ok(output);
+                    }
+                }
+            }
+        }
+        #[cfg(feature = "cuda")]
+        let overlapped_gate = grouped.is_some().then_some(&gate);
+        let (context, prepared_gate) = match (&layer.query_gate, &mut next_kv) {
             #[cfg(feature = "cuda")]
             (Projection::CudaDense(dense), Kv::Paged(pages)) => {
-                pages.attend_cuda(&dense.gpu, &query, &ids, past)?
+                pages.attend_cuda(&dense.gpu, &query, &ids, past, overlapped_gate)?
             }
             #[cfg(feature = "cuda")]
             (Projection::CudaDense(dense), Kv::Half(pages)) => {
-                pages.attend_cuda(&dense.gpu, &query, &ids, past)?
+                pages.attend_cuda(&dense.gpu, &query, &ids, past, overlapped_gate)?
             }
             #[cfg(feature = "cuda")]
             (Projection::CudaDense(dense), Kv::Q8(pages)) => {
-                pages.attend_cuda(&dense.gpu, &query, &ids, past)?
+                pages.attend_cuda(&dense.gpu, &query, &ids, past, overlapped_gate)?
             }
             _ => {
                 let mut context = Vec::new();
@@ -386,11 +513,15 @@ impl State<'_> {
                         &mut gathered,
                     )?);
                 }
-                Tensor::stack(&context, 0)?
+                (Tensor::stack(&context, 0)?, None)
             }
         };
         observe("context", &context)?;
-        let context = context.mul(&sigmoid(&gate)?)?;
+        let gate = match prepared_gate {
+            Some(value) => value,
+            None => sigmoid(&gate)?,
+        };
+        let context = context.mul(&gate)?;
         observe("gated", &context)?;
         let output = layer.output.forward(&context)?;
         self.kv = Some(next_kv);

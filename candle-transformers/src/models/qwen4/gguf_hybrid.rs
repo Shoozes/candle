@@ -64,6 +64,37 @@ pub struct CudaStats {
     pub streamed_weight_bytes: u64,
     pub shared_projections: u64,
     pub shared_gate_up_uploads: u64,
+    /// Shared projections consume the live routed input and return one sum.
+    pub joined_expert_batches: u64,
+    /// Fused residual results reused by the resident FFN on the same stream.
+    pub mixed_reuse_batches: u64,
+    pub mixed_reuse_bytes: u64,
+    pub mixed_repair_upload_bytes: u64,
+    /// Sparse host-expf corrections evaluated by independent parallel columns.
+    pub parallel_sparse_repair_records: u64,
+    /// GDN input projections consuming the live fused attention mix.
+    pub gdn_mixed_reuse_batches: u64,
+    pub gdn_mixed_reuse_bytes: u64,
+    /// Resident GDN scan/gate/projection with merged convolution status.
+    pub gdn_resident_output_batches: u64,
+    pub gdn_scan_readback_avoided_bytes: u64,
+    pub gdn_norm_upload_bytes: u64,
+    pub gdn_status_merged_batches: u64,
+    /// QSA index/query/key/value projection-local uploads avoided.
+    pub qsa_input_reuse_projections: u64,
+    pub qsa_input_reuse_bytes: u64,
+    /// A single shared upload when the QSA mix is only on the host.
+    pub qsa_input_staged_batches: u64,
+    pub qsa_input_staged_bytes: u64,
+    /// Four QSA input projections sharing one device readback.
+    pub qsa_grouped_readbacks: u64,
+    /// Host QSA gates computed after attention submission, before readback.
+    pub qsa_gate_overlap_batches: u64,
+    /// Gated context projected on the device without intermediate readback.
+    pub qsa_resident_output_batches: u64,
+    pub qsa_context_readback_avoided_bytes: u64,
+    /// PLE convolution uploads of already rounded BF16 samples.
+    pub ple_bf16_convolutions: u64,
     pub q8_heads: u64,
     pub q6_heads: u64,
     pub hashes: u64,
@@ -428,14 +459,40 @@ impl Hybrid {
         let c = u32::try_from(channels)?;
         let k = u32::try_from(kernel)?;
         let d = u32::try_from(dilation)?;
-        let samples = dev.clone_htod(&input.squeeze(0)?.t()?.flatten_all()?.to_vec1::<f32>()?)?;
+        let rows = input.squeeze(0)?.t()?.flatten_all()?;
+        let (samples, compact, name, sample_bytes) = match input.dtype() {
+            DType::F32 => (
+                Some(dev.clone_htod(&rows.to_vec1::<f32>()?)?),
+                None,
+                "qwen4_conv",
+                4,
+            ),
+            DType::BF16 => {
+                let bits: Vec<_> = rows
+                    .to_vec1::<half::bf16>()?
+                    .into_iter()
+                    .map(half::bf16::to_bits)
+                    .collect();
+                (None, Some(dev.clone_htod(&bits)?), "qwen4_conv_bf16", 2)
+            }
+            _ => bail!("qwen4 CUDA: invalid PLE sample dtype"),
+        };
         let taps = dev.clone_htod(&weights.flatten_all()?.to_vec1::<f32>()?)?;
         let mut output = dev.alloc_zeros::<f32>(total as usize)?;
-        let f = dev.get_or_load_func("qwen4_conv", &kernels::QWEN4)?;
+        let f = dev.get_or_load_func(name, &kernels::QWEN4)?;
+        let mut launch = f.builder();
+        match (&samples, &compact) {
+            (Some(samples), None) => {
+                launch.arg(samples);
+            }
+            (None, Some(samples)) => {
+                launch.arg(samples);
+            }
+            _ => bail!("qwen4 CUDA: invalid PLE sample storage"),
+        }
         // The final tap addresses the final complete channel row.
         unsafe {
-            f.builder()
-                .arg(&samples)
+            launch
                 .arg(&taps)
                 .arg(&mut output)
                 .arg(&total)
@@ -448,7 +505,8 @@ impl Hybrid {
         let out = Tensor::from_vec(dev.clone_dtoh(&output)?, (count, channels), &Device::Cpu)?;
         self.update(|s| {
             s.convolutions += 1;
-            s.upload_bytes += ((samples.len() + taps.len()) * 4) as u64;
+            s.ple_bf16_convolutions += u64::from(compact.is_some());
+            s.upload_bytes += (rows.elem_count() * sample_bytes + taps.len() * 4) as u64;
             s.download_bytes += u64::from(total) * 4;
         });
         out.t()?.unsqueeze(0)

@@ -2,20 +2,22 @@
 
 See [status](STATUS.md) for completed work. Keep F32 as the default.
 
-## 1. Profile and reduce the remaining warm CUDA prefill time
+## 1. Qualify resident timing and reduce remaining host transfers
 
 Use `workflow__qwen4_cuda_prefill` and the
-[verified 1,024-row F32 control](RESIDENT_CUDA.md#clean-1024-row-timing-after-iq-buffer-reuse).
-Bind the same runtime and frozen 5,048-token code case. Attribute the
-remaining 18.6 s to kernel, transfer and host wait time; select one
-measured bottleneck. Keep the 20 GiB Job, 2 GiB VRAM reserve, prefix reuse
-off and exact CPU decision/reset checks. Require three clean alternating
-wins before the 12-case replay. Target under 10 s warm first-token time
-and at least 30 tokens/s per case. Report cold latency separately; the
-[cold authentication profile](D:/Compact_Evidence/candle/runs/qwen4-cold-profile-20261217-0456/receipt.json)
-already exceeds ten seconds. Preserve its integrity checks.
-Repeat 32K and 64K before changing defaults. If a screen loses, retain
-the measurements and select the next measured bottleneck.
+[resident GDN proof](RESIDENT_CUDA.md#device-resident-gdn-scan-and-gated-output-projection).
+Obtain a clean comparison and reprofile the exact resident candidate.
+Measure remaining residual normalization, combination and GDN input
+readback. Screen the dominant measured path while preserving ordered
+rounding, finite refusal, full traces and transactional caches. Bind the
+static GDN norm to resident placement if its measured traffic warrants it.
+
+Require three clean alternating wins before promoting a repeatable speed
+claim. Verify exact CPU decisions, answers, citations and reset across
+all 12 frozen cases, targeting under 10 s warm first token and at least
+30 tokens/s per case. Keep the 20 GiB Job, 2 GiB VRAM reserve, prefix
+reuse off and separate authentication. Replay 32K and 64K before changing
+defaults. Preserve failed timing screens at their original proof limits.
 
 ## 2. Qualify Q8_0 KV answer quality
 
@@ -80,3 +82,9 @@ with both encoder error propagations present.
 ---
 AI-edited: 2026-12-19T14:41:25-05:00 | agent=Codex/root | task=cleanup | change=order F32 timing before KV quality and consolidate independent work
 AI-edited: 2026-12-19T17:29:41-05:00 | agent=Codex/root | task=resident-prefill-closeout | change=record exact six paired wins and 12-case boundary
+AI-edited: 2026-12-19T18:42:29-05:00 | agent=Codex/root | task=cuda-dense-prefill | change=record profile, three timing wins and separate suite numerical proof
+AI-edited: 2026-12-19T19:25:25-05:00 | agent=Codex/root | task=qwen4-joined-experts | change=record scoped transfer and parity proof
+AI-edited: 2026-12-19T20:02:58-05:00 | agent=Codex/root | task=qwen4-residual-waits | change=record workspace reuse, packed PLE and exact replay
+AI-edited: 2026-12-19T20:27:59-05:00 | agent=Codex/root | task=qwen4-attention-reuse | change=record exact GPU GDN/QSA input handoff and replay proof
+AI-edited: 2026-12-19T21:18:25-05:00 | agent=Codex/root | task=qwen4-host-waits | change=retain Nsight attribution, grouped readback and exact RMS proof
+AI-edited: 2026-12-20T01:18:56-05:00 | agent=Codex/root | task=resident-cuda-publication | change=scope verified CUDA progress, tighten GDN geometry and trim outstanding work

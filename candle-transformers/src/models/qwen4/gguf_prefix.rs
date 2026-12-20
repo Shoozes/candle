@@ -518,7 +518,7 @@ impl<'a> State<'a> {
 
     /// Return the wide residual at the end of this prefix and commit its causal states together.
     pub fn forward(&mut self, tokens: &[u32]) -> Result<Tensor> {
-        self.forward_observed(tokens, |_, _, _| {})
+        self.forward_through(tokens, false, |_, _, _| {}, Ok)
     }
 
     #[cfg(test)]
@@ -534,17 +534,19 @@ impl<'a> State<'a> {
         })
     }
 
+    #[cfg(test)]
     fn forward_observed(
         &mut self,
         tokens: &[u32],
         observe: impl FnMut(usize, &'static str, &Tensor),
     ) -> Result<Tensor> {
-        self.forward_through(tokens, observe, Ok)
+        self.forward_through(tokens, true, observe, Ok)
     }
 
     pub(super) fn forward_through<T>(
         &mut self,
         tokens: &[u32],
+        trace_attention: bool,
         mut observe: impl FnMut(usize, &'static str, &Tensor),
         finish: impl FnOnce(Tensor) -> Result<T>,
     ) -> Result<T> {
@@ -573,6 +575,7 @@ impl<'a> State<'a> {
                     let layer = index + 1;
                     let attention = match state {
                         MixerState::Recurrent(state) => state.forward(&output)?,
+                        MixerState::Qsa(state) if !trace_attention => state.forward(&output)?,
                         MixerState::Qsa(state) => state.forward_with(&output, |stage, value| {
                             observe(layer, stage, value);
                             Ok(())

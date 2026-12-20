@@ -717,16 +717,26 @@ impl Session<'_> {
         tokens: &[u32],
         observe: impl FnOnce(&Tensor) -> Result<()>,
     ) -> Result<Tensor> {
-        self.forward_observed(tokens, |_, _, _| {}, |mixed, _| observe(mixed))
+        self.with_output(
+            tokens,
+            false,
+            |_, _, _| {},
+            |output, mixed, stats| {
+                let logits = stats.project(output, mixed)?;
+                observe(mixed)?;
+                Ok(logits)
+            },
+        )
     }
 
+    #[cfg(test)]
     fn forward_observed(
         &mut self,
         tokens: &[u32],
         observe_layer: impl FnMut(usize, &'static str, &Tensor),
         observe_head: impl FnOnce(&Tensor, &Tensor) -> Result<()>,
     ) -> Result<Tensor> {
-        self.with_output(tokens, observe_layer, |output, mixed, stats| {
+        self.with_output(tokens, true, observe_layer, |output, mixed, stats| {
             let logits = stats.project(output, mixed)?;
             observe_head(mixed, &logits)?;
             Ok(logits)
@@ -736,17 +746,18 @@ impl Session<'_> {
     fn with_output<T>(
         &mut self,
         tokens: &[u32],
+        trace_attention: bool,
         observe_layer: impl FnMut(usize, &'static str, &Tensor),
         finish: impl FnOnce(&Projection, &Tensor, &mut OutputProjectionStats) -> Result<T>,
     ) -> Result<T> {
         let head = self.head;
         let mut stats = self.projections;
-        let result = self
-            .decoder
-            .forward_through(tokens, observe_layer, |residual| {
-                let mixed = head.mixer.mix(&residual)?.mixed;
-                finish(&head.output, &mixed, &mut stats)
-            })?;
+        let result =
+            self.decoder
+                .forward_through(tokens, trace_attention, observe_layer, |residual| {
+                    let mixed = head.mixer.mix(&residual)?.mixed;
+                    finish(&head.output, &mixed, &mut stats)
+                })?;
         self.projections = stats;
         Ok(result)
     }

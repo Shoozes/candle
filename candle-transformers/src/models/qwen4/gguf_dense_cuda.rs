@@ -3,8 +3,8 @@
 //! dequantization or change to generic Candle quantized dispatch.
 
 use super::{
-    kernels, routed, scratch, stage_input, Arc, CudaView, GgmlDType, Hybrid, LaunchConfig,
-    Projection, PushKernelArg, QMatMul,
+    kernels, routed, scratch, stage_input, Arc, CudaView, CudaViewMut, GgmlDType, Hybrid,
+    LaunchConfig, Projection, PushKernelArg, QMatMul,
 };
 use candle::cuda::cudarc::driver::CudaSlice;
 use candle::{bail, Device, Error, Result, Tensor};
@@ -92,18 +92,28 @@ impl Dense {
         &self,
         input: &Tensor,
         slot: &'a mut Option<CudaSlice<f32>>,
+        resident: Option<&'a CudaSlice<f32>>,
     ) -> Result<(usize, CudaView<'a, f32>)> {
         let (batch, width) = input.dims2()?;
         if !input.device().is_cpu()
+            || input.dtype() != candle::DType::F32
             || width != self.width as usize
             || !(1..=super::super::gguf_text::MAX_CUDA_PREFILL).contains(&batch)
         {
             bail!("qwen4 CUDA: invalid dense projection input")
         }
-        Ok((
-            batch,
-            stage_input(slot, self.gpu.device.as_cuda_device()?, input)?,
-        ))
+        let dev = self.gpu.device.as_cuda_device()?;
+        let x = if let Some(resident) = resident {
+            if resident.len() < input.elem_count()
+                || !Arc::ptr_eq(resident.stream(), &dev.cuda_stream())
+            {
+                bail!("qwen4 CUDA: incompatible resident dense input");
+            }
+            resident.slice(..input.elem_count())
+        } else {
+            stage_input(slot, dev, input)?
+        };
+        Ok((batch, x))
     }
 
     fn project<'a>(
@@ -118,19 +128,43 @@ impl Dense {
             .checked_mul(self.rows as usize)
             .ok_or_else(|| Error::msg("qwen4 CUDA: dense staging overflow"))?;
         let out = super::ensure(output, dev, count)?;
-        let mut dst = out.slice_mut(..count);
-        let (name, stride, tile) = match self.format {
-            Format::Packed(name, _) => (name, self.width / 256, 32),
-            Format::Bf16 => ("qwen4_bf16", self.width, 8),
-            Format::Router => ("qwen4_router", self.width, 8),
+        let encoded = if matches!(self.format, Format::Packed(..)) {
+            Some(routed::encode(dev, x, encoded_slot)?)
+        } else {
+            None
+        };
+        self.project_into(x, batch, encoded.as_ref(), &mut out.slice_mut(..count))?;
+        Ok(out.slice(..count))
+    }
+
+    fn project_into(
+        &self,
+        x: &CudaView<'_, f32>,
+        batch: usize,
+        encoded: Option<&CudaView<'_, u8>>,
+        dst: &mut CudaViewMut<'_, f32>,
+    ) -> Result<()> {
+        let dev = self.gpu.device.as_cuda_device()?;
+        if batch.checked_mul(self.rows as usize) != Some(dst.len()) {
+            bail!("qwen4 CUDA: invalid dense output view");
+        }
+        // Reuse packed weight decoding across four independent prompt columns.
+        // Keep the existing kernels for decode, incomplete tiles and Q6_K.
+        let tiled = self.gpu.options.batched_iq && batch >= 8 && batch.is_multiple_of(4);
+        let (name, stride, rows_per_block, columns, threads) = match self.format {
+            Format::Packed(_, 144) if tiled => ("qwen4_q4_k_tile4", self.width / 256, 16, 4, 128),
+            Format::Packed(_, 176) if tiled => ("qwen4_q5_k_tile4", self.width / 256, 16, 4, 128),
+            Format::Packed(_, 136) if tiled => ("qwen4_iq4_xs_tile4", self.width / 256, 16, 4, 128),
+            Format::Packed(name, _) => (name, self.width / 256, 32, 1, 256),
+            Format::Bf16 => ("qwen4_bf16", self.width, 8, 1, 256),
+            Format::Router => ("qwen4_router", self.width, 8, 1, 256),
         };
         let kernel = dev.get_or_load_func(name, &kernels::QWEN4)?;
-        let encoded;
         let mut builder = kernel.builder();
         builder.arg(&self.data);
         if matches!(self.format, Format::Packed(..)) {
-            encoded = routed::encode(dev, x, encoded_slot)?;
-            builder.arg(&encoded);
+            builder
+                .arg(encoded.ok_or_else(|| Error::msg("qwen4 CUDA: missing packed activation"))?);
         } else {
             builder.arg(x);
         }
@@ -138,18 +172,22 @@ impl Dense {
         // per row. Launch and consume these buffers on the same stream.
         unsafe {
             builder
-                .arg(&mut dst)
+                .arg(dst)
                 .arg(&stride)
                 .arg(&self.rows)
                 .launch(LaunchConfig {
-                    grid_dim: (self.rows.div_ceil(tile), batch as u32, 1),
-                    block_dim: (256, 1, 1),
+                    grid_dim: (
+                        self.rows.div_ceil(rows_per_block),
+                        batch as u32 / columns,
+                        1,
+                    ),
+                    block_dim: (threads, 1, 1),
                     shared_mem_bytes: 0,
                 })
                 .map_err(Error::wrap)?;
         }
 
-        Ok(out.slice(..count))
+        Ok(())
     }
 
     /// Consume the expert input already on this stream. No host logits, IDs
@@ -205,6 +243,7 @@ impl Dense {
         controls: &Self,
         input: &Tensor,
         channels: usize,
+        resident: Option<&CudaSlice<f32>>,
     ) -> Result<(Tensor, Tensor, Tensor)> {
         if !Arc::ptr_eq(&self.gpu, &controls.gpu)
             || self.width != controls.width
@@ -227,7 +266,7 @@ impl Dense {
             controls: params_slot,
             host: host_slot,
         } = &mut *workspace;
-        let (batch, x) = self.input(input, slot)?;
+        let (batch, x) = self.input(input, slot, resident)?;
         let dev = self.gpu.device.as_cuda_device()?;
         let gate_width = self.rows as usize - channels;
         let count = batch
@@ -263,7 +302,13 @@ impl Dense {
         let ba = values.split_off(gates);
         self.gpu.update(|s| {
             s.dense_projections += 2;
-            s.upload_bytes += 4 * x.len() as u64;
+            let bytes = 4 * x.len() as u64;
+            if resident.is_some() {
+                s.gdn_mixed_reuse_batches += 1;
+                s.gdn_mixed_reuse_bytes += bytes;
+            } else {
+                s.upload_bytes += bytes;
+            }
             s.download_bytes += 4 * host.len() as u64;
         });
         let qkv = Tensor::from_storage(
@@ -279,7 +324,240 @@ impl Dense {
         ))
     }
 
-    pub(crate) fn forward(&self, input: &Tensor) -> Result<Tensor> {
+    /// Stage once for all QSA input projections, including cached decode.
+    /// The workspace moves out under the lock so each projection can acquire
+    /// the lock independently. It returns only after successful consumption.
+    pub(crate) fn with_qsa_input<T>(
+        &self,
+        input: &Tensor,
+        resident: Option<&CudaSlice<f32>>,
+        consume: impl FnOnce(&CudaSlice<f32>) -> Result<T>,
+    ) -> Result<T> {
+        if let Some(resident) = resident {
+            return consume(resident);
+        }
+        let staged = {
+            let mut workspace = self
+                .gpu
+                .dense
+                .lock()
+                .map_err(|_| Error::msg("qwen4 CUDA: unavailable dense workspace"))?;
+            self.input(input, &mut workspace.input, None)?;
+            workspace
+                .input
+                .take()
+                .ok_or_else(|| Error::msg("qwen4 CUDA: missing QSA input"))?
+        };
+        let bytes = input.elem_count() as u64 * 4;
+        self.gpu.update(|s| {
+            s.qsa_input_staged_batches += 1;
+            s.qsa_input_staged_bytes += bytes;
+            s.upload_bytes += bytes;
+        });
+        let result = consume(&staged)?;
+        let mut workspace = self
+            .gpu
+            .dense
+            .lock()
+            .map_err(|_| Error::msg("qwen4 CUDA: unavailable dense workspace"))?;
+        if workspace
+            .input
+            .as_ref()
+            .is_none_or(|old| old.len() < staged.len())
+        {
+            workspace.input = Some(staged);
+        }
+        Ok(result)
+    }
+
+    /// All four attention projections consume the same exact input. Pack
+    /// Q8_K once, write disjoint output ranges and read them back together.
+    pub(crate) fn qsa_group(
+        &self,
+        matrices: [&Self; 4],
+        input: &Tensor,
+        resident: &CudaSlice<f32>,
+    ) -> Result<[Tensor; 4]> {
+        if !matches!(matrices[0].format, Format::Bf16)
+            || matrices[1..]
+                .iter()
+                .any(|m| matches!(m.format, Format::Router))
+            || matrices
+                .iter()
+                .any(|m| m.width != self.width || !Arc::ptr_eq(&m.gpu, &self.gpu))
+        {
+            bail!("qwen4 CUDA: incompatible grouped QSA projections");
+        }
+        let mut workspace = self
+            .gpu
+            .dense
+            .lock()
+            .map_err(|_| Error::msg("qwen4 CUDA: unavailable dense workspace"))?;
+        let Buffers {
+            input: slot,
+            encoded,
+            host,
+            ..
+        } = &mut *workspace;
+        let (batch, x) = self.input(input, slot, Some(resident))?;
+        let dev = self.gpu.device.as_cuda_device()?;
+        let sizes = matrices.map(|m| batch.checked_mul(m.rows as usize));
+        let [Some(a), Some(b), Some(c), Some(d)] = sizes else {
+            bail!("qwen4 CUDA: grouped QSA output overflow");
+        };
+        let ab = a
+            .checked_add(b)
+            .ok_or_else(|| Error::msg("qwen4 CUDA: grouped QSA output overflow"))?;
+        let abc = ab
+            .checked_add(c)
+            .ok_or_else(|| Error::msg("qwen4 CUDA: grouped QSA output overflow"))?;
+        let total = abc
+            .checked_add(d)
+            .ok_or_else(|| Error::msg("qwen4 CUDA: grouped QSA output overflow"))?;
+        let mut result = scratch(host, dev, total)?;
+        let packed = if matrices
+            .iter()
+            .any(|m| matches!(m.format, Format::Packed(..)))
+        {
+            Some(routed::encode(dev, &x, encoded)?)
+        } else {
+            None
+        };
+        for (matrix, range) in matrices.into_iter().zip([0..a, a..ab, ab..abc, abc..total]) {
+            matrix.project_into(&x, batch, packed.as_ref(), &mut result.slice_mut(range))?;
+        }
+        let mut values = dev.clone_dtoh(&result.as_view())?;
+        if values.iter().any(|v| !v.is_finite()) {
+            bail!("qwen4 CUDA: nonfinite grouped QSA result");
+        }
+        let value = values.split_off(abc);
+        let key = values.split_off(ab);
+        let query_gate = values.split_off(a);
+        self.gpu.update(|s| {
+            s.dense_projections += 4;
+            s.qsa_input_reuse_projections += 4;
+            s.qsa_input_reuse_bytes += 16 * x.len() as u64;
+            s.qsa_grouped_readbacks += 1;
+            s.download_bytes += total as u64 * 4;
+        });
+        Ok([
+            Tensor::from_vec(values, (batch, a / batch), &Device::Cpu)?,
+            Tensor::from_vec(query_gate, (batch, b / batch), &Device::Cpu)?,
+            Tensor::from_vec(key, (batch, c / batch), &Device::Cpu)?,
+            Tensor::from_vec(value, (batch, d / batch), &Device::Cpu)?,
+        ])
+    }
+
+    /// Consume the attention result directly, with the exact host sigmoid.
+    /// The last F32 slot is a device status word, read with the projected rows.
+    pub(crate) fn forward_qsa_context(
+        &self,
+        context: CudaSlice<f32>,
+        gate: &Tensor,
+    ) -> Result<Tensor> {
+        let len = u32::try_from(context.len())?;
+        let result = self.forward_gated_context(context, gate, |context, gate, status| {
+            let dev = self.gpu.device.as_cuda_device()?;
+            let kernel = dev.get_or_load_func("qwen4_qsa_gate", &kernels::QWEN4)?;
+            unsafe {
+                kernel
+                    .builder()
+                    .arg(context)
+                    .arg(gate)
+                    .arg(&len)
+                    .arg(status)
+                    .launch(LaunchConfig::for_num_elems(len))
+                    .map_err(Error::wrap)?;
+            }
+            Ok(())
+        })?;
+        self.gpu.update(|s| {
+            s.qsa_resident_output_batches += 1;
+            s.qsa_context_readback_avoided_bytes += u64::from(len) * 4;
+        });
+        Ok(result)
+    }
+
+    pub(crate) fn forward_gdn_context(
+        &self,
+        context: CudaSlice<f32>,
+        gate: &Tensor,
+        norm: &Tensor,
+        width: usize,
+        epsilon: f32,
+        conv_bad: &CudaSlice<u32>,
+    ) -> Result<Tensor> {
+        let dev = self.gpu.device.as_cuda_device()?;
+        if !(32..=128).contains(&width)
+            || !width.is_multiple_of(32)
+            || norm.dims() != [width]
+            || !(self.width as usize).is_multiple_of(width)
+            || !context.len().is_multiple_of(width)
+            || conv_bad.len() != 1
+            || !Arc::ptr_eq(conv_bad.stream(), &dev.cuda_stream())
+            || !epsilon.is_finite()
+            || epsilon < 0.0
+        {
+            bail!("qwen4 CUDA: invalid resident GDN gate geometry")
+        }
+        let len = u32::try_from(context.len())?;
+        let rows = len / width as u32;
+        let weights = norm.to_vec1::<f32>()?;
+        let scale = (width as f32).sqrt().recip();
+        let reciprocal = 1.0 / width as f64;
+        let width = u32::try_from(width)?;
+        let result = self.forward_gated_context(context, gate, |context, gate, status| {
+            let weights = dev.clone_htod(&weights)?;
+            let kernel = dev.get_or_load_func("qwen4_gdn_output_gate", &kernels::QWEN4)?;
+            unsafe {
+                kernel
+                    .builder()
+                    .arg(context)
+                    .arg(gate)
+                    .arg(&weights)
+                    .arg(conv_bad)
+                    .arg(&rows)
+                    .arg(&width)
+                    .arg(&scale)
+                    .arg(&epsilon)
+                    .arg(&reciprocal)
+                    .arg(status)
+                    .launch(LaunchConfig {
+                        grid_dim: (rows.div_ceil(8), 1, 1),
+                        block_dim: (256, 1, 1),
+                        shared_mem_bytes: 0,
+                    })
+                    .map_err(Error::wrap)?;
+            }
+            Ok(())
+        })?;
+        self.gpu.update(|s| {
+            s.gdn_resident_output_batches += 1;
+            s.gdn_scan_readback_avoided_bytes += u64::from(len) * 4;
+            s.gdn_status_merged_batches += 1;
+            s.gdn_norm_upload_bytes += u64::from(width) * 4;
+            s.upload_bytes += u64::from(width) * 4;
+        });
+        Ok(result)
+    }
+
+    fn forward_gated_context(
+        &self,
+        mut context: CudaSlice<f32>,
+        gate: &Tensor,
+        apply: impl FnOnce(
+            &mut CudaSlice<f32>,
+            &CudaView<'_, f32>,
+            &mut CudaViewMut<'_, f32>,
+        ) -> Result<()>,
+    ) -> Result<Tensor> {
+        let dev = self.gpu.device.as_cuda_device()?;
+        if !matches!(self.format, Format::Packed(..))
+            || context.len() != gate.elem_count()
+            || !Arc::ptr_eq(context.stream(), &dev.cuda_stream())
+        {
+            bail!("qwen4 CUDA: invalid resident attention output layout")
+        }
         let mut workspace = self
             .gpu
             .dense
@@ -291,7 +569,65 @@ impl Dense {
             output,
             ..
         } = &mut *workspace;
-        let (batch, x) = self.input(input, slot)?;
+        let (batch, gate) = self.input(gate, slot, None)?;
+        let len = u32::try_from(context.len())?;
+        let count = batch
+            .checked_mul(self.rows as usize)
+            .ok_or_else(|| Error::msg("qwen4 CUDA: resident attention output overflow"))?;
+        let end = count
+            .checked_add(1)
+            .ok_or_else(|| Error::msg("qwen4 CUDA: resident attention status overflow"))?;
+        let dst = super::ensure(output, dev, end)?;
+        let mut status = dst.slice_mut(count..end);
+        dev.cuda_stream()
+            .memset_zeros(&mut status)
+            .map_err(Error::wrap)?;
+        // Both inputs have the same validated span. The separate status word
+        // cannot be overwritten by the packed output projection.
+        apply(&mut context, &gate, &mut status)?;
+        let context = context.as_view();
+        let packed = routed::encode(dev, &context, encoded)?;
+        self.project_into(&context, batch, Some(&packed), &mut dst.slice_mut(..count))?;
+        let mut result = dev.clone_dtoh(&dst.slice(..end))?;
+        if result.pop().is_none_or(|bad| bad.to_bits() != 0)
+            || result.iter().any(|v| !v.is_finite())
+        {
+            bail!("qwen4 CUDA: nonfinite resident context or projected output")
+        }
+        self.gpu.update(|s| {
+            let bytes = u64::from(len) * 4;
+            s.dense_projections += 1;
+            s.upload_bytes += bytes;
+            s.download_bytes += end as u64 * 4;
+        });
+        Tensor::from_vec(result, (batch, self.rows as usize), &Device::Cpu)
+    }
+
+    pub(crate) fn is_packed(&self) -> bool {
+        matches!(self.format, Format::Packed(..))
+    }
+
+    pub(crate) fn forward(&self, input: &Tensor) -> Result<Tensor> {
+        self.forward_resident(input, None)
+    }
+
+    pub(crate) fn forward_resident(
+        &self,
+        input: &Tensor,
+        resident: Option<&CudaSlice<f32>>,
+    ) -> Result<Tensor> {
+        let mut workspace = self
+            .gpu
+            .dense
+            .lock()
+            .map_err(|_| Error::msg("qwen4 CUDA: unavailable dense workspace"))?;
+        let Buffers {
+            input: slot,
+            encoded,
+            output,
+            ..
+        } = &mut *workspace;
+        let (batch, x) = self.input(input, slot, resident)?;
         let dev = self.gpu.device.as_cuda_device()?;
         let out = self.project(&x, batch, encoded, output)?;
         let result = dev.clone_dtoh(&out)?;
@@ -300,7 +636,13 @@ impl Dense {
         }
         self.gpu.update(|s| {
             s.dense_projections += 1;
-            s.upload_bytes += (x.len() * 4) as u64;
+            let bytes = (x.len() * 4) as u64;
+            if resident.is_some() {
+                s.qsa_input_reuse_projections += 1;
+                s.qsa_input_reuse_bytes += bytes;
+            } else {
+                s.upload_bytes += bytes;
+            }
             s.download_bytes += (result.len() * 4) as u64;
         });
         Tensor::from_vec(result, (batch, self.rows as usize), &Device::Cpu)

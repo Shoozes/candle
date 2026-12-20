@@ -17,6 +17,13 @@ mod tests;
 
 pub(crate) type Grids = HashMap<GgmlDType, Arc<CudaSlice<u8>>>;
 
+pub(crate) struct SharedBranch<'a> {
+    pub(crate) gpu: &'a Arc<Hybrid>,
+    pub(crate) weights: [&'a candle::quantized::QMatMul; 3],
+    pub(crate) scales: &'a Tensor,
+    pub(crate) mixed: Option<&'a CudaSlice<f32>>,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Buffers {
     stream: Option<CudaSlice<u8>>,
@@ -456,6 +463,7 @@ impl Experts {
             xs,
             Routes::Host(ids, weights),
             source,
+            None,
             #[cfg(test)]
             None,
         )
@@ -463,6 +471,10 @@ impl Experts {
 
     pub(crate) fn uses_gpu_routing(&self) -> bool {
         self.gpu.options.gpu_routing
+    }
+
+    pub(crate) fn uses_joined_experts(&self) -> bool {
+        self.gpu.options.batched_iq && !self.streamed()
     }
 
     pub(crate) fn route_on_device(
@@ -479,6 +491,31 @@ impl Experts {
             xs,
             Routes::Device(router, k),
             None,
+            None,
+            #[cfg(test)]
+            Some(observe),
+        )
+    }
+
+    pub(crate) fn route_joined(
+        &self,
+        xs: &Tensor,
+        router: &super::dense::Dense,
+        k: usize,
+        shared: SharedBranch<'_>,
+        #[cfg(test)] observe: ObserveRoute<'_>,
+    ) -> Result<(Tensor, usize)> {
+        if !self.uses_joined_experts()
+            || !Arc::ptr_eq(&self.gpu, &router.gpu)
+            || !Arc::ptr_eq(&self.gpu, shared.gpu)
+        {
+            bail!("qwen4 CUDA: joined experts must share the resident device")
+        }
+        self.execute(
+            xs,
+            Routes::Device(router, k),
+            None,
+            Some(shared),
             #[cfg(test)]
             Some(observe),
         )
@@ -489,7 +526,8 @@ impl Experts {
         xs: &Tensor,
         routes: Routes<'_>,
         source: Option<Split<'_>>,
-        #[cfg(test)] observe: Option<ObserveRoute<'_>>,
+        shared: Option<SharedBranch<'_>>,
+        #[cfg(test)] mut observe: Option<ObserveRoute<'_>>,
     ) -> Result<(Tensor, usize)> {
         let (tokens, width) = xs.dims2()?;
         let k = match routes {
@@ -541,7 +579,15 @@ impl Experts {
             status,
             output,
         } = &mut *workspace;
-        let x = stage_input(input, dev, xs)?;
+        let resident = shared.as_ref().and_then(|s| s.mixed);
+        let x = if let Some(mixed) = resident {
+            if mixed.len() < xs.elem_count() || !Arc::ptr_eq(mixed.stream(), &dev.cuda_stream()) {
+                bail!("qwen4 CUDA: incompatible resident mixed input");
+            }
+            mixed.slice(..xs.elem_count())
+        } else {
+            stage_input(input, dev, xs)?
+        };
         let (mut transfer, ids, weights) = match routes {
             Routes::Device(router, _) => {
                 let ids = ensure(indices, dev, count)?;
@@ -582,7 +628,7 @@ impl Experts {
         // Trace only the active views in test builds. Production never
         // downloads routing intermediates or re-evaluates the router.
         #[cfg(test)]
-        if let Some(observe) = observe {
+        if let Some(observe) = observe.as_deref_mut() {
             let shape = (tokens, k);
             observe(
                 "expert_ids",
@@ -671,7 +717,21 @@ impl Experts {
                 })
                 .map_err(Error::wrap)?;
         }
-        let values = dev.clone_dtoh(&out.as_view())?;
+        let values = if let Some(shared) = shared {
+            self.gpu.joined_shared(
+                shared.weights,
+                xs,
+                super::q8::Join {
+                    input: &x,
+                    routed: &out.as_view(),
+                    scales: shared.scales,
+                },
+                #[cfg(test)]
+                observe,
+            )?
+        } else {
+            dev.clone_dtoh(&out.as_view())?
+        };
         if values.iter().any(|v| !v.is_finite()) {
             bail!("qwen4 CUDA: nonfinite routed expert result")
         }
@@ -691,7 +751,13 @@ impl Experts {
             } else {
                 s.upload_bytes += 2 * schedule.ids.len() as u64 * 4;
             }
-            s.upload_bytes += x.len() as u64 * 4;
+            let bytes = x.len() as u64 * 4;
+            if resident.is_some() {
+                s.mixed_reuse_batches += 1;
+                s.mixed_reuse_bytes += bytes;
+            } else {
+                s.upload_bytes += bytes;
+            }
             s.download_bytes += values.len() as u64 * 4;
         });
         Ok((

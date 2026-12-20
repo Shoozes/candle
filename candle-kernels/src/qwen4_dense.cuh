@@ -19,18 +19,17 @@ __device__ __forceinline__ unsigned iq4_values(unsigned q) {
     return (hi & mask) | (lo & ~mask);
 }
 
-template<int Bytes>
+template<int Bytes, int Tile = 1>
 __device__ __forceinline__ void apply_dense(
     const Byte *packed, const Activation *input, float *out, unsigned blocks, unsigned rows) {
     const int lane = threadIdx.x % 8;
     const unsigned row = (blockIdx.x * blockDim.x + threadIdx.x) / 8;
-    float acc = 0, offset = 0;
+    float acc[Tile] = {}, offset[Tile] = {};
     if (row < rows) {
         for (unsigned b = 0; b < blocks; ++b) {
             const Byte *w = packed + (size_t(row)*blocks+b)*Bytes;
-            const Activation &a = input[size_t(blockIdx.y)*blocks+b];
-            const float d = __fmul_rn(a.scale, __half2float(*reinterpret_cast<const __half *>(w)));
-            int sum = 0;
+            const float ws = __half2float(*reinterpret_cast<const __half *>(w));
+            int sum[Tile] = {};
 #pragma unroll
             for (int g = 0; g < 8; ++g) {
                 int values, scale;
@@ -49,36 +48,51 @@ __device__ __forceinline__ void apply_dense(
                     }
                     scale = k_scale(w+4, g);
                 }
-                sum += scale * iq_dot4(values, reinterpret_cast<const int *>(a.values)[8*g+lane]);
+#pragma unroll
+                for (int t = 0; t < Tile; ++t) {
+                    const Activation &a = input[(size_t(blockIdx.y)*Tile+t)*blocks+b];
+                    sum[t] += scale * iq_dot4(values, reinterpret_cast<const int *>(a.values)[8*g+lane]);
+                }
             }
-            acc = __fmaf_rn(d, float(sum), acc);
-            if constexpr (Bytes != 136) {
-                const float dm = __fmul_rn(-a.scale, __half2float(*reinterpret_cast<const __half *>(w+2)));
-                int correction = k_min(w+4,lane) * (a.sums[2*lane]+a.sums[2*lane+1]);
-                correction += __shfl_xor_sync(__activemask(), correction, 1, 8);
-                if constexpr (Bytes == 144) {
-                    offset = __fmaf_rn(dm, float(correction), offset);
-                } else {
-                    correction += __shfl_xor_sync(__activemask(), correction, 2, 8);
-                    correction += __shfl_xor_sync(__activemask(), correction, 4, 8);
-                    offset = __fadd_rn(offset, __fmul_rn(dm, float(correction)));
+#pragma unroll
+            for (int t = 0; t < Tile; ++t) {
+                const Activation &a = input[(size_t(blockIdx.y)*Tile+t)*blocks+b];
+                const float d = __fmul_rn(a.scale, ws);
+                acc[t] = __fmaf_rn(d, float(sum[t]), acc[t]);
+                if constexpr (Bytes != 136) {
+                    const float dm = __fmul_rn(-a.scale, __half2float(*reinterpret_cast<const __half *>(w+2)));
+                    int correction = k_min(w+4,lane) * (a.sums[2*lane]+a.sums[2*lane+1]);
+                    correction += __shfl_xor_sync(__activemask(), correction, 1, 8);
+                    if constexpr (Bytes == 144) {
+                        offset[t] = __fmaf_rn(dm, float(correction), offset[t]);
+                    } else {
+                        correction += __shfl_xor_sync(__activemask(), correction, 2, 8);
+                        correction += __shfl_xor_sync(__activemask(), correction, 4, 8);
+                        offset[t] = __fadd_rn(offset[t], __fmul_rn(dm, float(correction)));
+                    }
                 }
             }
         }
     }
-    if constexpr (Bytes == 144) {
-        offset = __fadd_rn(offset, __shfl_xor_sync(0xffffffff, offset, 4, 8));
-        offset = __fadd_rn(offset, __shfl_xor_sync(0xffffffff, offset, 2, 8));
+#pragma unroll
+    for (int t = 0; t < Tile; ++t) {
+        if constexpr (Bytes == 144) {
+            offset[t] = __fadd_rn(offset[t], __shfl_xor_sync(0xffffffff, offset[t], 4, 8));
+            offset[t] = __fadd_rn(offset[t], __shfl_xor_sync(0xffffffff, offset[t], 2, 8));
+        }
+        const float result = iq_fold(acc[t]);
+        if (lane == 0 && row < rows)
+            out[(size_t(blockIdx.y)*Tile+t)*rows+row] = Bytes == 136 ? result : __fadd_rn(result, offset[t]);
     }
-    const float result = iq_fold(acc);
-    if (lane == 0 && row < rows)
-        out[size_t(blockIdx.y)*rows+row] = Bytes == 136 ? result : __fadd_rn(result, offset);
 }
 } // namespace
 
 #define QWEN4_DENSE_KERNEL(name, bytes) \
 extern "C" __global__ void name(const Byte *w, const Activation *a, float *out, unsigned blocks, unsigned rows) { \
     apply_dense<bytes>(w, a, out, blocks, rows); \
+} \
+extern "C" __global__ void name##_tile4(const Byte *w, const Activation *a, float *out, unsigned blocks, unsigned rows) { \
+    apply_dense<bytes, 4>(w, a, out, blocks, rows); \
 }
 QWEN4_DENSE_KERNEL(qwen4_q4_k, 144)
 QWEN4_DENSE_KERNEL(qwen4_q5_k, 176)

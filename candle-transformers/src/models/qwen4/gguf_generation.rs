@@ -146,6 +146,7 @@ impl Session<'_> {
             |tokens, step| {
                 let token = self.with_output(
                     tokens,
+                    false,
                     |_, _, _| {},
                     |output, mixed, projections| {
                         projections.decide(output, mixed, step, &mut observe)

@@ -95,3 +95,46 @@ extern "C" __global__ void qwen4_gdn_split(
     if (col < channels) qkv[row * channels + col] = merged[i];
     else gate[row * (width - channels) + (col - channels)] = merged[i];
 }
+
+// One warp per recurrent output head. Keep the CPU affine scale (including
+// +0), F32 squares, and sequential F64 sum before rounding the inverse.
+// The sigmoid is computed on the host while the recurrence is in flight.
+extern "C" __global__ void qwen4_gdn_output_gate(
+    float *context, const float *gate, const float *norm, const unsigned *conv_bad,
+    unsigned rows, unsigned width, float scale, float eps, double reciprocal,
+    unsigned *bad) {
+    const unsigned lane = threadIdx.x % 32;
+    const unsigned row = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;
+    if (row >= rows) return;
+    if (row == 0 && lane == 0 && *conv_bad) atomicExch(bad, 1u);
+    float x[4];
+    double ss = 0;
+    const unsigned base = row * width + lane;
+    for (unsigned i = 0; i < width / 32; ++i) {
+        const float raw = context[base + 32*i];
+        x[i] = __fadd_rn(__fmul_rn(raw, scale), 0.f);
+        if (!isfinite(raw) || !isfinite(x[i])) atomicExch(bad, 1u);
+        const float sq = __fmul_rn(x[i], x[i]);
+#pragma unroll
+        for (int j = 0; j < 32; ++j) {
+            const float term = __shfl_sync(0xffffffff, sq, j);
+            if (!lane) ss = __dadd_rn(ss, double(term));
+        }
+    }
+    float inv = 0;
+    if (!lane) {
+        const float mean = __double2float_rn(__dmul_rn(ss, reciprocal));
+        inv = __fdiv_rn(1.f, __fsqrt_rn(__fadd_rn(mean, eps)));
+    }
+    inv = __shfl_sync(0xffffffff, inv, 0);
+    for (unsigned i = 0; i < width / 32; ++i) {
+        const unsigned col = lane + 32*i;
+        const float result = __fmul_rn(__fmul_rn(__fmul_rn(x[i], inv), norm[col]), gate[base + 32*i]);
+        if (!isfinite(result)) {
+            atomicExch(bad, 1u);
+            context[base + 32*i] = 0.f;
+        } else {
+            context[base + 32*i] = result;
+        }
+    }
+}

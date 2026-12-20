@@ -302,11 +302,22 @@ impl<'layout, R> State<'_, 'layout, R> {
         .to_dtype(g.dtype)?;
         observe("embeddings", &embeddings);
 
+        let normalize = |norm: &GroupedRmsNorm, input: &Tensor| {
+            #[cfg(feature = "cuda")]
+            if layer
+                .gpu
+                .as_ref()
+                .is_some_and(|gpu| gpu.options.batched_iq && gpu.options.fused_residual)
+            {
+                return norm.forward_resident_cpu(input);
+            }
+            norm.forward(input)
+        };
         let keys = layer.key.forward(&embeddings)?;
         observe("key", &keys);
-        let keys = layer.key_norm.forward(&keys)?;
+        let keys = normalize(&layer.key_norm, &keys)?;
         observe("key_norm", &keys);
-        let query = layer.query_norm.forward(hidden)?;
+        let query = normalize(&layer.query_norm, hidden)?;
         observe("query_norm", &query);
         let value = layer.value.forward(&embeddings)?;
         observe("value", &value);
@@ -328,27 +339,43 @@ impl<'layout, R> State<'_, 'layout, R> {
             .broadcast_mul(&value.unsqueeze(1)?)?
             .reshape((count, g.channels))?;
         observe("gated", &gated);
-        let normalized = layer.conv_norm.forward(&gated)?;
+        let normalized = normalize(&layer.conv_norm, &gated)?;
         observe("conv_norm", &normalized);
 
         let context = Tensor::cat(&[&self.conv, &normalized], 0)?;
         let input = context
             .t()?
             .unsqueeze(0)?
-            .to_dtype(layer.conv_input_dtype)?
-            .to_dtype(DType::F32)?;
+            .to_dtype(layer.conv_input_dtype)?;
         let conv = if layer.gguf_reductions && layer.kernel < GGUF_BF16_STEP {
-            let cpu = || gguf_short_conv(&input, &layer.conv_f32, self.context, self.dilation);
+            let cpu = || {
+                gguf_short_conv(
+                    &input.to_dtype(DType::F32)?,
+                    &layer.conv_f32,
+                    self.context,
+                    self.dilation,
+                )
+            };
             #[cfg(feature = "cuda")]
             let result = match &layer.gpu {
-                Some(gpu) => gpu.conv(&input, &layer.conv_f32, self.context, self.dilation),
+                Some(gpu) if gpu.options.batched_iq => {
+                    gpu.conv(&input, &layer.conv_f32, self.context, self.dilation)
+                }
+                Some(gpu) => gpu.conv(
+                    &input.to_dtype(DType::F32)?,
+                    &layer.conv_f32,
+                    self.context,
+                    self.dilation,
+                ),
                 None => cpu(),
             };
             #[cfg(not(feature = "cuda"))]
             let result = cpu();
             result?
         } else {
-            input.conv1d(&layer.conv_f32, 0, 1, self.dilation, g.channels)?
+            input
+                .to_dtype(DType::F32)?
+                .conv1d(&layer.conv_f32, 0, 1, self.dilation, g.channels)?
         }
         .to_dtype(g.dtype)?;
         let conv = if layer.gguf_reductions {

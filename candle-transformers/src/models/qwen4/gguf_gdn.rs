@@ -320,6 +320,17 @@ pub(super) struct RecurrentState<'a> {
 
 impl RecurrentState<'_> {
     pub(super) fn forward(&mut self, residual: &Tensor) -> Result<Tensor> {
+        #[cfg(feature = "cuda")]
+        if let Some(gpu) = self.mixer.resident_gpu() {
+            let mut mixed = self.attention.mix_for_resident_consumer(residual)?;
+            let update = self
+                .mixer
+                .forward_resident(&mixed.mixed, mixed.resident_input())?;
+            if let Some(input) = mixed.take_resident_input() {
+                gpu.recycle_mixed(input)?;
+            }
+            return mixed.combine(&update);
+        }
         let mixed = self.attention.mix(residual)?;
         let update = self.mixer.forward(&mixed.mixed)?;
         mixed.combine(&update)

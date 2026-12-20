@@ -1,6 +1,6 @@
 //! CUDA Q8 projections with host sigmoid by default and optional device mixing.
 
-use super::{divide, sigmoid, GatedResidual, MixedResidual, Projection};
+use super::{divide, sigmoid, GatedResidual, GroupedRmsNorm, MixedResidual, Projection};
 use candle::{bail, CpuStorage, Device, Error, Layout, Result, Storage, Tensor};
 use rayon::prelude::*;
 
@@ -15,16 +15,31 @@ fn slice<'a>(storage: &'a Storage, layout: &Layout) -> Result<&'a [f32]> {
     bail!("qwen4 CUDA: expected compact F32 mixer input")
 }
 
-impl GatedResidual {
-    fn normalized(&self, residual: &Tensor) -> Result<Tensor> {
-        let g = self.norm.geometry;
+impl GroupedRmsNorm {
+    pub(in crate::models::qwen4) fn forward_resident_cpu(&self, input: &Tensor) -> Result<Tensor> {
+        let g = self.geometry;
+        if !self.gguf_reduction
+            || g.dtype != candle::DType::F32
+            || !g.hidden.is_power_of_two()
+            || input.track_op()
+            || self.scale_f32.track_op()
+        {
+            return self.forward(input);
+        }
+        let rows = input.dim(0)?;
+        g.check(input, &[rows, g.channels], "resident grouped norm input")?;
+        self.normalize_direct(input)
+    }
+
+    fn normalize_direct(&self, residual: &Tensor) -> Result<Tensor> {
+        let g = self.geometry;
         let dense = residual.contiguous()?;
         let (storage, layout) = dense.storage_and_layout();
         let source = slice(&storage, layout)?;
-        let (weights, layout) = self.norm.scale_f32.storage_and_layout();
+        let (weights, layout) = self.scale_f32.storage_and_layout();
         let scale = slice(&weights, layout)?;
         let mut out = vec![0.0f32; source.len()];
-        let epsilon = self.norm.epsilon as f32;
+        let epsilon = self.epsilon as f32;
         let inverse_width = 1.0 / g.hidden as f64;
         // Preserve square in F32, ordered F64 mean, F32 inverse RMS.
         out.par_chunks_exact_mut(g.channels)
@@ -45,8 +60,19 @@ impl GatedResidual {
             });
         Tensor::from_vec(out, residual.shape(), &Device::Cpu)
     }
+}
 
-    pub(super) fn mix_resident(&self, residual: &Tensor, rank: usize) -> Result<MixedResidual> {
+impl GatedResidual {
+    fn normalized(&self, residual: &Tensor) -> Result<Tensor> {
+        self.norm.normalize_direct(residual)
+    }
+
+    pub(super) fn mix_resident(
+        &self,
+        residual: &Tensor,
+        rank: usize,
+        keep_mixed: bool,
+    ) -> Result<MixedResidual> {
         let g = self.norm.geometry;
         let rows = residual.dim(0)?;
         g.check(residual, &[rows, g.channels], "residual input")?;
@@ -60,7 +86,8 @@ impl GatedResidual {
         if !std::sync::Arc::ptr_eq(gpu, other) {
             bail!("qwen4 CUDA: residual pair spans devices")
         }
-        let (gate, tail) = gpu.residual_pair(down, up, &normalized, rank, g.streams)?;
+        let (gate, tail, resident_input) =
+            gpu.residual_pair(down, up, &normalized, rank, g.streams, keep_mixed)?;
         let injection = (sigmoid(&divide(&tail, g.streams as f64)?)? * 2.0)?;
         let mixed = if gpu.options.fused_residual && gate.dims() == [rows, g.hidden] {
             g.check(&gate, &[rows, g.hidden], "mixed residual")?;
@@ -103,6 +130,7 @@ impl GatedResidual {
             injection: Some(injection),
             geometry: g,
             resident: true,
+            resident_input,
         })
     }
 }
@@ -143,6 +171,44 @@ impl MixedResidual {
             });
         Tensor::from_vec(out, residual.shape(), &Device::Cpu)
     }
+}
+
+#[test]
+#[ignore = "requires CUDA-enabled Qwen4 normalization"]
+fn resident_grouped_norm_matches_generic() -> Result<()> {
+    use super::Geometry;
+    for (streams, width) in [(1, 32), (1, 128), (1, 256), (4, 2048)] {
+        let g = Geometry::new(streams, width, candle::DType::F32)?;
+        let scale: Vec<_> = (0..g.channels)
+            .map(|i| ((i % 53) as f32 - 11.) / 29.)
+            .collect();
+        let norm = GroupedRmsNorm::from_gguf_scale(
+            g,
+            Tensor::from_vec(scale, g.channels, &Device::Cpu)?,
+            1e-6,
+        )?;
+        for rows in [1, 7, 64] {
+            let values: Vec<_> = (0..rows * (g.channels + 1))
+                .map(|i| {
+                    (((i * 117 + 19) % 509) as f32 - 254.) / 307.
+                        * 2.0f32.powi((i % 21) as i32 - 10)
+                })
+                .collect();
+            let input = Tensor::from_vec(values, (rows, g.channels + 1), &Device::Cpu)?
+                .narrow(1, 1, g.channels)?;
+            let expected = norm.forward(&input)?.flatten_all()?.to_vec1::<f32>()?;
+            let actual = norm
+                .forward_resident_cpu(&input)?
+                .flatten_all()?
+                .to_vec1::<f32>()?;
+            assert_eq!(
+                expected.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                actual.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                "{rows}x{streams}x{width}"
+            );
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -234,5 +300,32 @@ fn check_mixer(fused: bool) -> Result<()> {
             146 * (g.channels + g.streams) as u64 * 4
         }
     );
+    // After the existing counter witness, check that the corrected device
+    // activation is bit-identical to the host across prefill and decode.
+    for n in [8, 7, 1, 64, 1] {
+        let x = Tensor::from_vec(values(n * g.channels, 113), (n, g.channels), &Device::Cpu)?;
+        let expected = cpu.mix(&x)?;
+        let mut actual = resident.mix_for_resident_consumer(&x)?;
+        assert_eq!(bits(&actual.mixed)?, bits(&expected.mixed)?);
+        if fused && n > 4 {
+            let device = actual
+                .resident_input()
+                .ok_or_else(|| Error::msg("missing retained mix"))?;
+            let uploaded = gpu
+                .device
+                .as_cuda_device()?
+                .clone_dtoh(&device.slice(..n * g.hidden))?;
+            assert_eq!(
+                uploaded.into_iter().map(f32::to_bits).collect::<Vec<_>>(),
+                bits(&expected.mixed)?
+            );
+            let device = actual
+                .take_resident_input()
+                .ok_or_else(|| Error::msg("missing borrowed mix"))?;
+            gpu.recycle_mixed(device)?;
+        } else {
+            assert!(actual.resident_input().is_none());
+        }
+    }
     Ok(())
 }

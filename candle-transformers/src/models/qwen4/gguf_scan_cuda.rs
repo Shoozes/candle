@@ -3,7 +3,7 @@
 
 use super::super::gguf_text::MAX_CUDA_PREFILL;
 use super::{kernels, Hybrid, LaunchConfig, PushKernelArg};
-use candle::cuda::cudarc::driver::CudaView;
+use candle::cuda::cudarc::driver::{CudaSlice, CudaView};
 use candle::{bail, CudaStorage, Device, Error, Layout, Result, Storage, Tensor};
 
 pub(super) fn compact<'a>(storage: &'a Storage, layout: &Layout) -> Result<CudaView<'a, f32>> {
@@ -18,6 +18,19 @@ pub(super) fn compact<'a>(storage: &'a Storage, layout: &Layout) -> Result<CudaV
 
 impl Hybrid {
     pub(crate) fn shortconv(&self, history: &Tensor, weight: &Tensor) -> Result<Tensor> {
+        let (output, bad) = self.shortconv_device(history, weight)?;
+        if self.device.as_cuda_device()?.clone_dtoh(&bad)? != [0] {
+            bail!("qwen4 CUDA: nonfinite short convolution")
+        }
+        self.update(|s| s.download_bytes += 4);
+        Ok(output)
+    }
+
+    pub(crate) fn shortconv_device(
+        &self,
+        history: &Tensor,
+        weight: &Tensor,
+    ) -> Result<(Tensor, CudaSlice<u32>)> {
         let (channels, one, width) = weight.dims3()?;
         let (samples, features) = history.dims2()?;
         if channels == 0
@@ -68,18 +81,15 @@ impl Hybrid {
                 .launch(LaunchConfig::for_num_elems(total))
                 .map_err(Error::wrap)?;
         }
-        if dev.clone_dtoh(&bad)? != [0] {
-            bail!("qwen4 CUDA: nonfinite short convolution")
-        }
-        self.update(|s| {
-            s.gdn_convolutions += 1;
-            s.download_bytes += 4;
-        });
-        Ok(Tensor::from_storage(
-            Storage::Cuda(CudaStorage::wrap_cuda_slice(output, dev.clone())),
-            (n, channels),
-            candle::op::BackpropOp::none(),
-            false,
+        self.update(|s| s.gdn_convolutions += 1);
+        Ok((
+            Tensor::from_storage(
+                Storage::Cuda(CudaStorage::wrap_cuda_slice(output, dev.clone())),
+                (n, channels),
+                candle::op::BackpropOp::none(),
+                false,
+            ),
+            bad,
         ))
     }
 
@@ -182,6 +192,24 @@ impl Hybrid {
         beta: &Tensor,
         log_decay: &Tensor,
     ) -> Result<(Tensor, Tensor)> {
+        let (output, next) = self.scan_device(state, query, key, value, beta, log_decay)?;
+        let result = self.device.as_cuda_device()?.clone_dtoh(&output)?;
+        if result.iter().any(|v| !v.is_finite()) {
+            bail!("qwen4 CUDA: nonfinite recurrent result")
+        }
+        self.update(|s| s.download_bytes += result.len() as u64 * 4);
+        Ok((Tensor::from_vec(result, value.shape(), &Device::Cpu)?, next))
+    }
+
+    pub(crate) fn scan_device(
+        &self,
+        state: &Tensor,
+        query: &Tensor,
+        key: &Tensor,
+        value: &Tensor,
+        beta: &Tensor,
+        log_decay: &Tensor,
+    ) -> Result<(CudaSlice<f32>, Tensor)> {
         let (tokens, heads, width) = value.dims3()?;
         if !(1..=MAX_CUDA_PREFILL).contains(&tokens)
             || heads == 0
@@ -254,10 +282,6 @@ impl Hybrid {
                 })
                 .map_err(Error::wrap)?;
         }
-        let result = dev.clone_dtoh(&output)?;
-        if result.iter().any(|v| !v.is_finite()) {
-            bail!("qwen4 CUDA: nonfinite recurrent result")
-        }
         let next = Tensor::from_storage(
             Storage::Cuda(CudaStorage::wrap_cuda_slice(next, dev.clone())),
             (heads, width, width),
@@ -268,11 +292,7 @@ impl Hybrid {
         self.update(|s| {
             s.recurrent_scans += 1;
             s.upload_bytes += 2 * beta.elem_count() as u64 * 4;
-            s.download_bytes += result.len() as u64 * 4;
         });
-        Ok((
-            Tensor::from_vec(result, (tokens, heads, width), &Device::Cpu)?,
-            next,
-        ))
+        Ok((output, next))
     }
 }

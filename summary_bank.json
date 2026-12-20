@@ -440,7 +440,7 @@
       ]
     },
     "feature__gpt_oss_task3_cuda": {
-      "description": "Opt-in packed GPT-OSS MXFP4 CUDA executor with GGML wire normalization, narrowed-view/materialized-copy equivalence, explicit expert-contribution/residual contracts, public-config validation, failure-atomic device/resource/cancellation contracts, two-layer trace parity, and native CUDA proof records. Expand to feature__gpt_oss_cuda_memory for paged cache, lossless table storage and grouped GQA admission.",
+      "description": "Opt-in packed GPT-OSS MXFP4 CUDA executor with GGML wire normalization, narrowed-view/materialized-copy equivalence, explicit expert-contribution/residual contracts, public-config validation, failure-atomic device/resource/cancellation contracts, two-layer trace parity, and native CUDA proof records. Expand to feature__gpt_oss_cuda_memory for paged cache, lossless table storage and grouped GQA admission. Open feature__gpt_oss_task2_proof for pinned source references.",
       "status": "active",
       "paths": [
         "candle-kernels/build.rs",
@@ -453,8 +453,7 @@
         "candle-transformers/src/models/gpt_oss/mxfp4_cpu.rs",
         "tests/fixtures/gpt_oss_task3_two_layer/README.md",
         "tests/fixtures/gpt_oss_task3_two_layer/oracle.json",
-        "docs/gpt-oss/MOD_MANIFEST.md",
-        "docs/gpt-oss/SOURCES.md"
+        "docs/gpt-oss/MOD_MANIFEST.md"
       ]
     },
     "feature__gpt_oss_task3_short_parity": {
@@ -969,7 +968,7 @@
       ]
     },
     "workflow__context_integrity": {
-      "description": "Focused routing contract, verifier, compact current docs, backlog state, and publication inventory for future integrity passes.",
+      "description": "Focused routing contract, verifier, compact current docs, backlog state, and publication inventory for future integrity passes. Open workflow__publication_provenance for the mod manifest.",
       "status": "active",
       "paths": [
         "summary_bank.json",
@@ -978,7 +977,6 @@
         "docs/lfm2-vl/START_HERE.md",
         "docs/lfm2-vl/STATUS.md",
         "docs/lfm2-vl/TODO.md",
-        "docs/lfm2-vl/MOD_MANIFEST.md",
         "scripts/lfm2-vl/verify-module-layout.py",
         "docs/lfm2-vl/MODULE_LAYOUT.md"
       ]
@@ -1593,12 +1591,11 @@
       ]
     },
     "workflow__qwen4_cuda_experts": {
-      "description": "Qwen4 GPU routing, ordered mixture weights, packed IQ tiles and natural route comparison with ggml. See workflow__qwen4_cuda_prefill for timing, workflow__qwen4_resident_cuda for placement and workflow__qwen4_gguf_mixed_cpu for CPU fixtures.",
+      "description": "Qwen4 GPU routing, ordered mixture weights, packed IQ tiles and natural route comparison with ggml. See workflow__qwen4_cuda_prefill for timing, workflow__qwen4_resident_cuda for placement and workflow__qwen4_gguf_mixed_cpu for CPU fixtures. Open feature__qwen4_moe for generic MoE.",
       "status": "active",
       "paths": [
         "candle-transformers/src/models/qwen4/gguf_hybrid.rs",
         "candle-transformers/src/models/qwen4/gguf_moe.rs",
-        "candle-transformers/src/models/qwen4/moe.rs",
         "candle-transformers/src/models/qwen4/gguf_router.rs",
         "candle-transformers/src/models/qwen4/gguf_dense_cuda.rs",
         "candle-transformers/src/models/qwen4/gguf_routed_cuda.rs",
@@ -1612,7 +1609,7 @@
       ]
     },
     "workflow__qwen4_resident_cuda": {
-      "description": "Qwen4 CUDA placement, memory budgets, streamed GSQ-RCO experts and exact CPU comparison. Open workflow__qwen4_cuda_experts for device routing and IQ kernels, workflow__qwen4_cuda_prefill for GDN and residuals, workflow__qwen4_gguf_text for the CLI and workflow__qwen4_long_context for KV.",
+      "description": "Qwen4 CUDA placement, memory budgets, streamed GSQ-RCO experts and exact CPU comparison. Open workflow__qwen4_cuda_experts for device routing and IQ kernels, workflow__qwen4_cuda_prefill for GDN and residuals, workflow__qwen4_gguf_text for the CLI and workflow__qwen4_long_context for KV. The checker fixtures are in workflow__qwen4_cuda_experts.",
       "status": "active",
       "paths": [
         "docs/qwen4/RESIDENT_CUDA.md",
@@ -1625,27 +1622,22 @@
         "candle-kernels/src/qwen4_attention.cuh",
         "candle-kernels/src/qwen4_dense.cuh",
         "candle-transformers/src/models/qwen4/gguf_attention_cuda.rs",
-        "candle-transformers/src/models/qwen4/gguf_routed_cuda.rs",
-        "tools/qwen4/resident_experts.py",
-        "tools/qwen4/test_resident_experts.py"
+        "tools/qwen4/resident_experts.py"
       ]
     },
     "workflow__qwen4_cuda_prefill": {
-      "description": "Qwen4 CUDA prefill and resident request replay. Trace GDN, Q8 and residual readbacks. Open feature__qwen4_gdn for the general recurrence and feature__qwen4_ple_layer for mix_resident and combine_resident. See workflow__qwen4_cuda_experts for routing and batched IQ, workflow__qwen4_gguf_text for chunk sizes and timings and workflow__qwen4_resident_cuda for placement.",
+      "description": "Qwen4 CUDA prefill and resident request replay. Trace GDN, Q8 and residual readbacks. Open feature__qwen4_gdn and workflow__qwen4_gguf_gdn for recurrence and GGUF GDN, feature__qwen4_attention and feature__qwen4_qsa for attention, and feature__qwen4_ple_layer for mix_resident and combine_resident. See workflow__qwen4_cuda_experts for routing, batched IQ and packed dense kernels, workflow__qwen4_gguf_text for chunk sizes and timings and workflow__qwen4_resident_cuda for placement. The checker fixtures are in workflow__qwen4_cuda_experts.",
       "status": "active",
       "paths": [
         "docs/qwen4/RESIDENT_CUDA.md",
-        "candle-transformers/src/models/qwen4/gdn_gguf.rs",
         "candle-transformers/src/models/qwen4/gguf_hybrid.rs",
         "candle-transformers/src/models/qwen4/gguf_dense_cuda.rs",
         "candle-transformers/src/models/qwen4/gguf_scan_cuda.rs",
         "candle-transformers/src/models/qwen4/gguf_q8_cuda.rs",
         "candle-transformers/src/models/qwen4/gguf_residual_cuda.rs",
         "candle-kernels/src/qwen4.cu",
-        "candle-kernels/src/qwen4_dense.cuh",
         "candle-kernels/src/qwen4_scan.cuh",
-        "tools/qwen4/resident_experts.py",
-        "tools/qwen4/test_resident_experts.py"
+        "tools/qwen4/resident_experts.py"
       ]
     }
   },

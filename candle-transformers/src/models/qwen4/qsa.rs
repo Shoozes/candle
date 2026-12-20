@@ -225,6 +225,45 @@ impl State<'_> {
         hidden: &Tensor,
         cos: &Tensor,
         sin: &Tensor,
+        observe: impl FnMut(&'static str, &Tensor),
+    ) -> Result<Tensor> {
+        self.forward_impl(
+            hidden,
+            cos,
+            sin,
+            #[cfg(feature = "cuda")]
+            None,
+            observe,
+        )
+    }
+
+    #[cfg(feature = "cuda")]
+    pub(super) fn dense_projection(
+        &self,
+    ) -> Result<&std::sync::Arc<super::gguf_hybrid::dense::Dense>> {
+        let Projection::CudaDense(dense) = &self.indexer.query_key else {
+            bail!("qwen4 CUDA: missing dense QSA index projection");
+        };
+        Ok(dense)
+    }
+
+    #[cfg(feature = "cuda")]
+    pub(super) fn forward_preprojected(
+        &mut self,
+        hidden: &Tensor,
+        cos: &Tensor,
+        sin: &Tensor,
+        projected: &Tensor,
+    ) -> Result<Tensor> {
+        self.forward_impl(hidden, cos, sin, Some(projected), |_, _| {})
+    }
+
+    fn forward_impl(
+        &mut self,
+        hidden: &Tensor,
+        cos: &Tensor,
+        sin: &Tensor,
+        #[cfg(feature = "cuda")] projected: Option<&Tensor>,
         mut observe: impl FnMut(&'static str, &Tensor),
     ) -> Result<Tensor> {
         let indexer = self.indexer;
@@ -256,17 +295,38 @@ impl State<'_> {
             .map_err(Error::wrap)?;
         selected.resize(selection_size, -1i32);
 
+        #[cfg(feature = "cuda")]
+        let qk = match projected {
+            Some(qk) => {
+                check_cpu_tensor(
+                    qk,
+                    &[tokens, indexer.query_width + c.head_width],
+                    indexer.dtype,
+                    "QSA grouped projection",
+                )?;
+                qk.clone()
+            }
+            None => indexer.query_key.forward(hidden)?,
+        };
+        #[cfg(not(feature = "cuda"))]
         let qk = indexer.query_key.forward(hidden)?;
+        let normalize = |norm: &GroupedRmsNorm, input: &Tensor| {
+            #[cfg(feature = "cuda")]
+            if projected.is_some() {
+                return norm.forward_resident_cpu(input);
+            }
+            norm.forward(input)
+        };
         observe("query_key", &qk);
         require_finite(&qk, "query/key projection")?;
         let query = qk
             .narrow(1, 0, indexer.query_width)?
             .reshape(((), c.head_width))?;
-        let query =
-            indexer
-                .query_norm
-                .forward(&query)?
-                .reshape((tokens, c.query_heads, c.head_width))?;
+        let query = normalize(&indexer.query_norm, &query)?.reshape((
+            tokens,
+            c.query_heads,
+            c.head_width,
+        ))?;
         observe("query_norm", &query);
         let query = rotate(
             &query,
@@ -301,7 +361,7 @@ impl State<'_> {
             let means = means.to_dtype(indexer.dtype)?;
             require_finite(&means, "group mean")?;
             observe("mean_cast", &means);
-            let normalized = indexer.key_norm.forward(&means)?;
+            let normalized = normalize(&indexer.key_norm, &means)?;
             observe("key_norm", &normalized);
             let group_start = fresh.narrow(1, 0, 1)?.squeeze(1)?;
             let cos = group_start.narrow(1, c.head_width, c.rotary_width)?;

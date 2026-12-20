@@ -173,3 +173,20 @@ extern "C" __global__ void qwen4_qsa_values_q8_0(
     unsigned width, unsigned page_rows, unsigned past, unsigned shift) {
     qsa_values<uint8_t>(scores, pages, groups, out, pitch, qheads, kvheads, width, page_rows, past, shift);
 }
+
+// Apply the already rounded host sigmoid to resident attention values. The
+// status word travels with the final projection, including when a nonfinite
+// context would otherwise be hidden by a zero gate or packed activation.
+extern "C" __global__ void qwen4_qsa_gate(
+    float *context, const float *gate, unsigned count, unsigned *bad) {
+    const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count) return;
+    const float x = context[i], y = gate[i];
+    const float result = __fmul_rn(x, y);
+    if (!isfinite(x) || !isfinite(y) || !isfinite(result)) {
+        atomicExch(bad, 1u);
+        context[i] = 0.f;
+    } else {
+        context[i] = result;
+    }
+}

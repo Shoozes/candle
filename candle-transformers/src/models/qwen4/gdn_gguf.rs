@@ -269,6 +269,242 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "cuda")]
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn resident_gdn_gate_projection_matches_ordered_reference() -> Result<()> {
+        use crate::models::qwen4::{
+            bf16_projection::Projection, gguf_hybrid::Hybrid, layer_math::resident_sigmoid,
+        };
+        use candle::cuda::{
+            cudarc::driver::{LaunchConfig, PushKernelArg},
+            kernels,
+        };
+        use candle::quantized::{GgmlDType, QTensor};
+        let device = Device::new_cuda(0)?;
+        let gpu = Hybrid::new(&device)?;
+        let dev = device.as_cuda_device()?;
+        let bits = |x: &Tensor| -> Result<Vec<u32>> {
+            Ok(x.to_device(&Device::Cpu)?
+                .flatten_all()?
+                .to_vec1::<f32>()?
+                .into_iter()
+                .map(f32::to_bits)
+                .collect())
+        };
+        let data = |len: usize, seed: usize| {
+            (0..len)
+                .map(|i| ((i * seed % 509) as f32 - 254.0) / 997.0)
+                .collect::<Vec<_>>()
+        };
+        for (heads, width) in [(8, 32), (4, 64), (8, 96), (2, 128), (32, 128)] {
+            let tokens = 5;
+            let features = heads * width;
+            let eps = 1e-6f32;
+            let scale = (width as f32).sqrt().recip();
+            let reciprocal = 1.0 / width as f64;
+            let norm = Tensor::from_vec(data(width, 41), width, &Device::Cpu)?;
+            let wide = Tensor::from_vec(
+                data(tokens * (features + 7), 73),
+                (tokens, features + 7),
+                &Device::Cpu,
+            )?;
+            let z = wide.narrow(1, 7, features)?;
+            let gate = resident_sigmoid(&z)?;
+            let shape = (tokens, heads, width);
+            let raw = Tensor::from_vec(
+                (0..tokens * features)
+                    .map(|i| {
+                        if i % 29 == 0 {
+                            -0.0
+                        } else {
+                            ((i * 71 % 509) as f32 - 254.0) / 307.0
+                                * 2.0f32.powi((i % 31) as i32 - 15)
+                        }
+                    })
+                    .collect::<Vec<_>>(),
+                shape,
+                &Device::Cpu,
+            )?;
+            let reference = resident_gate(&(&raw * f64::from(scale))?, &z, &norm, eps)?;
+            // Compare the actual gate kernel before quantization can hide a rounding error.
+            let raw_values = raw.flatten_all()?.to_vec1::<f32>()?;
+            let mut input = dev.clone_htod(&raw_values)?;
+            let gate_gpu = dev.clone_htod(&gate.flatten_all()?.to_vec1::<f32>()?)?;
+            let norm_gpu = dev.clone_htod(&norm.to_vec1::<f32>()?)?;
+            let conv_bad = dev.alloc_zeros::<u32>(1)?;
+            let mut status = dev.alloc_zeros::<u32>(1)?;
+            let kernel = dev.get_or_load_func("qwen4_gdn_output_gate", &kernels::QWEN4)?;
+            let (rows, w) = ((tokens * heads) as u32, width as u32);
+            unsafe {
+                kernel
+                    .builder()
+                    .arg(&mut input)
+                    .arg(&gate_gpu)
+                    .arg(&norm_gpu)
+                    .arg(&conv_bad)
+                    .arg(&rows)
+                    .arg(&w)
+                    .arg(&scale)
+                    .arg(&eps)
+                    .arg(&reciprocal)
+                    .arg(&mut status)
+                    .launch(LaunchConfig {
+                        grid_dim: (rows.div_ceil(8), 1, 1),
+                        block_dim: (256, 1, 1),
+                        shared_mem_bytes: 0,
+                    })
+                    .map_err(candle::Error::wrap)?;
+            }
+            assert_eq!(dev.clone_dtoh(&status)?, [0]);
+            assert_eq!(
+                dev.clone_dtoh(&input)?
+                    .into_iter()
+                    .map(f32::to_bits)
+                    .collect::<Vec<_>>(),
+                bits(&reference)?,
+                "width={width}, heads={heads}"
+            );
+            let weight = Tensor::from_vec(data(64 * features, 79), (64, features), &Device::Cpu)?;
+            let mut projection = Projection::gguf(QTensor::quantize(&weight, GgmlDType::Q4K)?);
+            projection.offload_dense(&gpu)?;
+            let Projection::CudaDense(projection) = projection else {
+                panic!("expected packed GDN output")
+            };
+            if (heads, width) == (8, 32) {
+                // The total length is divisible by 96 but each 256-wide token
+                // is not. Such a head would mix adjacent token rows.
+                let bad_gate = Tensor::zeros((3, 256), DType::F32, &Device::Cpu)?;
+                let bad_norm = Tensor::ones(96, DType::F32, &Device::Cpu)?;
+                let bad_context = dev.alloc_zeros::<f32>(3 * 256)?;
+                assert!(projection
+                    .forward_gdn_context(bad_context, &bad_gate, &bad_norm, 96, eps, &conv_bad)
+                    .is_err());
+            }
+            let rows_cpu =
+                |seed| Tensor::from_vec(data(tokens * features, seed), shape, &Device::Cpu);
+            let (q, k, v) = (rows_cpu(19)?, rows_cpu(31)?, rows_cpu(39)?);
+            let beta = Tensor::from_vec(data(tokens * heads, 17), (tokens, heads), &Device::Cpu)?;
+            let decay = Tensor::from_vec(data(tokens * heads, 37), (tokens, heads), &Device::Cpu)?;
+            let original = Tensor::from_vec(
+                data(heads * width * width, 13),
+                (heads, width, width),
+                &Device::Cpu,
+            )?;
+            let initial = original
+                .transpose(1, 2)?
+                .contiguous()?
+                .to_device(&device)?
+                .transpose(1, 2)?;
+            let (full_cpu, next_cpu) = scan(&original, &q, &k, &v, &beta, &decay)?;
+            let scaled = (&full_cpu * f64::from(scale))?;
+            let expected = projection
+                .forward(&resident_gate(&scaled, &z, &norm, eps)?.reshape((tokens, features))?)?;
+            let (q, k, v) = (
+                q.to_device(&device)?,
+                k.to_device(&device)?,
+                v.to_device(&device)?,
+            );
+            let taps = Tensor::from_vec(data(4 * 256, 51), (256, 1, 4), &Device::Cpu)?
+                .to_device(&device)?;
+            let history = Tensor::from_vec(
+                data((tokens + 3) * 256, 43),
+                (tokens + 3, 256),
+                &Device::Cpu,
+            )?
+            .to_device(&device)?;
+            let before = gpu.snapshot();
+            let _ = gpu.shortconv(&history, &taps)?;
+            let (host, host_next) = gpu.scan(&initial, &q, &k, &v, &beta, &decay)?;
+            let trace = projection.forward(
+                &resident_gate(&(&host * f64::from(scale))?, &z, &norm, eps)?
+                    .reshape((tokens, features))?,
+            )?;
+            let trace_stats = gpu.snapshot();
+            let (_, bad) = gpu.shortconv_device(&history, &taps)?;
+            let (context, next) = gpu.scan_device(&initial, &q, &k, &v, &beta, &decay)?;
+            let got = projection.forward_gdn_context(context, &gate, &norm, width, eps, &bad)?;
+            let direct_stats = gpu.snapshot();
+            assert_eq!(bits(&trace)?, bits(&expected)?);
+            assert_eq!(bits(&got)?, bits(&expected)?);
+            assert_eq!(bits(&host_next)?, bits(&next_cpu)?);
+            assert_eq!(bits(&next)?, bits(&next_cpu)?);
+            assert_eq!(
+                trace_stats.download_bytes
+                    - before.download_bytes
+                    - (direct_stats.download_bytes - trace_stats.download_bytes),
+                (tokens * features * 4) as u64
+            );
+            assert_eq!(
+                direct_stats.upload_bytes
+                    - trace_stats.upload_bytes
+                    - (trace_stats.upload_bytes - before.upload_bytes),
+                (width * 4) as u64
+            );
+            assert_eq!(
+                direct_stats.gdn_resident_output_batches - trace_stats.gdn_resident_output_batches,
+                1
+            );
+            assert_eq!(
+                direct_stats.gdn_status_merged_batches - trace_stats.gdn_status_merged_batches,
+                1
+            );
+            let mut split = initial.clone();
+            for (start, n) in [(0, 3), (3, 1), (4, 1)] {
+                let take = |x: &Tensor| x.narrow(0, start, n);
+                let (context, next_state) = gpu.scan_device(
+                    &split,
+                    &take(&q)?,
+                    &take(&k)?,
+                    &take(&v)?,
+                    &take(&beta)?,
+                    &take(&decay)?,
+                )?;
+                let got = projection.forward_gdn_context(
+                    context,
+                    &take(&gate)?,
+                    &norm,
+                    width,
+                    eps,
+                    &conv_bad,
+                )?;
+                assert_eq!(bits(&got)?, bits(&take(&expected)?)?);
+                split = next_state;
+            }
+            assert_eq!(bits(&split)?, bits(&next_cpu)?);
+            assert_eq!(bits(&initial)?, bits(&original)?);
+            // A bad convolution must fail even when the scan and gate are finite.
+            let bad = dev.clone_htod(&[1u32])?;
+            let context = dev.clone_htod(&raw_values)?;
+            assert!(projection
+                .forward_gdn_context(context, &gate, &norm, width, eps, &bad)
+                .is_err());
+            let mut invalid = raw_values.clone();
+            invalid[17] = f32::NAN;
+            assert!(projection
+                .forward_gdn_context(
+                    dev.clone_htod(&invalid)?,
+                    &gate,
+                    &norm,
+                    width,
+                    eps,
+                    &conv_bad
+                )
+                .is_err());
+            let got = projection.forward_gdn_context(
+                dev.clone_htod(&raw_values)?,
+                &gate,
+                &norm,
+                width,
+                eps,
+                &conv_bad,
+            )?;
+            let expected = projection.forward(&reference.reshape((tokens, features))?)?;
+            assert_eq!(bits(&got)?, bits(&expected)?);
+        }
+        Ok(())
+    }
+
     #[test]
     fn gguf_gdn_recurrence_matches_pinned_scan_and_split_state() -> Result<()> {
         // ggml_gated_delta_net_ext at 59b71652, with two heads and asymmetric state.

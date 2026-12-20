@@ -278,6 +278,32 @@ pub(super) fn sigmoid(input: &Tensor) -> Result<Tensor> {
     candle_nn::ops::sigmoid(&input.to_dtype(DType::F32)?)?.to_dtype(input.dtype())
 }
 
+// Keep the host expf rounding used by the ordinary sigmoid. Large independent
+// gates use the CPU pool while the producer is queued on CUDA.
+#[cfg(feature = "cuda")]
+pub(super) fn resident_sigmoid(gate: &Tensor) -> Result<Tensor> {
+    use rayon::prelude::*;
+    if gate.elem_count() < 8192 || gate.track_op() || gate.dtype() != candle::DType::F32 {
+        return sigmoid(gate);
+    }
+    let gate = gate.contiguous()?;
+    let (storage, layout) = gate.storage_and_layout();
+    let (candle::Storage::Cpu(candle::CpuStorage::F32(source)), Some((start, end))) =
+        (&*storage, layout.contiguous_offsets())
+    else {
+        return sigmoid(&gate);
+    };
+    let values = source
+        .get(start..end)
+        .ok_or_else(|| candle::Error::msg("qwen4 CUDA: truncated host sigmoid gate"))?;
+    let gates = values
+        .par_iter()
+        .with_min_len(4096)
+        .map(|v| ((-v).exp() + 1.0).recip())
+        .collect::<Vec<_>>();
+    Tensor::from_vec(gates, gate.shape(), &Device::Cpu)
+}
+
 pub(super) fn silu(input: &Tensor) -> Result<Tensor> {
     input.to_dtype(DType::F32)?.silu()?.to_dtype(input.dtype())
 }
@@ -360,6 +386,8 @@ pub struct MixedResidual {
     geometry: Geometry,
     #[cfg(feature = "cuda")]
     resident: bool,
+    #[cfg(feature = "cuda")]
+    resident_input: Option<candle::cuda::cudarc::driver::CudaSlice<f32>>,
 }
 
 impl GatedResidual {
@@ -465,9 +493,19 @@ impl GatedResidual {
         if let (Projection::CudaResidual(..), Some(GgufDown::WithInjection(rank))) =
             (&self.down, self.gguf_down)
         {
-            return self.mix_resident(residual, rank);
+            return self.mix_resident(residual, rank, false);
         }
         self.mix_observed(residual, |_, _| {})
+    }
+
+    #[cfg(feature = "cuda")]
+    pub(super) fn mix_for_resident_consumer(&self, residual: &Tensor) -> Result<MixedResidual> {
+        if let (Projection::CudaResidual(..), Some(GgufDown::WithInjection(rank))) =
+            (&self.down, self.gguf_down)
+        {
+            return self.mix_resident(residual, rank, true);
+        }
+        self.mix(residual)
     }
 
     pub(super) fn mix_observed(
@@ -534,11 +572,25 @@ impl GatedResidual {
             geometry: g,
             #[cfg(feature = "cuda")]
             resident: false,
+            #[cfg(feature = "cuda")]
+            resident_input: None,
         })
     }
 }
 
 impl MixedResidual {
+    #[cfg(feature = "cuda")]
+    pub(super) fn resident_input(&self) -> Option<&candle::cuda::cudarc::driver::CudaSlice<f32>> {
+        self.resident_input.as_ref()
+    }
+
+    #[cfg(feature = "cuda")]
+    pub(super) fn take_resident_input(
+        &mut self,
+    ) -> Option<candle::cuda::cudarc::driver::CudaSlice<f32>> {
+        self.resident_input.take()
+    }
+
     pub fn injection_weights(&self) -> Option<&Tensor> {
         self.injection.as_ref()
     }

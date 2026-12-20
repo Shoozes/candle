@@ -1,8 +1,9 @@
 //! Resident Q8_0 pairs. The hidden activation is encoded in place on the
 //! device and only the final projection and injection logits return to CPU.
 use super::{ensure, kernels, GgmlDType, Hybrid, LaunchConfig, PushKernelArg, QMatMul, QTensor};
-use candle::cuda::cudarc::driver::CudaSlice;
+use candle::cuda::cudarc::driver::{CudaSlice, CudaView};
 use candle::{bail, CpuStorage, Device, Error, Result, Storage, Tensor};
+use rayon::prelude::*;
 
 // One workspace per model stream. All kernels take active lengths, so a
 // short decode never consumes the tail of a preceding prefill.
@@ -15,6 +16,15 @@ pub(super) struct Buffers {
     activated: Option<CudaSlice<u32>>,
     output: Option<CudaSlice<f32>>,
     mixed: Option<CudaSlice<f32>>,
+    scales: Option<CudaSlice<f32>>,
+}
+
+/// Both views borrow the current routed workspace under its lock. Neither
+/// can survive the shared projection or be reused for a later request.
+pub(super) struct Join<'a, 'b> {
+    pub(super) input: &'a CudaView<'b, f32>,
+    pub(super) routed: &'a CudaView<'b, f32>,
+    pub(super) scales: &'a Tensor,
 }
 
 fn overflow() -> Error {
@@ -24,6 +34,46 @@ fn overflow() -> Error {
 fn words(elements: u32) -> usize {
     // Each 32-value activation block stores one scale and eight int8x4 words.
     elements as usize / 32 * 9
+}
+
+// Every record owns a uniquely flagged output column. Compute independent
+// columns in parallel, retaining the original per-column stream order and
+// scalar host expf. Apply corrected values and device patches in record order.
+const PARALLEL_REPAIR_MIN: usize = 512;
+
+fn repair_columns(
+    records: &mut [f32],
+    norm: &[f32],
+    hidden: usize,
+    streams: usize,
+) -> Result<bool> {
+    let width = hidden * streams;
+    let size = norm.len() / streams;
+    let stride = streams + 1;
+    let inv = (streams as f32).recip();
+    let repair = |entry: &mut [f32]| -> Result<()> {
+        let i = entry[0].to_bits() as usize;
+        if i >= size {
+            bail!("qwen4 CUDA: invalid residual repair index")
+        }
+        let base = (i / hidden) * width + i % hidden;
+        let mut sum = 0f32;
+        for (j, w) in entry[1..].iter().enumerate() {
+            sum += norm[base + j * hidden] * ((-w).exp() + 1.0).recip();
+        }
+        entry[1] = sum * inv;
+        Ok(())
+    };
+    let parallel = records.len() / stride >= PARALLEL_REPAIR_MIN;
+    if parallel {
+        records
+            .par_chunks_exact_mut(stride)
+            .with_min_len(128)
+            .try_for_each(repair)?;
+    } else {
+        records.chunks_exact_mut(stride).try_for_each(repair)?;
+    }
+    Ok(parallel)
 }
 
 impl Hybrid {
@@ -84,6 +134,9 @@ impl Hybrid {
         last: &QMatMul,
         xs: &Tensor,
         extra: usize,
+        join: Option<Join<'_, '_>>,
+        resident_output: Option<&mut Option<CudaSlice<f32>>>,
+        #[cfg(test)] observe: Option<&mut dyn FnMut(&'static str, &Tensor)>,
     ) -> Result<Vec<f32>> {
         let a = Self::projection_weight(first, xs)?;
         let b = parallel
@@ -115,6 +168,15 @@ impl Hybrid {
         let hidden = elements(rank)?;
         let intermediate = elements(stride)?;
         let count = n.checked_add(elements(extra)?).ok_or_else(overflow)?;
+        if let Some(join) = &join {
+            if extra != 0
+                || join.input.len() != n as usize
+                || join.routed.len() != n as usize
+                || join.scales.dims() != [batch, 1]
+            {
+                bail!("qwen4 CUDA: incompatible joined expert geometry")
+            }
+        }
         let dev = self.device.as_cuda_device()?;
         let mut buffers = self
             .pairs
@@ -128,16 +190,22 @@ impl Hybrid {
             activated,
             output,
             mixed,
+            scales,
         } = &mut *buffers;
-        let x = ensure(input, dev, n as usize)?;
-        {
+        let staged;
+        let x = if let Some(join) = &join {
+            join.input
+        } else {
+            let x = ensure(input, dev, n as usize)?;
             let input = Self::compact_cpu_input(xs)?;
             let (storage, _) = input.storage_and_layout();
             let Storage::Cpu(CpuStorage::F32(values)) = &*storage else {
                 bail!("qwen4 CUDA: expected compact F32 input")
             };
             dev.memcpy_htod(values.as_slice(), &mut x.slice_mut(..n as usize))?;
-        }
+            staged = x.slice(..n as usize);
+            &staged
+        };
         let packed = ensure(encoded, dev, words(n))?;
         let low = ensure(gate, dev, intermediate as usize)?;
         let out = ensure(output, dev, count as usize)?;
@@ -149,7 +217,7 @@ impl Hybrid {
         unsafe {
             encode
                 .builder()
-                .arg(&*x)
+                .arg(x)
                 .arg(&mut *packed)
                 .arg(&n)
                 .launch(LaunchConfig::for_num_elems(n))
@@ -185,19 +253,53 @@ impl Hybrid {
                 .map_err(Error::wrap)?;
         }
         self.q8_project(c, activation, batch, out)?;
+        if let Some(join) = join {
+            let values = join.scales.flatten_all()?.to_vec1::<f32>()?;
+            if values.len() != batch as usize || values.iter().any(|v| !v.is_finite()) {
+                bail!("qwen4 CUDA: invalid joined expert scales")
+            }
+            #[cfg(test)]
+            if let Some(observe) = observe {
+                let routed =
+                    Tensor::from_vec(dev.clone_dtoh(join.routed)?, xs.shape(), &Device::Cpu)?;
+                let shared = Tensor::from_vec(
+                    dev.clone_dtoh(&out.slice(..n as usize))?,
+                    xs.shape(),
+                    &Device::Cpu,
+                )?;
+                observe("routed", &routed);
+                observe("shared", &shared.broadcast_mul(join.scales)?);
+            }
+            let scales = super::stage(scales, dev, &values)?;
+            let merge = dev.get_or_load_func("qwen4_join_experts", &kernels::QWEN4)?;
+            let width = u32::try_from(width)?;
+            unsafe {
+                merge
+                    .builder()
+                    .arg(&mut out.slice_mut(..n as usize))
+                    .arg(join.routed)
+                    .arg(&scales)
+                    .arg(&width)
+                    .arg(&n)
+                    .launch(LaunchConfig::for_num_elems(n))
+                    .map_err(Error::wrap)?;
+            }
+            return dev.clone_dtoh(&out.slice(..n as usize));
+        }
         if extra <= 1 || !self.options.fused_residual || batch <= 4 {
             return dev.clone_dtoh(&out.slice(..count as usize));
         }
-        self.mix_readback(xs, extra, x, out, mixed)
+        self.mix_readback(xs, extra, x, out, mixed, resident_output)
     }
 
     fn mix_readback(
         &self,
         xs: &Tensor,
         extra: usize,
-        x: &CudaSlice<f32>,
+        x: &CudaView<'_, f32>,
         out: &CudaSlice<f32>,
         mixed: &mut Option<CudaSlice<f32>>,
+        resident_output: Option<&mut Option<CudaSlice<f32>>>,
     ) -> Result<Vec<f32>> {
         let dev = self.device.as_cuda_device()?;
         let (batch, width) = xs.dims2()?;
@@ -255,6 +357,7 @@ impl Hybrid {
             return dev.clone_dtoh(&out.slice(..count as usize));
         }
         self.update(|s| s.download_bytes += u64::from(payload) * 4);
+        let mut repairs = Vec::new();
         if used > 0 {
             let input = Self::compact_cpu_input(xs)?;
             let (storage, _) = input.storage_and_layout();
@@ -262,23 +365,50 @@ impl Hybrid {
                 bail!("qwen4 CUDA: expected F32 mixer input")
             };
             let (output, records) = values.split_at_mut(active as usize);
-            let hidden = features as usize;
-            let inv = (streams as f32).recip();
-            for entry in records[1..]
-                .chunks_exact(stride as usize)
-                .take(used as usize)
-            {
-                let i = entry[0].to_bits() as usize;
-                if i >= size as usize {
-                    bail!("qwen4 CUDA: invalid residual repair index")
-                }
-                let base = (i / hidden) * width + i % hidden;
-                let mut sum = 0f32;
-                for (j, w) in entry[1..].iter().enumerate() {
-                    sum += norm[base + j * hidden] * ((-w).exp() + 1.0).recip();
-                }
-                output[i] = sum * inv;
+            let records = &mut records[1..1 + used as usize * stride as usize];
+            let parallel = repair_columns(records, norm, features as usize, streams as usize)?;
+            if parallel {
+                self.update(|s| s.parallel_sparse_repair_records += u64::from(used));
             }
+            if resident_output.is_some() {
+                repairs.reserve_exact(2 * used as usize);
+            }
+            for entry in records.chunks_exact(stride as usize) {
+                let i = entry[0].to_bits() as usize;
+                output[i] = entry[1];
+                if resident_output.is_some() {
+                    repairs.extend([i as u32, entry[1].to_bits()]);
+                }
+            }
+        }
+        if let Some(output) = resident_output {
+            if values[..size as usize].iter().any(|v| !v.is_finite()) {
+                bail!("qwen4 CUDA: nonfinite resident mixed input");
+            }
+            // The CPU consumer uses the corrected host values. Preserve the
+            // same active device values for the adjacent resident FFN.
+            if !repairs.is_empty() {
+                let count = u32::try_from(repairs.len() / 2)?;
+                let patch = dev.clone_htod(&repairs)?;
+                let repair = dev.get_or_load_func("qwen4_patch_mix", &kernels::QWEN4)?;
+                // The host checked every column index against size.
+                unsafe {
+                    repair
+                        .builder()
+                        .arg(&mut dst.slice_mut(..size as usize))
+                        .arg(&patch)
+                        .arg(&count)
+                        .launch(LaunchConfig::for_num_elems(count))
+                        .map_err(Error::wrap)?;
+                }
+                self.update(|s| {
+                    s.mixed_repair_upload_bytes += repairs.len() as u64 * 4;
+                    s.upload_bytes += repairs.len() as u64 * 4;
+                });
+            }
+            // Lend the live workspace to the FFN after releasing the pair
+            // lock. Routing returns it once the shared projection finishes.
+            *output = mixed.take();
         }
         values.truncate(active as usize);
         Ok(values)
@@ -291,7 +421,17 @@ impl Hybrid {
         down: &QMatMul,
         xs: &Tensor,
     ) -> Result<Tensor> {
-        let output = self.q8_pair(gate, Some(up), down, xs, 0)?;
+        let output = self.q8_pair(
+            gate,
+            Some(up),
+            down,
+            xs,
+            0,
+            None,
+            None,
+            #[cfg(test)]
+            None,
+        )?;
         self.update(|s| {
             s.shared_gate_up_uploads += 1;
             s.shared_projections += 3;
@@ -301,6 +441,54 @@ impl Hybrid {
         Tensor::from_vec(output, xs.shape(), &Device::Cpu)
     }
 
+    pub(super) fn joined_shared(
+        &self,
+        weights: [&QMatMul; 3],
+        xs: &Tensor,
+        join: Join<'_, '_>,
+        #[cfg(test)] observe: Option<&mut dyn FnMut(&'static str, &Tensor)>,
+    ) -> Result<Vec<f32>> {
+        let scale_bytes = join.scales.elem_count() as u64 * 4;
+        let values = self.q8_pair(
+            weights[0],
+            Some(weights[1]),
+            weights[2],
+            xs,
+            0,
+            Some(join),
+            None,
+            #[cfg(test)]
+            observe,
+        )?;
+        if values.iter().any(|v| !v.is_finite()) {
+            bail!("qwen4 CUDA: nonfinite joined expert result")
+        }
+        self.update(|s| {
+            s.shared_projections += 3;
+            s.joined_expert_batches += 1;
+            s.upload_bytes += scale_bytes;
+        });
+        Ok(values)
+    }
+
+    pub(in crate::models::qwen4) fn recycle_mixed(&self, mixed: CudaSlice<f32>) -> Result<()> {
+        if !std::sync::Arc::ptr_eq(mixed.stream(), &self.device.as_cuda_device()?.cuda_stream()) {
+            bail!("qwen4 CUDA: mixed workspace spans streams");
+        }
+        let mut buffers = self
+            .pairs
+            .lock()
+            .map_err(|_| Error::msg("qwen4 CUDA: unavailable pair workspace"))?;
+        if buffers
+            .mixed
+            .as_ref()
+            .is_none_or(|old| old.len() < mixed.len())
+        {
+            buffers.mixed = Some(mixed);
+        }
+        Ok(())
+    }
+
     pub(in crate::models::qwen4) fn residual_pair(
         &self,
         down: &QMatMul,
@@ -308,12 +496,24 @@ impl Hybrid {
         xs: &Tensor,
         rank: usize,
         streams: usize,
-    ) -> Result<(Tensor, Tensor)> {
+        keep_mixed: bool,
+    ) -> Result<(Tensor, Tensor, Option<CudaSlice<f32>>)> {
         let (rows, channels) = xs.dims2()?;
         if streams == 0 || !matches!(up,QMatMul::QTensor(w) if w.shape().dims2()?.1 == rank) {
             bail!("qwen4 CUDA: invalid residual rank")
         }
-        let mut output = self.q8_pair(down, None, up, xs, streams)?;
+        let mut resident_output = None;
+        let mut output = self.q8_pair(
+            down,
+            None,
+            up,
+            xs,
+            streams,
+            None,
+            keep_mixed.then_some(&mut resident_output),
+            #[cfg(test)]
+            None,
+        )?;
         let width =
             if self.options.fused_residual && output.len() != xs.elem_count() + rows * streams {
                 channels / streams
@@ -330,8 +530,49 @@ impl Hybrid {
         Ok((
             Tensor::from_vec(output, (rows, width), &Device::Cpu)?,
             Tensor::from_vec(tail, (rows, streams), &Device::Cpu)?,
+            resident_output,
         ))
     }
+}
+
+#[test]
+fn parallel_sparse_repair_matches_ordered_host_reference() -> Result<()> {
+    let (hidden, streams, rows) = (2048, 4, 7);
+    let width = hidden * streams;
+    let norm: Vec<_> = (0..rows * width)
+        .map(|i| ((i * 131 % 509) as f32 - 254.0) / 307.0)
+        .collect();
+    for count in [1, PARALLEL_REPAIR_MIN - 1, PARALLEL_REPAIR_MIN, 2048] {
+        let mut records: Vec<_> = (0..count)
+            .flat_map(|i| {
+                let column = (i * 997) % (rows * hidden);
+                [f32::from_bits(column as u32), -7.57584, 0.3, 45.0, -97.0]
+            })
+            .collect();
+        let expected: Vec<_> = records
+            .chunks_exact(streams + 1)
+            .map(|record| {
+                let i = record[0].to_bits() as usize;
+                let base = (i / hidden) * width + i % hidden;
+                let mut sum = 0f32;
+                for j in 0..streams {
+                    sum += norm[base + j * hidden] * ((-record[j + 1]).exp() + 1.0).recip();
+                }
+                (sum * (streams as f32).recip()).to_bits()
+            })
+            .collect();
+        assert_eq!(
+            repair_columns(&mut records, &norm, hidden, streams)?,
+            count >= PARALLEL_REPAIR_MIN
+        );
+        assert!(records
+            .chunks_exact(streams + 1)
+            .map(|r| r[1].to_bits())
+            .eq(expected));
+        records[0] = f32::from_bits((rows * hidden) as u32);
+        assert!(repair_columns(&mut records, &norm, hidden, streams).is_err());
+    }
+    Ok(())
 }
 
 #[test]
@@ -352,11 +593,21 @@ fn resident_mixer_replays_midpoints_and_overflow() -> Result<()> {
         gates[..count].fill(w);
         gates[128..].copy_from_slice(&[1., 2., 3., 4.]);
         let out = dev.clone_htod(&gates)?;
-        let got = gpu.mix_readback(&xs, 4, &x, &out, &mut slot)?;
+        let mut resident = None;
+        let got = gpu.mix_readback(&xs, 4, &x.as_view(), &out, &mut slot, Some(&mut resident))?;
         if count == 2 {
             assert_eq!(got, gates);
+            assert!(resident.is_none());
         } else {
             assert_eq!(got.len(), 36);
+            let resident = resident.ok_or_else(|| Error::msg("missing repaired device values"))?;
+            assert_eq!(
+                dev.clone_dtoh(&resident.slice(..32))?
+                    .iter()
+                    .map(|x| x.to_bits())
+                    .collect::<Vec<_>>(),
+                got[..32].iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+            );
             assert_eq!(
                 got[0].to_bits(),
                 (0.25 * ((-w).exp() + 1.).recip()).to_bits()
@@ -364,6 +615,24 @@ fn resident_mixer_replays_midpoints_and_overflow() -> Result<()> {
             assert_eq!(&got[32..], &gates[128..]);
         }
     }
-    assert!(gpu.mix_readback(&xs, 4, &x, &x, &mut slot).is_err());
+    assert!(gpu
+        .mix_readback(&xs, 4, &x.as_view(), &x, &mut slot, None)
+        .is_err());
+    input[0] = f32::NAN;
+    let invalid = Tensor::from_vec(input.clone(), (1, 128), &Device::Cpu)?;
+    let bad = dev.clone_htod(&input)?;
+    let gates = dev.alloc_zeros::<f32>(132)?;
+    let mut resident = None;
+    assert!(gpu
+        .mix_readback(
+            &invalid,
+            4,
+            &bad.as_view(),
+            &gates,
+            &mut slot,
+            Some(&mut resident),
+        )
+        .is_err());
+    assert!(resident.is_none());
     Ok(())
 }

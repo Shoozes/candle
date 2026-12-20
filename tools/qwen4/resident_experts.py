@@ -123,6 +123,24 @@ def check_dispatch(row, previous, expected, *, historical=False):
                 f"inconsistent cold replay {field}")
         if field == "upload_bytes":
             require(first - before >= expected["kv_upload_bytes"], "KV upload exceeds total upload")
+    if "mixed_repair_upload_bytes" in initial:
+        before, first, total = (stats[phase]["mixed_repair_upload_bytes"]
+                                for phase in ("before", "first", "total"))
+        require(all(map(nonnegative, (before, first, total)))
+                and (previous is not None or before == 0)
+                and 0 <= first - before == total - first
+                and first - before <= 2 * sum(expected.get(key, 0) for key in (
+                    "mixed_reuse_bytes", "gdn_mixed_reuse_bytes", "qsa_input_reuse_bytes")),
+                "inconsistent residual repair payload")
+    if "parallel_sparse_repair_records" in initial:
+        before, first, total = (stats[phase]["parallel_sparse_repair_records"]
+                                for phase in ("before", "first", "total"))
+        require(all(map(nonnegative, (before, first, total)))
+                and (previous is not None or before == 0)
+                and 0 <= first - before == total - first
+                and (first == before or (first - before >= 512
+                                         and expected.get("fused_residual_batches", 0) > 0)),
+                "inconsistent parallel residual repair records")
     return stats["total"]
 
 
@@ -195,6 +213,38 @@ def _check_request(case, cpu, row, flags, storage):
     if tiled or "batched_iq_projections" in row.get("cuda", {}).get("before", {}):
         require(not tiled or routed, "batched IQ requires GPU routing")
         counts["batched_iq_projections"] = 120 * (n // chunk + int(n % chunk >= 8)) if tiled else 0
+    if "joined_expert_batches" in row.get("cuda", {}).get("before", {}):
+        counts["joined_expert_batches"] = counts["routed_batches"] if tiled else 0
+        if tiled:
+            counts["shared_gate_up_uploads"] = 0
+    if "mixed_reuse_batches" in row.get("cuda", {}).get("before", {}):
+        reuse = tiled and "--gguf-fused-residual" in flags
+        mixed_chunks = n // chunk + int(n % chunk > 4) if reuse else 0
+        mixed_rows = n - (n % chunk if n % chunk <= 4 else 0) if reuse else 0
+        counts["mixed_reuse_batches"] = 40 * mixed_chunks
+        counts["mixed_reuse_bytes"] = 40 * mixed_rows * 2048 * 4
+        counts["ple_bf16_convolutions"] = counts["convolutions"] if tiled else 0
+        if "gdn_mixed_reuse_batches" in row["cuda"]["before"]:
+            chunks = counts["convolutions"]
+            rows = n + generated
+            counts["gdn_mixed_reuse_batches"] = 30 * mixed_chunks
+            counts["gdn_mixed_reuse_bytes"] = 30 * mixed_rows * 2048 * 4
+            counts["qsa_input_reuse_projections"] = 40 * chunks if reuse else 0
+            counts["qsa_input_reuse_bytes"] = 40 * rows * 2048 * 4 if reuse else 0
+            counts["qsa_input_staged_batches"] = 10 * (chunks - mixed_chunks) if reuse else 0
+            counts["qsa_input_staged_bytes"] = 10 * (rows - mixed_rows) * 2048 * 4 if reuse else 0
+            if "qsa_grouped_readbacks" in row["cuda"]["before"]:
+                counts["qsa_grouped_readbacks"] = counts["qsa_batches"] if reuse else 0
+            if "qsa_gate_overlap_batches" in row["cuda"]["before"]:
+                counts["qsa_gate_overlap_batches"] = counts["qsa_batches"] if reuse else 0
+            if "qsa_resident_output_batches" in row["cuda"]["before"]:
+                counts["qsa_resident_output_batches"] = counts["qsa_batches"] if reuse else 0
+                counts["qsa_context_readback_avoided_bytes"] = 10 * rows * 4096 * 4 if reuse else 0
+            if "gdn_resident_output_batches" in row["cuda"]["before"]:
+                counts["gdn_resident_output_batches"] = counts["recurrent_scans"] if reuse else 0
+                counts["gdn_status_merged_batches"] = counts["gdn_convolutions"] if reuse else 0
+                counts["gdn_scan_readback_avoided_bytes"] = 30 * rows * 4096 * 4 if reuse else 0
+                counts["gdn_norm_upload_bytes"] = 30 * chunks * 128 * 4 if reuse else 0
     return counts
 
 

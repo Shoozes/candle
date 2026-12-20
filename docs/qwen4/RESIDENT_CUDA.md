@@ -166,8 +166,8 @@ to allow tracing without a replay. Its binary SHA-256 is
 Eight independently accepted jobs reported zero starting position and
 zero prefix reuse. Through EOF and cleanup, fresh launches took
 139.88 and 139.32 s; one load took 114.15 and 114.48 s. Median pair
-completion improved by 18.1%. First accepted results took 69.48–70.05 s
-fresh and 69.65–69.71 s resident. Per-job asset pinning took about 32 s
+completion improved by 18.1%. First accepted results took 69.48â€“70.05 s
+fresh and 69.65â€“69.71 s resident. Per-job asset pinning took about 32 s
 and a model load about 25 s. This benchmark includes both costs and
 used two distinct orderings with uncontrolled OS cache state.
 Symbio Code owns any later real-pair trial and the Janitor integration.
@@ -302,7 +302,7 @@ the desktop. CPU and desktop activity varied.
 
 | Estimate limit | Routed layers on GPU | Decode, tokens/s | Hit, s | Reset, s | Board MiB |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| CPU build | 0 | 3.87 | 10.486 | 27.578 | — |
+| CPU build | 0 | 3.87 | 10.486 | 27.578 | â€” |
 | 5,120 MiB | 0 | 4.40 | 6.314 | 14.553 | 2,409 |
 | 6,144 MiB | 4 | 4.66 | 5.800 | 13.318 | 3,266 |
 | 10,000 MiB | 18 | 10.13 | 3.474 | 7.859 | 7,428 |
@@ -320,7 +320,7 @@ CUDA means shared work still runs on the board.
 The [12 full-input cases](D:/Compact_Evidence/candle/runs/qwen4-adaptive-9fbc2995-20261215-01/tilecuda2dozen/independent.json)
 returned all nine cited answers and three `UNKNOWN` controls, matching
 91 CPU decision digests, EOS and cold reset. Median prefill was
-32.24 s, with 18.9× speedup comparing median prefill times with
+32.24 s, with 18.9Ã— speedup comparing median prefill times with
 the recorded CPU run. Across requests, prefill reached 142.1 tokens/s and
 decode reached 28.2 steps/s. Median time to the first token was
 34.07 s. The launcher prints each answer at completion.
@@ -656,19 +656,286 @@ the 64-row control against 1,024 rows with GPU routing, batched IQ and
 fusion. Prefill medians fell from 32.523 to 18.605 s (42.8%).
 The separate fusion comparison reduced the median from 20.639 to
 18.590 s (9.9%), winning all three pairs. The combined candidate
-decoded at 31.65–32.19 tokens/s; cold first tokens took 43.07–43.44 s.
+decoded at 31.65â€“32.19 tokens/s; cold first tokens took 43.07â€“43.44 s.
 
 The same combined flags passed all 12 frozen requests with one load,
 91 exact CPU decisions, all citations and resets. Median prefill was
-18.222 s and median decode 33.33 tokens/s (24.39–36.36).
+18.222 s and median decode 33.33 tokens/s (24.39â€“36.36).
 Ten cases reached 30 tokens/s. The first cold result took 40.662 s;
-the remaining first-token times were 15.671–19.677 s. The 20 GiB Job
+the remaining first-token times were 15.671â€“19.677 s. The 20 GiB Job
 peaked at 15.79 GiB, free VRAM stayed above 8,197 MiB and returned
 to 23,240 MiB. All 13 launches had clean timing and zero child/Job exit.
 The ten-second first-token target and 30 tokens/s on every case remain
 open. Keep the flags opt-in. Retained [terminal rows and pair timings](D:/Compact_Evidence/candle/runs/qwen4-prefill-0fe5d267-20261219-01/terminal.json)
 separate authentication from prefill. Profile the remaining warm
 prefill before changing arithmetic or context defaults.
+
+### Tiled packed dense projections
+
+The [Nsight attribution](D:/Compact_Evidence/candle/runs/qwen4-prefill-profile-7f27ab44-20261219-01/attribution.json)
+on the published runtime covers the approximate first prefill from the
+first GPU kernel to the first decode Q8-long kernel. GPU kernels totaled
+5.066 s; H2D and D2H copies totaled 4.992 s (24.07 GB and 16.78 GB
+respectively). The CUDA D2H API accumulated 8.430 s including waits.
+These measures overlap. Profiler overhead and concurrent GPU activity
+exclude its wall time from performance grading. Q5_K was the largest
+individual kernel (0.843 s), followed by QSA values (0.720 s).
+
+On local tree `79d2a0f6de9bd8a8708d5aa2b572aa7ad99cb698` based on
+`7f27ab44`, the existing batched-IQ option also selects four-column
+packed dense kernels for Q4_K, Q5_K and IQ4_XS at complete prefill tiles.
+Each token retains its original accumulation and correction order;
+short or incomplete batches and Q6_K retain the single-column kernels.
+The focused CUDA fixture passed all three packed formats, partial
+batches and subsequent decode. The [retained receipt](D:/Compact_Evidence/candle/runs/qwen4-prefill-profile-7f27ab44-20261219-01/receipt.json)
+binds the source and binaries, exact test, three alternating code
+comparisons and independent suite grade.
+
+| 5,048-token prefill | Control | Tiled candidate |
+| --- | ---: | ---: |
+| Pair 1 | 21.510 s | 20.047 s |
+| Pair 2 | 21.572 s | 19.540 s |
+| Pair 3 | 20.743 s | 19.826 s |
+| Median | 21.510 s | 19.826 s |
+
+All three clean pairs won (7.8% median reduction), with exact parity
+and reset. Candidate decode reached 30.61â€“31.19 tokens/s. All 12 suite
+requests reproduced the 91 CPU hashes, answers, citations and resets.
+The suite peaked at 15.79 GiB Job memory and released its owned Job.
+New Chrome and GenEye GPU processes invalidated suite timing; observed
+prefill median 19.476 s, decode range 23.26â€“36.08 tokens/s and six
+cases reaching 30 tokens/s are descriptive only. The ten-second target
+and every-case decode target remain open.
+
+Prioritize the duplicated routed/shared input upload and result readback
+in the GPU-routed prefill path for the next transfer experiment.
+The 120-second pre-launch quiet window also prevented a retry despite
+109 consecutive clean seconds. A 15-second preflight subsequently
+admitted three clean pairs with the same in-run sampling, reserve,
+exactness and release requirements. Keep the in-run timing guard.
+
+### Joined routed and shared experts
+
+Local tree `d3cf10c990298fe57943badfb1a8d892b96d66a1` extends the dense-tile candidate.
+For fully resident GPU routing with batched IQ, the shared Q8 gate/up
+borrows the routed CUDA input. The shared result reads the CPU-computed
+scale per token, multiplies and adds to the routed result with separate
+F32 operations, and reads the combined output back once. The focused
+CUDA fixture checked exact separate and joined outputs at 8, 7 and 1 rows.
+
+The 5,048-token code case and its reset each removed 800 shared
+input uploads, 1,658,233,760 upload bytes and 1,659,043,840 download bytes
+(3.32 GB total logical payload per pass). The [retained proof](D:/Compact_Evidence/candle/runs/qwen4-joined-experts-7f27ab44-20261219-01/receipt.json) binds exact trees,
+binaries, the fixture, the transfer comparison and the verified Job exits.
+The clean control prefill was 19.727 s; the 19.470 s candidate measurement
+was rejected for concurrent GPU activity. Repeatable speedup is unproven.
+A separate concurrent Qwen4 launch breached the 2 GiB reserve; the owned
+suite process was stopped and its Job released before retry.
+
+All 12 requests, 91 CPU decision hashes, source coverage, citations and exact resets passed.
+Peak Job memory was 15.80 GiB, with at least 8,353 MiB free VRAM. The Job and owned GPU process exited.
+The timing guard rejected the suite (concurrent GPU process). Observed median prefill was 21.043 s, decode 28.82 tokens/s
+(2/12 reached 30). The ten-second and every-case decode goals remain open.
+Keep the joined experiment within the existing opt-in flags.
+
+### Residual workspace handoff and compact PLE samples
+
+Local tree `046ba1db31dd77b1cf3baa32329baafcb698e9dd` extends the joined expert candidate.
+The fused FFN mixer lends its active CUDA workspace to device routing.
+Sparse host-expf corrections scatter into that same allocation, which
+returns to the pair workspace after the shared projection. The compact
+PLE convolution accepts the already rounded BF16 input bits, including
+history, while retaining the original F32 product and ordered F64 sum.
+
+The 5,048-token code case reused 200 resident mixer batches per pass.
+It avoided 1,654,128,640 activation upload bytes, added
+48,738,192 repair bytes, and saved 85,901,312 PLE
+sample bytes, yielding 1,691,291,760 fewer logical upload bytes
+with unchanged download volume on both comparisons.
+Four CUDA fixtures cover midpoint and overflow repair, active workspace
+reuse, exact routed and shared results, and BF16 convolution. The [retained receipt](D:/Compact_Evidence/candle/runs/qwen4-residual-waits-7f27ab44-20261220-01/receipt.json)
+binds the source, binaries, timings and independent numerical checks.
+
+The older dense-versus-joined retest admitted no clean pair due to Chrome
+GPU process churn. The new comparison produced 1 clean pair(s)
+(control/candidate 18.250/17.833 s). Concurrent GPU activity prevented a
+complete clean alternating series. Keep speed promotion pending.
+
+All 91 CPU decisions, answers, citations and 12 exact resets passed.
+The suite timing guard rejected concurrent GPU process. Observed median prefill 18.121 s,
+decode 29.94 tokens/s (6/12 reached 30),
+peak Job 15.72 GiB and minimum free VRAM
+7,767 MiB. Both Job and child exited zero. The under-ten-second
+and every-case decode targets remain open.
+
+### GDN and QSA input workspace reuse
+
+Local tree `944e6983901a569c2422fb19d413c8cb070ddbc3` extends the residual and PLE candidate.
+GDN's QKV and controls consume the same exact device mix.
+QSA shares that mix among index, query/gate, key and value projections.
+For a short host-only mixed chunk, QSA stages once and reuses the active
+allocation across all four projections. The CPU controls, recurrent state,
+KV updates and ordering remain on their existing qualified paths.
+
+The 5,048-token code screen accounted for 1,240,596,480 GDN
+and 1,659,043,840 QSA projection-local upload bytes avoided.
+Subtract 1,228,800 bytes of shared QSA staging and
+50,682,304 additional repair bytes to obtain
+2,847,729,216 bytes of net additional upload savings.
+Download volume matched. Four CUDA fixtures and the exact scoped build
+are bound by the [retained receipt](D:/Compact_Evidence/candle/runs/qwen4-attention-reuse-7f27ab44-20261220-01/receipt.json).
+
+GPU process churn rejected the first pair. The
+[reversed retry](D:/Compact_Evidence/candle/runs/qwen4-attention-reuse-7f27ab44-20261220-01/retry-receipt.json) passed the timing guard.
+Control/candidate prefill was 18.036/17.912 s and warm replay
+17.219/17.245 s. Decode was 32.54/32.97 tokens/s.
+One clean pair confirms the transfer savings again, and repeatable speedup
+remains unproven.
+All 91 CPU decision hashes and 12 exact resets passed, including answers and citations.
+The suite timing guard rejected concurrent GPU process. Observed median prefill 17.549 s,
+median decode 31.99 tokens/s (10/12 reached 30),
+peak Job 15.62 GiB and minimum free VRAM
+8,244 MiB. Both Job and child exited zero.
+Keep the experimental flags opt-in and qualify clean repeated performance
+before advancing the ten-second and every-case decode claims.
+
+### Grouped QSA readback and host RMS normalization
+
+The [diagnostic trace](D:/Compact_Evidence/candle/runs/qwen4-host-waits-7f27ab44-20261220-01/attribution.json) uses a disposable
+instrumented derivative of `944e6983`. The recovered Nsight process streams
+have 16 exact CPU decision hashes and exact reset. No profiling code is
+included in the production candidate. First-prefill CPU grouped RMS took
+1.442 s, residual sparse repair 0.849 s, residual normalization 0.802 s,
+and residual combine 0.735 s. CUDA D2H API time was 6.122 s including
+queued GPU work, versus 1.721 s of device copy time. The QSA context
+readback alone took 1.318 s including waits. These spans overlap and
+profiler overhead excludes them from clean timing promotion.
+
+Production tree `7137e4e2e3cb653d583780a387a390002f26d19a` groups QSA index, query/gate,
+key and value projections into disjoint device ranges. It reuses packed
+Q8_K activations and reads the four results together. The opt-in CUDA
+attention and PLE callers use direct grouped F32 normalization, preserving
+the existing ordered F64 square mean, F32 inverse and scale rounding.
+The CPU and unfused routes preserve their existing normalization behavior.
+
+Both code arms preserved the same logical payload, with
+800 projection-local readbacks reduced to
+200 grouped readbacks (600 calls avoided)
+per first pass. Four focused fixtures cover exact GDN/QSA projections,
+grouped RMS across 32/128/256/2,048 widths and strided inputs, and the
+previous mixer repair and overflow controls. The [retained receipt](D:/Compact_Evidence/candle/runs/qwen4-host-waits-7f27ab44-20261220-01/receipt.json) binds the
+diagnostic and production source, binaries and replay evidence.
+
+The first paired timing was rejected because of concurrent GPU activity.
+The [reversed comparison](D:/Compact_Evidence/candle/runs/qwen4-host-waits-7f27ab44-20261220-01/retry-receipt.json) passed the timing guard. Control and candidate
+prefill took 17.997 and 16.974 s (5.7% lower), with warm replay
+16.809 and 16.034 s and decode 33.56 and 34.09 tokens/s. Both arms
+matched all 16 decision hashes, reset exactly and released their GPU jobs.
+One clean pair remains insufficient to establish repeatable speedup.
+All 91 decision hashes, answers, citations and 12 exact resets matched CPU.
+The suite timing guard passed. Observed median prefill 16.337 s,
+median decode 32.60 tokens/s (10/12 reached 30),
+peak Job 15.69 GiB and minimum free VRAM
+8,326 MiB. Both child and Job exited zero.
+Keep speed promotion pending until the alternating and suite timing goals pass.
+
+### Parallel sparse repair and overlapped QSA gates
+
+Local production tree `ee37fe423bbdcfa79b6d49b994242021c5fe9a0d` replays
+independent sparse residual columns in parallel from 512 records onward.
+Each column keeps the ordered host expf and F32 multiply/add arithmetic.
+The record buffer holds corrected results before serial host and device
+patches. QSA submits selected attention kernels before computing the exact
+host sigmoid, using parallel independent elements for large gates. Raw
+context and gated trace values remain available, and logical payload is
+unchanged. The five focused fixtures cover threshold, invalid index,
+midpoint and overflow, strided sigmoid, and attention page edges.
+
+The [verification receipt](D:/Compact_Evidence/candle/runs/qwen4-sparse-attention-7f27ab44-20261220-01/receipt.json)
+binds the locked CPU/CUDA checks and the 12-case replay. The first clean
+code pair measured 18.358 to 16.833 s prefill (8.3%), 16.828 to 15.716 s
+warm replay, and 32.12 to 33.19 tokens/s. The candidate evaluated 12,427,562
+repair records in parallel and overlapped 200 QSA gates per code pass.
+Two subsequent pairs were rejected by the timing guard due to concurrent
+GPU activity. All 91 decisions, citations, and 12 resets matched CPU.
+The suite guard also rejected timing due to a concurrent GPU process.
+Observed median prefill 15.923 s, warm replay 15.788 s, and decode 30.56
+tokens/s (7/12 reached 30). Peak Job 15.69 GiB, minimum free VRAM 7,874 MiB.
+Clean repeatable speedup and the target remain open. The owner Job exited
+zero and released its GPU allocations.
+
+### Device-resident gated QSA output projection
+
+Local tree `04aab5231d79ca79478fdbdf75adbf7126dce7f4` submits selected
+attention, evaluates the exact host sigmoid, applies the F32 product on
+CUDA and encodes the result for the packed output projection on the same
+stream. A separate device status word accompanies the projected rows in
+the final readback. Nonfinite raw context or gated output causes refusal
+before the tentative KV and index state commit. The traced path still
+returns raw context and gated values. Untraced generation alone selects
+the resident packed path.
+
+The [verification receipt](D:/Compact_Evidence/candle/runs/qwen4-context-resident-7f27ab44-20261220-01/receipt.json)
+binds the targeted CUDA fixture for F32, F16 and Q8_0 pages, full and split
+chunks, cached decode, nonfinite refusal and recovery, the 256K page-edge
+fixture, the CPU accounting control and the 12-case live replay.
+The code pair preserved exact 16 decision hashes and reset. It executed
+200 direct projections, eliminated 829,521,120 net readback bytes and kept
+upload and sparse repair counts unchanged. All 91 decisions, citations
+and 12 resets matched CPU. The 12 first passes executed 1,420 direct
+projections and avoided 9,512,872,400 net readback bytes. Both timing
+arms and the suite were rejected by the guard due to concurrent GPU
+activity. Observed median prefill 17.430 s, warm replay 16.312 s, decode
+29.63 tokens/s (5/12 reached 30). Peak Job 15.75 GiB, minimum free VRAM
+7,686 MiB. Child and runner exited zero with no remaining Job processes.
+The board-wide release timing criterion was also rejected. Keep the
+speed claim and targets pending a clean comparison.
+
+### Device-resident GDN scan and gated output projection
+
+Local production tree `9d0e3b7bc9ba62e1841326656ee2b57eda7026d9` carries
+recurrent scan output directly through the ordered F32-square/F64-mean
+RMS, applying the existing host sigmoid and packed output projection on
+CUDA. The ShortConv status travels in the final projection status word,
+so neither it nor the raw scan requires a separate readback. Nonfinite
+context, gate or convolution status refuses the forward before its new
+recurrent state commits. The observed path retains its CPU gate and raw
+scan output. The small norm vector uploads once per recurrent chunk.
+
+The [verification receipt](D:/Compact_Evidence/candle/runs/qwen4-gdn-resident-7f27ab44-20261220-01/receipt.json)
+binds raw gate bits at widths 32, 64, 96 and 128, exact full and split
+projected output and recurrent states, nonfinite and merged-status
+refusal/recovery, neighboring QSA dispatch and width-32/33 CPU fixtures.
+The clean candidate code arm returned 16 exact decisions, with 16.651 s
+prefill, 14.667 s warm replay and 32.82 tokens/s decode. Its comparison
+baseline was rejected for a concurrent GenEye MCP process. The verified
+payload reduction was 2,488,565,760 net readback bytes per code pass,
+600 resident projections and 600 merged status checks. Norm traffic
+increased by 307,200 bytes. All 91 decisions, citations and 12 resets
+matched CPU. The 12 first passes avoided 28,538,634,240 net readback bytes
+across 4,260 resident projections. Concurrent Chrome processes invalidated
+the suite timing. Observed medians were 15.316 s prefill, 14.376 s warm
+replay and 31.83 tokens/s decode (9/12 reached 30). Peak Job was 15.90 GiB
+with 7,469 MiB minimum free VRAM. Both Job and child exited zero and left
+no remaining processes. Repeatable speedup and the targets remain open.
+
+The publication candidate adds one per-token width guard before the GDN
+normalization launch. A focused CUDA regression rejects three 256-wide
+rows with a 96-wide head, which otherwise spans adjacent token rows. All
+valid fixture widths, full and split states and refusal controls passed on
+runtime tree `be530e79b87ff6a2e018d23d37802786a77a4f64`.
+The pinned 4096-wide input and 128-wide head satisfy the new guard. The
+12-case model receipt above remains bound to its earlier executed tree.
+[Focused proof](D:/Compact_Evidence/candle/runs/qwen4-resident-publish-7f27ab44-20261220-01/resident_gdn_gate_projection_matches_ordered_reference.json).
+
+The publication candidate adds one per-token width guard before the GDN
+normalization launch. A focused CUDA regression rejects three 256-wide
+rows with a 96-wide head, which otherwise spans adjacent token rows. All
+valid fixture widths, full and split states and refusal controls passed on
+runtime tree `be530e79b87ff6a2e018d23d37802786a77a4f64`.
+The pinned 4096-wide input and 128-wide head satisfy the new guard. The
+12-case model receipt above remains bound to its earlier executed tree.
+[Focused proof](D:/Compact_Evidence/candle/runs/qwen4-resident-publish-7f27ab44-20261220-01/resident_gdn_gate_projection_matches_ordered_reference.json).
 
 ### Synchronized direct readback
 
@@ -695,8 +962,8 @@ The [alternating replay](D:/Compact_Evidence/candle/runs/qwen4-prefill-bf2e00b0-
 accepted six runs on the 5,048-token code prompt. Baseline versus direct
 prefill in milliseconds was 32054/30410, 42017/32742 and 39375/34144,
 reversing order in pair two. All 16 decisions and resets matched each
-time. Direct cold first tokens took 57.94–63.16 seconds including load,
-with 26.74–29.13 tokens/s decode. Neither target passed on code.
+time. Direct cold first tokens took 57.94â€“63.16 seconds including load,
+with 26.74â€“29.13 tokens/s decode. Neither target passed on code.
 The subsequent 12-case replay matched all 91 decisions and resets.
 Chrome GPU activity and 20.76 GiB free at cleanup invalidated timing.
 The model exited zero and the runner returned 125. No retry was admitted.
@@ -722,7 +989,13 @@ JSON separately and only emits performance after both checks pass.
 Use Python 3.11+, psutil and
 nvidia-smi. Admit only reviewed desktop PIDs. The guard samples at roughly
 one-second intervals and rejects gaps over five seconds. Sampling cannot
-exclude shorter interference.
+exclude shorter interference. A newly observed packaged Codex desktop
+helper caused a prelaunch refusal in the GDN fixture batch. The
+[identity review](D:/Compact_Evidence/candle/runs/qwen4-gdn-resident-7f27ab44-20261220-01/desktop-review.json)
+verified PID, creation time, executable hash, and owning ChatGPT process
+before admitting that exact helper. Numerical fixtures then passed. A
+process appearing during a timing run, including GenEye or a new Chrome
+PID, remains a timing rejection.
 
 Retain the returned records. Grade the captures independently first.
 Call `prefill_win(control, trial, control_row, trial_row)` for each cold
@@ -1040,3 +1313,10 @@ process cleanup and VRAM release in the separate runtime records.
 AI-edited: 2026-12-17T09:47:35-05:00 | agent=Codex/root | task=work | change=bind IQ buffer reuse and separate cold load timing
 AI-edited: 2026-12-19T14:42:26-05:00 | agent=Codex/root | task=cleanup | change=record separate diagnostic and matched isolation evidence
 AI-edited: 2026-12-19T17:29:41-05:00 | agent=Codex/root | task=resident-prefill-closeout | change=record exact six paired wins and 12-case boundary
+AI-edited: 2026-12-19T18:42:29-05:00 | agent=Codex/root | task=cuda-dense-prefill | change=record profile, three timing wins and separate suite numerical proof
+AI-edited: 2026-12-19T19:25:25-05:00 | agent=Codex/root | task=qwen4-joined-experts | change=record scoped transfer and parity proof
+AI-edited: 2026-12-19T20:02:58-05:00 | agent=Codex/root | task=qwen4-residual-waits | change=record workspace reuse, packed PLE and exact replay
+AI-edited: 2026-12-19T20:27:59-05:00 | agent=Codex/root | task=qwen4-attention-reuse | change=record exact GPU GDN/QSA input handoff and replay proof
+AI-edited: 2026-12-19T21:18:25-05:00 | agent=Codex/root | task=qwen4-host-waits | change=retain Nsight attribution, grouped readback and exact RMS proof
+AI-edited: 2026-12-20T01:18:41-05:00 | agent=Codex/root | task=resident-cuda-publication | change=scope verified CUDA progress, tighten GDN geometry and trim outstanding work
+AI-edited: 2026-12-20T01:18:56-05:00 | agent=Codex/root | task=resident-cuda-publication | change=scope verified CUDA progress, tighten GDN geometry and trim outstanding work

@@ -40,6 +40,21 @@ extern "C" __global__ void qwen4_conv(
     out[i] = float(sum);
 }
 
+// The same short convolution accepts BF16 sample bits without widening
+// the transfer. Conversion is exact, and the accumulation order is unchanged.
+extern "C" __global__ void qwen4_conv_bf16(
+    const uint16_t *samples, const float *taps, float *out, uint32_t total,
+    uint32_t channels, uint32_t kernel, uint32_t dilation) {
+    const size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i >= total) return;
+    double sum = 0;
+    for (size_t k = 0; k < kernel; ++k) {
+        const float x = __uint_as_float(uint32_t(samples[i + k * dilation * channels]) << 16);
+        sum += double(__fmul_rn(x, taps[(i % channels) * kernel + k]));
+    }
+    out[i] = float(sum);
+}
+
 // The Q6_K head uses GGML Q8_K activation rounding, including the sign of
 // the first maximum. One thread per activation block, reused by all rows.
 struct Activation {
@@ -444,6 +459,16 @@ extern "C" __global__ void qwen4_iq_combine(
     out[blockIdx.y*width+col] = *bad ? __uint_as_float(0x7fc00000u) : sum;
 }
 
+// The shared router's host sigmoid is already rounded to F32. Fold the
+// shared result into the routed result in the original multiply/add order.
+extern "C" __global__ void qwen4_join_experts(
+    float *shared, const float *routed, const float *scales,
+    unsigned width, unsigned count) {
+    const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count) return;
+    shared[i] = __fadd_rn(routed[i], __fmul_rn(shared[i], scales[i / width]));
+}
+
 #include "qwen4_attention.cuh"
 #include "qwen4_dense.cuh"
 #include "qwen4_scan.cuh" // recurrent scan and causal GDN filter
@@ -535,6 +560,13 @@ extern "C" __global__ void qwen4_mix_streams(
             for (unsigned j = 0; j < streams; ++j) record[1+j] = gate[base+j*hidden];
         }
     }
+}
+
+// Apply sparse host-expf repairs before the adjacent expert consumes the mix.
+extern "C" __global__ void qwen4_patch_mix(
+    float *output, const unsigned *records, unsigned count) {
+    const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) output[records[2*i]] = __uint_as_float(records[2*i+1]);
 }
 
 extern "C" __global__ void qwen4_q8_project(

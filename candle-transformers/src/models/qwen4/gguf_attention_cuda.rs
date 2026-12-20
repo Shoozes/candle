@@ -3,12 +3,13 @@
 //! overwrite a committed or concurrently cloned state.
 
 use super::{overflow, PageValue, Pages, ROWS};
+use crate::models::qwen4::layer_math::resident_sigmoid;
 use crate::models::qwen4::{
     attention::gguf_reduction_width,
-    gguf_hybrid::{Hybrid, RESIDENT_CONTEXT},
+    gguf_hybrid::{dense::Dense, Hybrid, RESIDENT_CONTEXT},
 };
 use candle::cuda::{
-    cudarc::driver::{DevicePtr, DeviceRepr, LaunchConfig, PushKernelArg},
+    cudarc::driver::{CudaSlice, DevicePtr, DeviceRepr, LaunchConfig, PushKernelArg},
     kernels,
 };
 use candle::{bail, Device, Error, Result, Tensor};
@@ -119,7 +120,55 @@ impl<T: PageValue + DeviceRepr> Pages<T> {
         query: &Tensor,
         ids: &Tensor,
         past: usize,
+        gate: Option<&Tensor>,
+    ) -> Result<(Tensor, Option<Tensor>)> {
+        self.attend_device(gpu, query, ids, past, |output, tokens| {
+            // The host sigmoid is independent of the selected values.
+            let gate = gate.map(resident_sigmoid).transpose()?;
+            let values = gpu.device.as_cuda_device()?.clone_dtoh(&output)?;
+            if values.iter().any(|v| !v.is_finite()) {
+                bail!("qwen4 CUDA: nonfinite attention output")
+            }
+            gpu.update(|s| {
+                s.qsa_gate_overlap_batches += u64::from(gate.is_some());
+                s.download_bytes += values.len() as u64 * 4;
+            });
+            let width = values.len() / tokens;
+            Ok((
+                Tensor::from_vec(values, (tokens, width), &Device::Cpu)?,
+                gate,
+            ))
+        })
+    }
+
+    pub(in crate::models::qwen4::attention) fn attend_projected(
+        &mut self,
+        gpu: &Hybrid,
+        query: &Tensor,
+        ids: &Tensor,
+        past: usize,
+        gate: &Tensor,
+        projection: &Dense,
     ) -> Result<Tensor> {
+        if !std::ptr::eq(gpu, projection.gpu.as_ref()) || !projection.is_packed() {
+            bail!("qwen4 CUDA: attention and packed output projection must share a stream")
+        }
+        self.attend_device(gpu, query, ids, past, |context, _| {
+            let gate = resident_sigmoid(gate)?;
+            let projected = projection.forward_qsa_context(context, &gate)?;
+            gpu.update(|s| s.qsa_gate_overlap_batches += 1);
+            Ok(projected)
+        })
+    }
+
+    fn attend_device<R>(
+        &mut self,
+        gpu: &Hybrid,
+        query: &Tensor,
+        ids: &Tensor,
+        past: usize,
+        finish: impl FnOnce(CudaSlice<f32>, usize) -> Result<R>,
+    ) -> Result<R> {
         // Select both kernels from the page element type, never from a
         // caller's flag. The template loads the stored value into F32.
         let (key_kernel, value_kernel) = match T::DTYPE {
@@ -284,20 +333,170 @@ impl<T: PageValue + DeviceRepr> Pages<T> {
                 })
                 .map_err(Error::wrap)?;
         }
-        let values = dev.clone_dtoh(&output)?;
+        // The consumer completes on the same stream while the page pointer
+        // guards and score workspace are still live.
+        let result = finish(output, tokens)?;
         drop(workspace);
-        if values.iter().any(|v| !v.is_finite()) {
-            bail!("qwen4 CUDA: nonfinite attention output")
-        }
         gpu.update(|s| {
             s.qsa_batches += 1;
             s.kv_upload_bytes += uploaded as u64;
             s.upload_bytes +=
                 (uploaded + q.len() * 4 + pointers.len() * 8 + groups.len() * 4) as u64;
-            s.download_bytes += values.len() as u64 * 4;
         });
-        Tensor::from_vec(values, (tokens, q.len() / tokens), &Device::Cpu)
+        Ok(result)
     }
+}
+
+#[test]
+fn resident_attention_sigmoid_matches_host() -> Result<()> {
+    for rows in [1, 7, 64, 1024] {
+        let width = 256;
+        let gate = Tensor::from_vec(
+            (0..rows * (width + 1))
+                .map(|i| ((i * 151 % 1201) as f32 - 600.0) / 7.0)
+                .collect::<Vec<_>>(),
+            (rows, width + 1),
+            &Device::Cpu,
+        )?
+        .narrow(1, 1, width)?;
+        let expected = super::super::sigmoid(&gate)?
+            .flatten_all()?
+            .to_vec1::<f32>()?;
+        let actual = resident_sigmoid(&gate)?.flatten_all()?.to_vec1::<f32>()?;
+        assert!(actual
+            .iter()
+            .map(|v| v.to_bits())
+            .eq(expected.iter().map(|v| v.to_bits())));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn resident_qsa_projected_context_matches_traced_and_refuses_invalid() -> Result<()> {
+    use crate::models::qwen4::bf16_projection::Projection;
+    use candle::quantized::{GgmlDType, QTensor};
+    let gpu = Hybrid::new(&Device::new_cuda(0)?)?;
+    let weight = Tensor::from_vec(
+        (0..64 * 256)
+            .map(|i| ((i * 117 % 509) as f32 - 254.0) / 401.0)
+            .collect(),
+        (64, 256),
+        &Device::Cpu,
+    )?;
+    let mut projection = Projection::gguf(QTensor::quantize(&weight, GgmlDType::Q4K)?);
+    projection.offload_dense(&gpu)?;
+    let Projection::CudaDense(projection) = projection else {
+        bail!("expected packed QSA projection")
+    };
+    check_projected_context::<f32>(&gpu, &projection)?;
+    check_projected_context::<half::f16>(&gpu, &projection)?;
+    check_projected_context::<u8>(&gpu, &projection)?;
+    let dev = gpu.device.as_cuda_device()?;
+    let gate = Tensor::zeros((1, 256), candle::DType::F32, &Device::Cpu)?;
+    for invalid in [f32::NAN, f32::INFINITY, -f32::INFINITY] {
+        let mut input = vec![0.0f32; 256];
+        input[17] = invalid;
+        assert!(projection
+            .forward_qsa_context(dev.clone_htod(&input)?, &gate)
+            .is_err());
+        let valid = dev.clone_htod(&vec![1.0f32; 256])?;
+        let want = projection.forward(&gate)?;
+        let got = projection.forward_qsa_context(valid, &gate)?;
+        assert_eq!(want.to_vec2::<f32>()?, got.to_vec2::<f32>()?);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn check_projected_context<T: PageValue + DeviceRepr>(
+    gpu: &Hybrid,
+    projection: &Dense,
+) -> Result<()> {
+    let data = |n: usize, h: usize, seed: usize| {
+        Tensor::from_vec(
+            (0..n * h * 64)
+                .map(|i| ((i * seed % 509) as f32 - 254.0) / 307.0)
+                .collect(),
+            (n, h, 64),
+            &Device::Cpu,
+        )
+    };
+    let bits = |x: &Tensor| -> Result<Vec<u32>> {
+        Ok(x.flatten_all()?
+            .to_vec1::<f32>()?
+            .into_iter()
+            .map(f32::to_bits)
+            .collect())
+    };
+    let mut traced = None;
+    let mut resident = None;
+    let mut past = 0;
+    // Full and split prefill, crossing a page, then cached decode.
+    for tokens in [64, 3, 1, 7, 1] {
+        let key = data(tokens, 2, 67 + past)?;
+        let value = data(tokens, 2, 123 + past)?;
+        let query = data(tokens, 4, 131 + past)?;
+        let gate = data(tokens, 4, 81 + past)?.reshape((tokens, 256))?;
+        let ids = (0..tokens)
+            .flat_map(|t| {
+                (0..past + tokens).map(move |id| if id <= past + t { id as i32 } else { -1 })
+            })
+            .collect::<Vec<_>>();
+        let ids = Tensor::from_vec(ids, (tokens, past + tokens), &Device::Cpu)?;
+        let mut a = Pages::<T>::append(traced.as_ref(), &key, &value)?;
+        let mut b = Pages::<T>::append(resident.as_ref(), &key, &value)?;
+        let before = gpu.snapshot();
+        let (context, gates) = a.attend_cuda(gpu, &query, &ids, past, Some(&gate))?;
+        let expected = projection.forward(&context.mul(&gates.ok_or_else(overflow)?)?)?;
+        let after_trace = gpu.snapshot();
+        let output = b.attend_projected(gpu, &query, &ids, past, &gate, projection)?;
+        let after_direct = gpu.snapshot();
+        assert_eq!(bits(&expected)?, bits(&output)?);
+        let avoided = (tokens * 256 * 4) as u64;
+        assert_eq!(
+            after_direct.qsa_resident_output_batches - after_trace.qsa_resident_output_batches,
+            1
+        );
+        assert_eq!(
+            after_direct.qsa_context_readback_avoided_bytes
+                - after_trace.qsa_context_readback_avoided_bytes,
+            avoided
+        );
+        assert_eq!(
+            after_trace.download_bytes
+                - before.download_bytes
+                - (after_direct.download_bytes - after_trace.download_bytes),
+            avoided - 4
+        );
+        assert_eq!(
+            after_trace.upload_bytes - before.upload_bytes,
+            after_direct.upload_bytes - after_trace.upload_bytes
+        );
+        traced = Some(a);
+        resident = Some(b);
+        past += tokens;
+    }
+    let original = resident.as_ref().ok_or_else(overflow)?;
+    let query = data(1, 4, 71)?;
+    let key = data(1, 2, 75)?;
+    let value = data(1, 2, 79)?;
+    let ids = Tensor::new(&[[0i32, past as i32]], &Device::Cpu)?;
+    let invalid_gate = Tensor::from_vec(vec![f32::NAN; 256], (1, 256), &Device::Cpu)?;
+    let mut refused = Pages::append(Some(original), &key, &value)?;
+    assert!(refused
+        .attend_projected(gpu, &query, &ids, past, &invalid_gate, projection)
+        .is_err());
+    assert_eq!(original.len, past);
+    let gate = Tensor::zeros((1, 256), candle::DType::F32, &Device::Cpu)?;
+    let mut recovered = Pages::append(Some(original), &key, &value)?;
+    let mut expected = Pages::append(traced.as_ref(), &key, &value)?;
+    let (context, gates) = expected.attend_cuda(gpu, &query, &ids, past, Some(&gate))?;
+    assert_eq!(
+        bits(&projection.forward(&context.mul(&gates.ok_or_else(overflow)?)?)?)?,
+        bits(&recovered.attend_projected(gpu, &query, &ids, past, &gate, projection)?)?
+    );
+    Ok(())
 }
 
 #[test]
@@ -366,10 +565,20 @@ fn check_page_edges<T: PageValue + DeviceRepr>() -> Result<()> {
             .to_vec1::<f32>()?;
         uploaded += pages.bytes() as u64;
         for _ in 0..2 {
-            let got = pages
-                .attend_cuda(&gpu, &query, &ids, past)?
+            let gate = query.reshape((3, heads * 2 * width))?;
+            let (got, overlapped) = pages.attend_cuda(&gpu, &query, &ids, past, Some(&gate))?;
+            let expected_gate = super::super::sigmoid(&gate)?
                 .flatten_all()?
                 .to_vec1::<f32>()?;
+            let actual_gate = overlapped
+                .ok_or_else(|| Error::msg("missing attention gate"))?
+                .flatten_all()?
+                .to_vec1::<f32>()?;
+            assert!(actual_gate
+                .iter()
+                .map(|v| v.to_bits())
+                .eq(expected_gate.iter().map(|v| v.to_bits())));
+            let got = got.flatten_all()?.to_vec1::<f32>()?;
             assert!(
                 got.iter()
                     .map(|v| v.to_bits())
@@ -394,7 +603,7 @@ fn check_page_edges<T: PageValue + DeviceRepr>() -> Result<()> {
             let mut appended =
                 Pages::append(Some(&pages), &data(1, heads, 71)?, &data(1, heads, 31)?)?;
             let ids = Tensor::new(&[[64i32, 65]], &Device::Cpu)?;
-            let _ = appended.attend_cuda(&gpu, &query.narrow(0, 0, 1)?, &ids, n)?;
+            let _ = appended.attend_cuda(&gpu, &query.narrow(0, 0, 1)?, &ids, n, None)?;
             assert!(Arc::ptr_eq(&before.pages[0], &appended.pages[0]));
             assert!(!Arc::ptr_eq(&before.pages[1], &appended.pages[1]));
             let original = before.tensors();
@@ -410,10 +619,14 @@ fn check_page_edges<T: PageValue + DeviceRepr>() -> Result<()> {
         }
         for invalid in [[0i32, 0], [-1, -1], [-2, 0], [0, past as i32 + 1]] {
             let ids = Tensor::from_vec(invalid.repeat(3), (3, 2), &Device::Cpu)?;
-            assert!(pages.attend_cuda(&gpu, &query, &ids, past).is_err());
+            assert!(pages.attend_cuda(&gpu, &query, &ids, past, None).is_err());
         }
     }
     assert_eq!(gpu.snapshot().qsa_batches, 2 * offsets.len() as u64 + 1);
+    assert_eq!(
+        gpu.snapshot().qsa_gate_overlap_batches,
+        2 * offsets.len() as u64
+    );
     // All heads share one scratch bank. None of it belongs to a session.
     assert_eq!(
         gpu.attention_scores.lock().unwrap().as_ref().unwrap().len(),

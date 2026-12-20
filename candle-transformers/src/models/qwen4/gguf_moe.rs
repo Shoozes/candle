@@ -450,10 +450,45 @@ impl Layer {
         cache: Option<&mut cache::LayerCache>,
         mut observe: impl FnMut(&'static str, &Tensor),
     ) -> Result<(Tensor, usize, gguf_ternary::Activity)> {
+        #[cfg(feature = "cuda")]
+        let joined = self.resident.as_ref().filter(|e| e.uses_joined_experts());
+        #[cfg(feature = "cuda")]
+        let mut mix = if joined.is_some() {
+            self.mix.mix_for_resident_consumer(attention)?
+        } else {
+            self.mix.mix(attention)?
+        };
+        #[cfg(not(feature = "cuda"))]
         let mix = self.mix.mix(attention)?;
         let input = &mix.mixed;
         observe("ffn_input", input);
         let mut ternary = gguf_ternary::Activity::default();
+        #[cfg(feature = "cuda")]
+        if let Some(experts) = joined {
+            if cache.is_some() || self.ternary_down.is_some() {
+                bail!("qwen4 CUDA: joined experts require unmodified resident weights")
+            }
+            let (router, k) = self.router.resident_router()?;
+            let (gpu, weights) = self.resident_shared()?;
+            let scales = self.shared_scale(input)?;
+            let (combined, bytes) = experts.route_joined(
+                input,
+                router,
+                k,
+                super::gguf_hybrid::routed::SharedBranch {
+                    gpu,
+                    weights,
+                    scales: &scales,
+                    mixed: mix.resident_input(),
+                },
+                #[cfg(test)]
+                &mut observe,
+            )?;
+            if let Some(input) = mix.take_resident_input() {
+                gpu.recycle_mixed(input)?;
+            }
+            return Ok((mix.combine(&combined)?, bytes, ternary));
+        }
         let route = || -> Result<(Tensor, usize)> {
             #[cfg(feature = "cuda")]
             if let Some(experts) = self.resident.as_ref().filter(|e| e.uses_gpu_routing()) {
@@ -485,35 +520,50 @@ impl Layer {
         };
         let (routed, bytes) = route()?;
         observe("routed", &routed);
-        let (rows, width) = input.dims2()?;
-        let router = input.flatten_all()?.to_vec1::<f32>()?;
-        let scores: Vec<_> = router
-            .chunks_exact(width)
-            .map(|row| gguf_router::dot(row, &self.shared_router))
-            .collect();
-        let scores = Tensor::from_vec(scores, (rows, 1), input.device())?;
+        let scales = self.shared_scale(input)?;
         #[cfg(feature = "cuda")]
         let shared = if self.resident.is_some() {
-            let (
-                Projection::Cuda(gate, gpu, false),
-                Projection::Cuda(up, u, false),
-                Projection::Cuda(down, d, false),
-            ) = (&self.shared.gate, &self.shared.up, &self.shared.down)
-            else {
-                bail!("qwen4 CUDA: missing resident shared projections")
-            };
-            if !Arc::ptr_eq(gpu, u) || !Arc::ptr_eq(gpu, d) {
-                bail!("qwen4 CUDA: shared projections span devices")
-            }
+            let (gpu, [gate, up, down]) = self.resident_shared()?;
             gpu.shared(gate, up, down, input)?
         } else {
             self.shared.forward(input)?
         };
         #[cfg(not(feature = "cuda"))]
         let shared = self.shared.forward(input)?;
-        let shared = shared.broadcast_mul(&sigmoid(&scores)?)?;
+        let shared = shared.broadcast_mul(&scales)?;
         observe("shared", &shared);
         Ok((mix.combine(&(routed + shared)?)?, bytes, ternary))
+    }
+
+    fn shared_scale(&self, input: &Tensor) -> Result<Tensor> {
+        let (rows, width) = input.dims2()?;
+        let router = input.flatten_all()?.to_vec1::<f32>()?;
+        let scores: Vec<_> = router
+            .chunks_exact(width)
+            .map(|row| gguf_router::dot(row, &self.shared_router))
+            .collect();
+        sigmoid(&Tensor::from_vec(scores, (rows, 1), input.device())?)
+    }
+
+    #[cfg(feature = "cuda")]
+    fn resident_shared(
+        &self,
+    ) -> Result<(
+        &Arc<super::gguf_hybrid::Hybrid>,
+        [&candle::quantized::QMatMul; 3],
+    )> {
+        let (
+            Projection::Cuda(gate, gpu, false),
+            Projection::Cuda(up, u, false),
+            Projection::Cuda(down, d, false),
+        ) = (&self.shared.gate, &self.shared.up, &self.shared.down)
+        else {
+            bail!("qwen4 CUDA: missing resident shared projections")
+        };
+        if !Arc::ptr_eq(gpu, u) || !Arc::ptr_eq(gpu, d) {
+            bail!("qwen4 CUDA: shared projections span devices")
+        }
+        Ok((gpu, [gate, up, down]))
     }
 
     fn route(

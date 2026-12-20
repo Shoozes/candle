@@ -289,3 +289,171 @@ fn routed_chain_preserves_order_and_rejects_invalid_routes() -> Result<()> {
     assert_eq!(gpu.snapshot().routed_selections, 12);
     Ok(())
 }
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn joined_shared_experts_match_separate_branches_and_save_transfers() -> Result<()> {
+    use crate::models::qwen4::{bf16_projection::Projection, gguf_hybrid::ResidentOptions};
+    let gpu = Hybrid::with_options(
+        &Device::new_cuda(0)?,
+        ResidentOptions {
+            gpu_routing: true,
+            batched_iq: true,
+            ..Default::default()
+        },
+    )?;
+    let mut grids = Grids::new();
+    let mut create = |dtype: GgmlDType, block: &[u8]| -> Result<_> {
+        let rows = block.repeat(128);
+        let mut swapped = rows.clone();
+        swapped.rotate_left(dtype.type_size());
+        let bytes = [rows.as_slice(), &swapped].concat().repeat(4);
+        Matrix::upload(
+            &gpu,
+            &mut grids,
+            qtensor_from_ggml(dtype, &bytes, vec![8, 256, 256], &Device::Cpu)?,
+        )
+    };
+    let gate = create(GgmlDType::Iq2S, &ROUTED[4748..4748 + 2 * 82])?;
+    let up = create(GgmlDType::Iq2Xs, &ROUTED[3096..3096 + 2 * 74])?;
+    let down = create(GgmlDType::Iq3S, &ROUTED[6464..6464 + 2 * 110])?;
+    let experts = Experts::new(gpu.clone(), gate, up, down)?;
+    let data = |n: usize, seed: usize| {
+        (0..n)
+            .map(|i| ((i * seed % 251) as f32 - 125.) / 131.)
+            .collect::<Vec<_>>()
+    };
+    let router = super::super::dense::Dense::router(
+        &gpu,
+        &Tensor::from_vec(data(8 * 256, 37), (8, 256), &Device::Cpu)?,
+    )?;
+    let weight = |shape: (usize, usize), seed: usize| -> Result<QMatMul> {
+        let w = Tensor::from_vec(data(shape.0 * shape.1, seed), shape, &Device::Cpu)?;
+        let mut p = Projection::gguf(QTensor::quantize(&w, GgmlDType::Q8_0)?);
+        gpu.upload(&mut p, false)?;
+        let Projection::Cuda(q, _, false) = p else {
+            panic!("expected CUDA Q8_0 projection")
+        };
+        Ok(q)
+    };
+    let gate = weight((64, 256), 43)?;
+    let up = weight((64, 256), 59)?;
+    let down = weight((256, 64), 71)?;
+    let weights = [&gate, &up, &down];
+    let inputs = Tensor::from_vec(data(9 * 256, 53), (9, 256), &Device::Cpu)?;
+    let bits = |tensor: &Tensor| -> Result<Vec<u32>> {
+        Ok(tensor
+            .flatten_all()?
+            .to_vec1::<f32>()?
+            .into_iter()
+            .map(f32::to_bits)
+            .collect())
+    };
+    for input in [
+        inputs.narrow(0, 1, 8)?,
+        inputs.narrow(0, 2, 7)?,
+        inputs.narrow(0, 8, 1)?,
+    ] {
+        let rows = input.dim(0)?;
+        let scales = Tensor::from_vec(
+            (0..rows)
+                .map(|i| ((i + rows) % 5) as f32 / 4.)
+                .collect::<Vec<_>>(),
+            (rows, 1),
+            &Device::Cpu,
+        )?;
+        let before = gpu.snapshot();
+        let (routed, _) = experts.route_on_device(&input, &router, 2, &mut |_, _| {})?;
+        let shared = gpu
+            .shared(&gate, &up, &down, &input)?
+            .broadcast_mul(&scales)?;
+        let expected = (&routed + &shared)?;
+        let separate = gpu.snapshot();
+        let mut observed = Vec::new();
+        let (joined, bytes) = experts.route_joined(
+            &input,
+            &router,
+            2,
+            SharedBranch {
+                gpu: &gpu,
+                weights,
+                scales: &scales,
+                mixed: None,
+            },
+            &mut |name, value| {
+                if matches!(name, "routed" | "shared") {
+                    observed.push((name, value.clone()));
+                }
+            },
+        )?;
+        assert_eq!(bytes, 0);
+        assert_eq!(bits(&joined)?, bits(&expected)?);
+        assert_eq!(observed.len(), 2);
+        assert_eq!(observed[0].0, "routed");
+        assert_eq!(observed[1].0, "shared");
+        assert_eq!(bits(&observed[0].1)?, bits(&routed)?);
+        assert_eq!(bits(&observed[1].1)?, bits(&shared)?);
+        let after = gpu.snapshot();
+        let payload = (rows * 256 * 4) as u64;
+        assert_eq!(separate.upload_bytes - before.upload_bytes, 2 * payload);
+        assert_eq!(
+            after.upload_bytes - separate.upload_bytes,
+            payload + rows as u64 * 4
+        );
+        assert_eq!(separate.download_bytes - before.download_bytes, 2 * payload);
+        assert_eq!(after.download_bytes - separate.download_bytes, payload);
+        assert_eq!(
+            after.shared_gate_up_uploads,
+            separate.shared_gate_up_uploads
+        );
+        assert_eq!(
+            after.joined_expert_batches - separate.joined_expert_batches,
+            1
+        );
+        assert_eq!(after.shared_projections - separate.shared_projections, 3);
+        let dev = gpu.device.as_cuda_device()?;
+        let resident = dev.clone_htod(&input.flatten_all()?.to_vec1::<f32>()?)?;
+        let (reused, _) = experts.route_joined(
+            &input,
+            &router,
+            2,
+            SharedBranch {
+                gpu: &gpu,
+                weights,
+                scales: &scales,
+                mixed: Some(&resident),
+            },
+            &mut |_, _| {},
+        )?;
+        assert_eq!(bits(&reused)?, bits(&expected)?);
+        let reused_stats = gpu.snapshot();
+        assert_eq!(
+            reused_stats.upload_bytes - after.upload_bytes,
+            rows as u64 * 4
+        );
+        assert_eq!(
+            reused_stats.mixed_reuse_bytes - after.mixed_reuse_bytes,
+            payload
+        );
+        assert_eq!(
+            reused_stats.mixed_reuse_batches - after.mixed_reuse_batches,
+            1
+        );
+        let bad = dev.alloc_zeros::<f32>(1)?;
+        assert!(experts
+            .route_joined(
+                &input,
+                &router,
+                2,
+                SharedBranch {
+                    gpu: &gpu,
+                    weights,
+                    scales: &scales,
+                    mixed: Some(&bad)
+                },
+                &mut |_, _| {},
+            )
+            .is_err());
+    }
+    Ok(())
+}

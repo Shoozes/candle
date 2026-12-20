@@ -14,6 +14,50 @@ batched IQ and fusion (42.8% prefill reduction) and for fusion alone
 resets on 12 cases. Median suite prefill was 18.222 s and decode
 33.33 tokens/s. Ten of 12 cases reached 30 tokens/s. The ten-second
 first-token target remains open. Keep these options opt-in.
+The [local dense-tile candidate](RESIDENT_CUDA.md#tiled-packed-dense-projections)
+won three additional clean pairs by a 7.8% median prefill reduction and
+preserved all 91 CPU decisions and resets across 12 cases. Concurrent
+GPU activity invalidated its suite timing.
+The [joined expert candidate](RESIDENT_CUDA.md#joined-routed-and-shared-experts)
+eliminated 3.32 GB of logical transfers per code pass with exact results.
+The suite reproduced all 91 decision hashes and 12 exact resets. The timing guard rejected the suite (concurrent GPU process). The performance goals remain open.
+The [residual and PLE candidate](RESIDENT_CUDA.md#residual-workspace-handoff-and-compact-ple-samples)
+eliminated 1.691 GB of additional upload payload per code pass.
+It matched all 91 CPU decision hashes and 12 resets.
+Clean pair count is 1. The ten-second and every-case decode targets remain open.
+The [GDN and QSA workspace candidate](RESIDENT_CUDA.md#gdn-and-qsa-input-workspace-reuse)
+removed 2.848 GB of additional logical upload payload per code pass.
+All 91 CPU decision hashes and 12 resets matched.
+One reversed clean pair measured 18.036/17.912 s prefill, with flat warm
+replay. The under-ten-second and every-case decode targets remain open.
+The [grouped readback and normalization candidate](RESIDENT_CUDA.md#grouped-qsa-readback-and-host-rms-normalization)
+avoids 600 QSA projection-local readbacks per code pass with unchanged
+logical transfer payload, and uses direct ordered host RMS on that route.
+All 91 CPU decision hashes and 12 resets matched. The clean suite median
+prefill was 16.337 s and median decode 32.60 tokens/s (10/12 reached 30).
+One clean reversed code pair showed 5.7% lower prefill. Repeatable timing
+and the under-ten-second and every-case decode targets remain open.
+The [sparse repair and overlapping QSA candidate](RESIDENT_CUDA.md#parallel-sparse-repair-and-overlapped-qsa-gates)
+matched all 91 CPU decisions, citations and 12 exact resets. Its one clean
+code pair showed 8.3% lower prefill, with unchanged logical transfer bytes.
+The two remaining pairs and the 12-case suite timing were rejected for
+concurrent GPU activity. Observed suite prefill median was 15.923 s and
+decode 30.56 tokens/s. The under-ten-second and every-case decode goals
+remain open.
+The [resident QSA output candidate](RESIDENT_CUDA.md#device-resident-gated-qsa-output-projection)
+eliminated 829.5 MB of net readback per code pass and 9.51 GB across the
+12 first passes. All 91 decision hashes, citations and resets matched.
+Concurrent GPU activity rejected both paired and suite timing. The
+observed suite median prefill was 17.430 s and median decode 29.63
+tokens/s. Keep speed promotion pending and the CUDA options opt-in.
+The [resident GDN candidate](RESIDENT_CUDA.md#device-resident-gdn-scan-and-gated-output-projection)
+removed 2.49 GB of net readback per code pass and 28.54 GB across the
+12 first passes. All 91 decisions, citations and resets were exact.
+Its clean candidate code arm measured 14.667 s warm replay and 32.82
+tokens/s decode. The baseline and suite timing were rejected for
+concurrent GenEye/Chrome processes. The under-ten-second and every-case
+decode targets remain open. A focused follow-up rejects invalid GDN head
+widths that cross token rows while retaining the exact valid fixture results.
 
 The local [request context diagnostic](RESIDENT_CUDA.md#request-context-diagnostic)
 has a CUDA-enabled build and model-free refusal proof. A separate Symbio
@@ -1561,3 +1605,9 @@ sealed execution allowance or rewrite earlier LFM/Qwen receipts.
 AI-edited: 2026-12-16T05:10:37-05:00 | agent=Codex/root | task=work | change=link bounded Q8 and resident CUDA results
 AI-edited: 2026-12-19T14:42:26-05:00 | agent=Codex/root | task=cleanup | change=bind current timing gate and completed isolation evidence
 AI-edited: 2026-12-19T17:29:41-05:00 | agent=Codex/root | task=resident-prefill-closeout | change=record exact six paired wins and 12-case boundary
+AI-edited: 2026-12-19T18:42:29-05:00 | agent=Codex/root | task=cuda-dense-prefill | change=record profile, three timing wins and separate suite numerical proof
+AI-edited: 2026-12-19T19:25:25-05:00 | agent=Codex/root | task=qwen4-joined-experts | change=record scoped transfer and parity proof
+AI-edited: 2026-12-19T20:02:58-05:00 | agent=Codex/root | task=qwen4-residual-waits | change=record workspace reuse, packed PLE and exact replay
+AI-edited: 2026-12-19T20:27:59-05:00 | agent=Codex/root | task=qwen4-attention-reuse | change=record exact GPU GDN/QSA input handoff and replay proof
+AI-edited: 2026-12-19T21:18:25-05:00 | agent=Codex/root | task=qwen4-host-waits | change=retain Nsight attribution, grouped readback and exact RMS proof
+AI-edited: 2026-12-20T01:18:56-05:00 | agent=Codex/root | task=resident-cuda-publication | change=scope verified CUDA progress, tighten GDN geometry and trim outstanding work

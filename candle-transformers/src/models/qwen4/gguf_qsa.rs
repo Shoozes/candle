@@ -268,17 +268,57 @@ pub(super) struct State<'a> {
 }
 
 impl State<'_> {
+    pub(super) fn forward(&mut self, residual: &Tensor) -> Result<Tensor> {
+        self.forward_impl(residual, false, |_, _| Ok(()))
+    }
+
     pub(super) fn forward_with(
         &mut self,
         residual: &Tensor,
+        observe: impl FnMut(&'static str, &Tensor) -> Result<()>,
+    ) -> Result<Tensor> {
+        self.forward_impl(residual, true, observe)
+    }
+
+    fn forward_impl(
+        &mut self,
+        residual: &Tensor,
+        _trace_attention: bool,
         mut observe: impl FnMut(&'static str, &Tensor) -> Result<()>,
     ) -> Result<Tensor> {
         let (cos, sin) = self
             .layer
             .rotary(self.attention.position(), residual.dim(0)?)?;
+        #[cfg(feature = "cuda")]
+        let gpu = self.attention.resident_gpu();
+        #[cfg(feature = "cuda")]
+        let mut mixed = if gpu.is_some() {
+            self.layer.mix.mix_for_resident_consumer(residual)?
+        } else {
+            self.layer.mix.mix(residual)?
+        };
+        #[cfg(not(feature = "cuda"))]
         let mixed = self.layer.mix.mix(residual)?;
         observe("mixed", &mixed.mixed)?;
         let mut staged = self.attention.clone();
+        #[cfg(feature = "cuda")]
+        let update = if let Some(gpu) = gpu {
+            let result = staged.forward_resident(
+                &mixed.mixed,
+                &cos,
+                &sin,
+                mixed.resident_input(),
+                !_trace_attention,
+                &mut observe,
+            )?;
+            if let Some(input) = mixed.take_resident_input() {
+                gpu.recycle_mixed(input)?;
+            }
+            result
+        } else {
+            staged.forward_with(&mixed.mixed, &cos, &sin, &mut observe)?
+        };
+        #[cfg(not(feature = "cuda"))]
         let update = staged.forward_with(&mixed.mixed, &cos, &sin, &mut observe)?;
         observe("projected", &update)?;
         let output = mixed.combine(&update)?;

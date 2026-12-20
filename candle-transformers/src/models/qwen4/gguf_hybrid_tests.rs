@@ -74,6 +74,14 @@ fn gpu_route_topk_matches_ggml_weights_ties_and_errors() -> Result<()> {
 fn resident_projections_match_cpu_at_mixed_precision() -> Result<()> {
     use candle::quantized::ggml_file::qtensor_from_ggml;
     let gpu = Hybrid::new(&Device::new_cuda(0)?)?;
+    let tiled_gpu = Hybrid::with_options(
+        &gpu.device,
+        ResidentOptions {
+            gpu_routing: true,
+            batched_iq: true,
+            ..Default::default()
+        },
+    )?;
     let width = 2048;
     let weights = Tensor::from_vec(
         (0..width * 35)
@@ -129,6 +137,22 @@ fn resident_projections_match_cpu_at_mixed_precision() -> Result<()> {
             _ => Projection::gguf(QTensor::quantize(&weights, dtype)?),
         };
         let cpu = p.forward(&inputs)?;
+        if matches!(dtype, GgmlDType::Q4K | GgmlDType::Q5K | GgmlDType::Iq4Xs) {
+            let mut tiled = p.clone();
+            tiled.offload_dense(&tiled_gpu)?;
+            let eight = Tensor::cat(&[&inputs, &inputs, &inputs.narrow(0, 1, 2)?], 0)?;
+            for input in [
+                eight.clone(),
+                eight.narrow(0, 1, 7)?,
+                eight.narrow(0, 7, 1)?,
+            ] {
+                compare(
+                    &p.forward(&input)?,
+                    &tiled.forward(&input)?,
+                    &format!("{dtype:?} prefill tile/tail"),
+                )?;
+            }
+        }
         p.offload_dense(&gpu)?;
         compare(&cpu, &p.forward(&inputs)?, &format!("{dtype:?}"))?;
         assert!(p.forward(&inputs.narrow(1, 0, width - 1)?).is_err());
@@ -147,10 +171,10 @@ fn resident_projections_match_cpu_at_mixed_precision() -> Result<()> {
         unreachable!()
     };
     let before = gpu.snapshot();
-    assert!(p.gdn_input(&b, &inputs, 35).is_err());
-    assert!(p.gdn_input(&p, &inputs, 16).is_err());
+    assert!(p.gdn_input(&b, &inputs, 35, None).is_err());
+    assert!(p.gdn_input(&p, &inputs, 16, None).is_err());
     assert_eq!(gpu.snapshot(), before);
-    let (qkv, z, ba) = p.gdn_input(&b, &inputs, 16)?;
+    let (qkv, z, ba) = p.gdn_input(&b, &inputs, 16, None)?;
     assert!(qkv.device().same_device(&gpu.device));
     compare(&merged.narrow(1, 0, 16)?, &qkv, "resident QKV")?;
     compare(&merged.narrow(1, 16, 19)?, &z, "resident gate")?;
@@ -165,6 +189,99 @@ fn resident_projections_match_cpu_at_mixed_precision() -> Result<()> {
         4 * (ba.elem_count() + z.elem_count()) as u64
     );
     assert_eq!(after.dense_projections - before.dense_projections, 2);
+
+    // Test the exact active slice and shared upload, including shrinking
+    // from a full prefill tile to a partial and one-row decode.
+    let eight = Tensor::cat(&[&inputs, &inputs, &inputs.narrow(0, 1, 2)?], 0)?;
+    let dev = gpu.device.as_cuda_device()?;
+    for input in [
+        eight.clone(),
+        eight.narrow(0, 1, 7)?,
+        eight.narrow(0, 7, 1)?,
+    ] {
+        let merged = p.forward(&input)?;
+        let controls = b.forward(&input)?;
+        let resident = dev.clone_htod(&input.flatten_all()?.to_vec1::<f32>()?)?;
+        let bytes = input.elem_count() as u64 * 4;
+        let before = gpu.snapshot();
+        let (qkv, z, ba) = p.gdn_input(&b, &input, 16, Some(&resident))?;
+        compare(&merged.narrow(1, 0, 16)?, &qkv, "mixed QKV")?;
+        compare(&merged.narrow(1, 16, 19)?, &z, "mixed gate")?;
+        compare(&controls, &ba, "mixed beta/alpha")?;
+        let after = gpu.snapshot();
+        assert_eq!(after.upload_bytes, before.upload_bytes);
+        assert_eq!(
+            after.gdn_mixed_reuse_batches - before.gdn_mixed_reuse_batches,
+            1
+        );
+        assert_eq!(
+            after.gdn_mixed_reuse_bytes - before.gdn_mixed_reuse_bytes,
+            bytes
+        );
+
+        for existing in [Some(&resident), None] {
+            let before = gpu.snapshot();
+            let outputs = p.with_qsa_input(&input, existing, |x| {
+                Ok([
+                    b.forward_resident(&input, Some(x))?,
+                    p.forward_resident(&input, Some(x))?,
+                    p.forward_resident(&input, Some(x))?,
+                    p.forward_resident(&input, Some(x))?,
+                ])
+            })?;
+            compare(&controls, &outputs[0], "QSA index")?;
+            for output in &outputs[1..] {
+                compare(&merged, output, "QSA projection")?;
+            }
+            let after = gpu.snapshot();
+            let staged = u64::from(existing.is_none());
+            assert_eq!(after.upload_bytes - before.upload_bytes, staged * bytes);
+            assert_eq!(
+                after.qsa_input_staged_batches - before.qsa_input_staged_batches,
+                staged
+            );
+            assert_eq!(
+                after.qsa_input_staged_bytes - before.qsa_input_staged_bytes,
+                staged * bytes
+            );
+            assert_eq!(
+                after.qsa_input_reuse_projections - before.qsa_input_reuse_projections,
+                4
+            );
+            assert_eq!(
+                after.qsa_input_reuse_bytes - before.qsa_input_reuse_bytes,
+                4 * bytes
+            );
+            let before = gpu.snapshot();
+            let grouped = p.with_qsa_input(&input, existing, |x| {
+                p.qsa_group([b.as_ref(), p.as_ref(), p.as_ref(), p.as_ref()], &input, x)
+            })?;
+            for (expected, actual) in outputs.iter().zip(&grouped) {
+                compare(expected, actual, "grouped QSA")?;
+            }
+            let after = gpu.snapshot();
+            assert_eq!(after.upload_bytes - before.upload_bytes, staged * bytes);
+            assert_eq!(
+                after.download_bytes - before.download_bytes,
+                4 * merged.elem_count() as u64 * 4
+            );
+            assert_eq!(
+                after.qsa_grouped_readbacks - before.qsa_grouped_readbacks,
+                1
+            );
+            assert_eq!(
+                after.qsa_input_reuse_projections - before.qsa_input_reuse_projections,
+                4
+            );
+            assert_eq!(
+                after.qsa_input_reuse_bytes - before.qsa_input_reuse_bytes,
+                4 * bytes
+            );
+        }
+        let invalid = dev.alloc_zeros::<f32>(1)?;
+        assert!(p.gdn_input(&b, &input, 16, Some(&invalid)).is_err());
+        assert!(p.forward_resident(&input, Some(&invalid)).is_err());
+    }
     Ok(())
 }
 
@@ -309,6 +426,24 @@ fn hybrid_packed_projections_and_conv() -> Result<()> {
         assert_eq!(bits(&expected)?, bits(&gpu.conv(&samples, &taps, 6, 3)?)?);
     }
     let s = gpu.snapshot();
+    // Compact BF16 sample payload, including the convolution history.
+    for n in [64, 7, 1, 64] {
+        let samples = Tensor::from_vec(data(7 * (n + 6)), (1, 7, n + 6), &Device::Cpu)?
+            .to_dtype(DType::BF16)?;
+        let expected =
+            super::super::ple::gguf_short_conv(&samples.to_dtype(DType::F32)?, &taps, 6, 3)?;
+        let before = gpu.snapshot();
+        assert_eq!(bits(&expected)?, bits(&gpu.conv(&samples, &taps, 6, 3)?)?);
+        let after = gpu.snapshot();
+        assert_eq!(
+            after.ple_bf16_convolutions - before.ple_bf16_convolutions,
+            1
+        );
+        assert_eq!(
+            after.upload_bytes - before.upload_bytes,
+            (samples.elem_count() * 2 + taps.elem_count() * 4) as u64
+        );
+    }
     assert_eq!(
         (s.shared_projections, s.q8_heads, s.q6_heads, s.convolutions),
         (12, 6, 6, 6)
