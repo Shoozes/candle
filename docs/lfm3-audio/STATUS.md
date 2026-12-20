@@ -1,5 +1,25 @@
 # LFM3 current status
 
+## d1-2B text decision qualification
+
+The pinned LiquidAI `d1-2B` text decision path is implemented on
+Windows CPU and RTX 4090 using LFM3 set attention and the existing d1
+calibrated option readout. Six publisher decisions matched the CPU reference;
+CUDA preserved all six and the three-task comparison's 23 typed answers.
+Exact replay, pinned weights, bounded Jobs and released GPU passed.
+The consumed GenAce comparison produced 3/3 sufficient source/citation
+choices but only 1/3 full decisions on both devices. The recorded Qwen4
+baseline has 2/3 frozen ACCEPTs. The 4090 d1 Job took 18.86 seconds and peaked
+at 8.71 GiB total sampled GPU usage. The subsequent staged policy retained
+three sufficient source/citation choices and passed all 3 consumed decisions
+with independent missing-operand agreement and no tool dispatch. Opt-in BF16
+CUDA matched F32 on six publisher decisions and all 28 typed staged winners,
+with exact resets and process release. The matched Job took 27.82 s and
+peaked at 5.10 GiB sampled total GPU use. Earlier failed policy attempts and
+Qwen4's historical grades remain recorded. Fresh unseen decision quality,
+actual tool integration and longer-context BF16 stay unqualified.
+[Proof and runbook](D1_2B.md).
+
 ## Current single-w3 qualification
 
 | Lane | Current result |
@@ -821,3 +841,5 @@ AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-scale-exchange | change=rec
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-scale-exchange-intake | change=record the externally supplied fixture intake proof
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cuda-command-recheck | change=record the check shared by offline verification and preparation
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cuda-initialized-allocation | change=record the warmed allocator outcome and process release
+AI-edited: 2026-12-20T19:32:43Z | agent=Codex/root | task=d1-2b-native | change=record Windows text decision qualification and quality gate
+AI-edited: 2026-12-20T21:03:11Z | agent=Codex/root | task=d1-2b-staged-bf16 | change=bind staged decision and BF16 proof; retain independent evaluation gate

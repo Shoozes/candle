@@ -1,5 +1,31 @@
 # LFM3-Audio remaining work
 
+## GenUni d1-2B decision dataset and held-out evaluation
+
+Use the [three consumed development records](D:/Compact_Evidence/candle/runs/d1-2b-staged-bf16-20261220-01/genuni-development-decisions.jsonl)
+and the [dataset manifest](D:/Compact_Evidence/candle/runs/d1-2b-staged-bf16-20261220-01/genuni-development-manifest.json).
+GenUni owns dataset preparation and any separately authorized training.
+GenAce owns the frozen independent rubric. Candle owns native inference
+and the staged decision evaluator. Start with 8–12 development cases and
+at least 24 fresh held-out cases, split by disjoint repository/revision
+groups before tuning. Include positive arithmetic, necessary and irrelevant
+missing facts, no-fit, unsupported scope, duplicate or reversed operands,
+and incomplete citations. Each record must bind public source revision
+and file/span hashes, available facts and units, allowed operations,
+expected disposition, exact operands or missing facts, accepted/rejected
+proposals and their verified outcomes. Keep held-out labels sealed.
+
+Done when the split and provenance validate, all held-out records have
+independent frozen rubric and exact evidence bindings, and the unchanged
+staged F32 and BF16 CUDA policies are graded before any selected training.
+Report exact disposition, source support, operand/missing-fact accuracy,
+unsafe dispatch (must be zero), escalation on disagreement, median/p95
+latency, peak host/GPU memory, and reset. Preserve the three consumed
+results, all failures and the Qwen4 historical baseline. Training and
+post-training evaluation require their own selected scope.
+Fused projections and longer-context BF16 remain independent performance
+gates. Image/video and additional typed readouts remain separate.
+
 No Candle implementation remains in the selected finite CPU-F32 TTS/ASR slice
 or the October 29 WAV-padding repair. Completed criteria and proof are in
 [HISTORY](HISTORY.md) and [STATUS](STATUS.md). The WAV repair was published at
@@ -127,3 +153,5 @@ AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-scale-exchange | change=rec
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-scale-exchange-intake | change=route the pending producer artifacts through the verified fixture intake
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cuda-command-recheck | change=queue initialized allocation before numerical parity with a fresh verifier binding
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-cuda-initialized-allocation | change=advance the CUDA queue from measured capacity failure to a qualified memory change
+AI-edited: 2026-12-20T19:32:43Z | agent=Codex/root | task=d1-2b-native | change=record Windows text decision qualification and quality gate
+AI-edited: 2026-12-20T21:03:11Z | agent=Codex/root | task=d1-2b-staged-bf16 | change=bind staged decision and BF16 proof; retain independent evaluation gate

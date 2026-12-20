@@ -13,7 +13,9 @@ MVP inventories or consumer pins.
 - `docs/lfm3-audio/SOURCES.md`
 - `docs/lfm3-audio/HISTORY.md`
 - `docs/lfm3-audio/TERNARY.md`
+- `docs/lfm3-audio/D1_2B.md`
 - `candle-transformers/src/models/lfm3/mod.rs`
+- `candle-transformers/src/models/lfm3/decision.rs`
 - `candle-transformers/src/models/lfm3/config.rs`
 - `candle-transformers/src/models/lfm3/layers.rs`
 - `candle-transformers/src/models/lfm3/tests.rs`
@@ -29,6 +31,10 @@ MVP inventories or consumer pins.
 - `candle-transformers/src/models/liquid_codec/stream.rs`
 - `candle-examples/examples/lfm3-audio/main.rs`
 - `candle-examples/examples/lfm3-text.rs`
+- `candle-examples/examples/d1-2b.rs`
+- `tools/lfm3/d1_2b_reference.py`
+- `tools/lfm3/d1_2b_genace.py`
+- `tools/lfm3/test_d1_2b_genace.py`
 - `tools/lfm3/compare_probes.py`
 - `tools/lfm3/extract_bounded_report.py`
 - `tools/lfm3/verify_cpu_handoff.py`
@@ -109,3 +115,5 @@ AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-native-gguf-admission | cha
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-reproduction | change=register the bounded GGUF CUDA runner and fixture controls
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-gguf-scale-derivative | change=register the Python exporter and native admission owner
 AI-edited: 2026-11-30 | agent=Codex/root | task=lfm3-scale-exchange | change=register the shared Python and Rust recovery fixture
+AI-edited: 2026-12-20T19:32:43Z | agent=Codex/root | task=d1-2b-native | change=record Windows text decision qualification and quality gate
+AI-edited: 2026-12-20T21:03:11Z | agent=Codex/root | task=d1-2b-staged-bf16 | change=bind staged decision and BF16 proof; retain independent evaluation gate

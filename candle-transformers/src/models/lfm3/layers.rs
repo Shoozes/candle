@@ -1,5 +1,5 @@
 use super::packed::PackedMlp;
-use super::{Config, LayerState, LayerType};
+use super::{Config, DecisionLayout, LayerState, LayerType};
 use candle::{DType, Module, Result, Tensor};
 use candle_nn::{Linear, RmsNorm, VarBuilder};
 
@@ -71,7 +71,8 @@ pub(super) fn rotary(x: &Tensor, position: usize, cfg: &Config, kind: LayerType)
         &x.to_dtype(DType::F32)?.contiguous()?,
         &angle.cos()?,
         &angle.sin()?,
-    )
+    )?
+    .to_dtype(x.dtype())
 }
 
 #[derive(Debug, Clone)]
@@ -109,8 +110,19 @@ impl Attention {
         &self,
         x: &Tensor,
         position: usize,
+        state: Option<&mut LayerState>,
+        c: &Config,
+    ) -> Result<Tensor> {
+        self.forward_inner(x, position, state, c, None)
+    }
+
+    fn forward_inner(
+        &self,
+        x: &Tensor,
+        position: usize,
         mut state: Option<&mut LayerState>,
         c: &Config,
+        decision: Option<&DecisionLayout>,
     ) -> Result<Tensor> {
         let (batch, length, _) = x.dims3()?;
         let shape = |heads| (batch, length, heads, c.head_dim);
@@ -143,29 +155,63 @@ impl Attention {
             .checked_sub(previous)
             .ok_or_else(|| candle::Error::Msg("invalid LFM3 cache position".into()))?;
         let sliding = self.kind == LayerType::SlidingAttention;
-        let mask = (0..length)
-            .flat_map(|i| {
-                (0..keys).map(move |j| {
-                    let query = position + i;
-                    let key = start + j;
-                    if (c.is_causal && key > query)
-                        || (sliding && key.saturating_add(c.sliding_window) <= query)
-                    {
-                        f32::NEG_INFINITY
-                    } else {
-                        0.0
-                    }
-                })
-            })
-            .collect::<Vec<_>>();
-        let mask = Tensor::from_vec(mask, (1, 1, length, keys), x.device())?;
         let repeat = c.num_attention_heads / c.num_key_value_heads;
         let rk = crate::utils::repeat_kv(k.clone(), repeat)?;
         let rv = crate::utils::repeat_kv(v.clone(), repeat)?.contiguous()?;
-        let weights = (q.matmul(&rk.t()?)? / (c.head_dim as f64).sqrt())?.broadcast_add(&mask)?;
-        let y = candle_nn::ops::softmax_last_dim(&weights)?
-            .matmul(&rv)?
-            .transpose(1, 2)?;
+        let scale = (c.head_dim as f64).sqrt();
+        let y = if let Some(layout) = decision {
+            // Bound attention scratch independently of sequence length. Sliding
+            // layers also limit the key extent to the causal window of the block.
+            let mut chunks = Vec::new();
+            for query_start in (0..length).step_by(128) {
+                let width = (length - query_start).min(128);
+                let query_end = query_start + width;
+                let (key_start, key_end) = if sliding {
+                    (query_start.saturating_sub(c.sliding_window - 1), query_end)
+                } else {
+                    (0, keys)
+                };
+                let key_width = key_end - key_start;
+                let mask = layout.mask(
+                    query_start..query_end,
+                    key_start..key_end,
+                    sliding.then_some(c.sliding_window),
+                    x.device(),
+                )?;
+                let weights = (q
+                    .narrow(2, query_start, width)?
+                    .matmul(&rk.narrow(2, key_start, key_width)?.t()?)?
+                    .to_dtype(DType::F32)?
+                    / scale)?
+                    .broadcast_add(&mask)?;
+                chunks.push(
+                    candle_nn::ops::softmax_last_dim(&weights)?
+                        .to_dtype(x.dtype())?
+                        .matmul(&rv.narrow(2, key_start, key_width)?)?,
+                );
+            }
+            Tensor::cat(&chunks, 2)?
+        } else {
+            let mask = (0..length)
+                .flat_map(|i| {
+                    (0..keys).map(move |j| {
+                        let query = position + i;
+                        let key = start + j;
+                        if (c.is_causal && key > query)
+                            || (sliding && key.saturating_add(c.sliding_window) <= query)
+                        {
+                            f32::NEG_INFINITY
+                        } else {
+                            0.0
+                        }
+                    })
+                })
+                .collect::<Vec<_>>();
+            let mask = Tensor::from_vec(mask, (1, 1, length, keys), x.device())?;
+            let weights = (q.matmul(&rk.t()?)? / scale)?.broadcast_add(&mask)?;
+            candle_nn::ops::softmax_last_dim(&weights)?.matmul(&rv)?
+        }
+        .transpose(1, 2)?;
         let gate = candle_nn::ops::sigmoid(&self.gate.forward(x)?)?.unsqueeze(3)?;
         let output = self.out.forward(&y.broadcast_mul(&gate)?.reshape((
             batch,
@@ -232,7 +278,7 @@ impl ShortConv {
         let history = c.conv_kernel_size - 1;
         let prefix = match state.as_ref().and_then(|s| s.conv.as_ref()) {
             Some(previous) => previous.clone(),
-            None => Tensor::zeros((batch, c.hidden_size, history), DType::F32, x.device())?,
+            None => Tensor::zeros((batch, c.hidden_size, history), x.dtype(), x.device())?,
         };
         let joined = Tensor::cat(&[&prefix, &x], 2)?.contiguous()?;
         let mut y = joined.conv1d(&self.weight, 0, 1, 1, c.hidden_size)?;
@@ -314,9 +360,32 @@ impl Layer {
         state: Option<&mut LayerState>,
         c: &Config,
     ) -> Result<Tensor> {
+        self.forward_inner(x, position, state, c, None)
+    }
+
+    pub(super) fn forward_decision(
+        &self,
+        x: &Tensor,
+        layout: &DecisionLayout,
+        c: &Config,
+    ) -> Result<Tensor> {
+        self.forward_inner(x, 0, None, c, Some(layout))
+    }
+
+    fn forward_inner(
+        &self,
+        x: &Tensor,
+        position: usize,
+        state: Option<&mut LayerState>,
+        c: &Config,
+        decision: Option<&DecisionLayout>,
+    ) -> Result<Tensor> {
         let normed = self.operator_norm.forward(x)?;
         let mut y = match &self.operator {
-            Operator::Attention(a) => a.forward(&normed, position, state, c)?,
+            Operator::Attention(a) => match decision {
+                Some(layout) => a.forward_inner(&normed, position, None, c, Some(layout))?,
+                None => a.forward(&normed, position, state, c)?,
+            },
             Operator::Conv(conv) => conv.forward(&normed, state, c)?,
         };
         if let Some(norm) = &self.post_operator {

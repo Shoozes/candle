@@ -5,6 +5,18 @@ use candle::{DType, Result, Tensor};
 /// Max-pool each option's single-token aliases, then normalize over options.
 /// This reads logits; it never samples or generates an answer token.
 pub fn option_probabilities(logits: &Tensor, groups: &[Vec<u32>]) -> Result<Vec<f64>> {
+    option_probabilities_with_temperature(logits, groups, 1.0)
+}
+
+/// Apply the checkpoint's positive temperature after max-pooling aliases.
+pub fn option_probabilities_with_temperature(
+    logits: &Tensor,
+    groups: &[Vec<u32>],
+    temperature: f64,
+) -> Result<Vec<f64>> {
+    if !temperature.is_finite() || temperature <= 0.0 {
+        candle::bail!("d1 temperature must be finite and positive")
+    }
     let vocabulary = logits.dim(0)?;
     if logits.rank() != 1 || vocabulary == 0 || logits.dtype() != DType::F32 {
         candle::bail!("d1 readout requires a nonempty rank-one F32 vocabulary tensor")
@@ -40,7 +52,7 @@ pub fn option_probabilities(logits: &Tensor, groups: &[Vec<u32>]) -> Result<Vec<
     let maximum = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let mut probabilities: Vec<_> = scores
         .into_iter()
-        .map(|score| (score - maximum).exp())
+        .map(|score| ((score - maximum) / temperature).exp())
         .collect();
     let denominator: f64 = probabilities.iter().sum();
     for value in &mut probabilities {

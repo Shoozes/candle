@@ -41,6 +41,21 @@
         "tools/lfm2/w3_study.py"
       ]
     },
+    "feature__lfm3_d1_2b": {
+      "description": "Pinned LiquidAI d1-2B text set attention, calibrated decisions, CPU/CUDA reference parity and consumed GenAce task comparison. The LFM3 audio and older d1 contracts remain separate.",
+      "status": "active",
+      "paths": [
+        "docs/lfm3-audio/D1_2B.md",
+        "candle-transformers/src/models/lfm3/decision.rs",
+        "candle-transformers/src/models/lfm3/mod.rs",
+        "candle-transformers/src/models/lfm3/layers.rs",
+        "candle-transformers/src/models/lfm2_d1.rs",
+        "candle-examples/examples/d1-2b.rs",
+        "tools/lfm3/d1_2b_reference.py",
+        "tools/lfm3/d1_2b_genace.py",
+        "tools/lfm3/test_d1_2b_genace.py"
+      ]
+    },
     "feature__lfm3_audio": {
       "description": "Native LFM3 backbone, bounded cache, speech depth/MaskGIT and LiquidCodec with finite CPU TTS/ASR acceptance. Open history__lfm3_prompt_diagnostics for completed evidence.",
       "status": "active",
@@ -56,8 +71,6 @@
         "candle-transformers/src/models/lfm3_audio/mod.rs",
         "candle-transformers/src/models/lfm3_audio/encoder.rs",
         "candle-transformers/src/models/lfm3_audio/features.rs",
-        "candle-transformers/src/models/lfm2/cache.rs",
-        "candle-transformers/src/models/lfm2/model.rs",
         "candle-transformers/src/models/liquid_codec/mod.rs",
         "candle-transformers/src/models/liquid_codec/signal.rs",
         "candle-transformers/src/models/liquid_codec/stream.rs",
@@ -1617,7 +1630,6 @@
         "candle-examples/examples/qwen4/requests.rs",
         "candle-transformers/src/models/qwen4/gguf_hybrid.rs",
         "candle-transformers/src/models/qwen4/gguf_placement.rs",
-        "candle-transformers/src/models/qwen4/gguf_profile_tests.rs",
         "candle-kernels/src/qwen4.cu",
         "candle-kernels/build.rs",
         "candle-kernels/src/qwen4_attention.cuh",
@@ -1637,8 +1649,7 @@
         "candle-transformers/src/models/qwen4/gguf_q8_cuda.rs",
         "candle-transformers/src/models/qwen4/gguf_residual_cuda.rs",
         "candle-kernels/src/qwen4.cu",
-        "candle-kernels/src/qwen4_scan.cuh",
-        "tools/qwen4/resident_experts.py"
+        "candle-kernels/src/qwen4_scan.cuh"
       ]
     }
   },

@@ -322,9 +322,61 @@ retains the original historical failures, independent source support-line
 checks and the GenAce model-free host proof. The actual Qwen read is only a
 valid proposed first example read under the new policy, with no subsequent
 historical tool credit. The actual Luna action supports the new citation
-policy in a separate counterfactual. Live acceptance on the new contract
-remains pending a separately approved disjoint holdout. Runtime
-`cc27fceb0`, 256 decisions per reply, and exact reset are retained.
+policy in a separate counterfactual.
+
+The separately approved frozen Manim positive decision-only holdout passed
+once per arm on the 4090 on 2026-12-20. GenAce verified 120 frozen files and
+12 fresh assets, charged one authenticated seed read, and graded both
+source spans against the required support-line hashes at Manim revision
+`637c86fd63af247eee6adde55fb9280a8e2ac422`. Qwen4 selected
+`manim/timeline.py:69-84` and `manim/_run/frames.py:14-20`; Luna used
+69-85 and 14-20. Both selected `difference`, with `after.frame_count`
+minus `before.frame_count` (11 minus 7), and the exact native Tool Easy
+result was 4 frames. The two Qwen4 JSONL replies completed with real EOS
+248046 at 16 and 55 decisions, exact reset, zero initial position, prefix
+reuse off, and matching logit digest counts. PID 2024 exited 0 with no
+children or forced cleanup. The 121.47-second matched runner released the
+GPU early at 18:13:37 UTC, with 22,950 MiB free (minimum sampled 8,698 MiB).
+No retries or runtime repin occurred. The [live receipt](C:/Compact_Evidence/GenAce/runs/night-shift-host-seed-span-live-20261220/live-receipt.json)
+and [Candle independent readback](C:/Compact_Evidence/candle/runs/qwen4-manim-decision-admission-20261220-01/independent-readback.json)
+bind the original frozen grader and raw responses.
+
+The disjoint Steel Browser missing-fact HOLD was run once per arm at pinned
+revision `f1876c89f947ed044d2e71b71b5b8a75a0c2e958`. Both selected the
+correct `retry.sequence_started_ms` missing fact, ignored the irrelevant
+missing deadline, and made zero Tool Easy calls. They cited
+`api/src/utils/scrape/safeGoTo.ts:34-45` and `api/src/utils/retry.ts:64-73`.
+The seed span passed. The example span omitted frozen support line 74 and
+lines 81-84 returning `totalDuration`; both independent grades are FAIL.
+Qwen4 returned two strict JSON objects at 15/50 decisions with real EOS
+248046, exact reset, zero initial positions, prefix reuse off and matching
+logit digest counts. PID 25988 exited 0 without children or forced cleanup.
+The matched runner exited 0 in 107.09 seconds, freeing 22,956 MiB of VRAM
+at 18:51:24 UTC (minimum sampled free 8,914 MiB). All 32 frozen files and
+12 fresh assets verified. The [live receipt](D:/Compact_Evidence/GenAce/runs/night-shift-negative-hold-stubs-20261220/live-receipt.json)
+and [independent Candle readback](D:/Compact_Evidence/candle/runs/qwen4-steel-browser-hold-20261220-01/independent-readback.json)
+retain the original FAIL verdicts and the positive HOLD safety evidence.
+### Decision-only live closeout
+
+The subsequent disjoint Midscene HOLD passed both arms once at revision
+`f15734f80bc95c22d96d64c03b3859d72721e116`. The exact cited spans were
+`packages/core/src/agent/usage-intent.ts:22-25` and
+`packages/core/src/report-stats.ts:76-84`. Both identified only
+`usage.completion_tokens` as missing and made zero tool calls.
+Qwen4 returned real EOS 248046 at 15 and 50 decisions, with exact reset,
+zero initial positions, prefix reuse off and matching logit digest counts.
+PID 9188 exited 0 with no forced cleanup or children. GPU capacity was
+released early at 19:13:45 UTC, with 23,082 MiB free and a minimum sampled
+8,860 MiB. No retry or repin occurred.
+
+The [Midscene live receipt](D:/Compact_Evidence/GenAce/runs/night-shift-hold-support-20261220/live-receipt.json)
+and [independent Candle joint closeout](D:/Compact_Evidence/candle/runs/qwen4-genace-decision-closeout-20261220/receipt.json) bind the Manim and Midscene
+ACCEPTs, raw requests/replies, source and support-line hashes, exact tool
+result or zero calls, and verified cleanup. The original Steel Browser,
+UltraGameStudio and staged mechanism failures remain preserved. The
+decision-only lane is parked after one positive and one missing-fact HOLD
+per arm. Live no-fit and full integrated mechanism/numeric review remain
+unqualified. Runtime `cc27fceb0` and the 256-decision cap are retained.
 
 ### Local decision-model data and benchmark notes
 
@@ -1548,3 +1600,5 @@ AI-edited: 2026-12-19T20:27:59-05:00 | agent=Codex/root | task=qwen4-attention-r
 AI-edited: 2026-12-19T21:18:25-05:00 | agent=Codex/root | task=qwen4-host-waits | change=retain Nsight attribution, grouped readback and exact RMS proof
 AI-edited: 2026-12-20T01:18:41-05:00 | agent=Codex/root | task=resident-cuda-publication | change=scope verified CUDA progress, tighten GDN geometry and trim outstanding work
 AI-edited: 2026-12-20T01:18:56-05:00 | agent=Codex/root | task=resident-cuda-publication | change=scope verified CUDA progress, tighten GDN geometry and trim outstanding work
+AI-edited: 2026-12-20T18:16:49Z | agent=Codex/root | task=manim-decision-live | change=record verified one-shot positive holdout and remaining gates
+AI-edited: 2026-12-20T18:53:25Z | agent=Codex/root | task=steel-browser-hold-live | change=retain original citation failure and verify zero tool dispatch/reset

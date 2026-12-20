@@ -74,9 +74,21 @@ selection, with three exact resets. The [decision-only and separate reference
 proof](RESIDENT_CUDA.md#separate-decision-only-tool-selection-and-mechanism-analysis)
 passed native replay. The decision-only live trial refused before tool
 dispatch on the seed-first gate. The [host seed/support-span candidate](RESIDENT_CUDA.md#host-seed-delivery-and-supporting-citation-spans)
-passed exact model-free replay, including correct HOLDs. Its fresh decision
-holdout and full integrated mechanism/numeric review have separate gates.
-The runtime stays pinned.
+passed exact model-free replay, including correct HOLDs. The frozen Manim
+positive decision-only holdout then passed both Luna and `cc27fceb0` once,
+with exact source spans, Tool Easy difference of 4 frames, real EOS at
+16/55 decisions, exact reset and verified GPU cleanup. [Live proof](C:/Compact_Evidence/GenAce/runs/night-shift-host-seed-span-live-20261220/live-receipt.json).
+The fresh Steel Browser negative holdout identified the exact missing fact
+and dispatched zero tools on both arms, with strict JSON and exact reset at
+15/50 Qwen4 decisions. Both frozen grades failed on the cited example span
+omitting the return of `totalDuration`. [Failure proof](D:/Compact_Evidence/GenAce/runs/night-shift-negative-hold-stubs-20261220/live-receipt.json).
+The disjoint Midscene missing-fact HOLD passed both arms once with exact
+source support, correct missing `usage.completion_tokens`, zero tool calls,
+real EOS at 15/50 Qwen4 decisions, exact reset and GPU cleanup. The
+[decision-only closeout](RESIDENT_CUDA.md#decision-only-live-closeout) binds
+both accepted cases and preserves Steel Browser and earlier failures. The
+qualified decision-only lane is parked. Live no-fit and full integrated
+mechanism/numeric review remain unqualified. The runtime stays pinned.
 
 For GSQ-RCO on Windows, use the [native CLI and launcher](RESIDENT_CUDA.md).
 CPU is the default. With `--device auto`, the available VRAM determines
@@ -1622,3 +1634,5 @@ AI-edited: 2026-12-19T20:02:58-05:00 | agent=Codex/root | task=qwen4-residual-wa
 AI-edited: 2026-12-19T20:27:59-05:00 | agent=Codex/root | task=qwen4-attention-reuse | change=record exact GPU GDN/QSA input handoff and replay proof
 AI-edited: 2026-12-19T21:18:25-05:00 | agent=Codex/root | task=qwen4-host-waits | change=retain Nsight attribution, grouped readback and exact RMS proof
 AI-edited: 2026-12-20T01:18:56-05:00 | agent=Codex/root | task=resident-cuda-publication | change=scope verified CUDA progress, tighten GDN geometry and trim outstanding work
+AI-edited: 2026-12-20T18:16:49Z | agent=Codex/root | task=manim-decision-live | change=record verified one-shot positive holdout and remaining gates
+AI-edited: 2026-12-20T18:53:25Z | agent=Codex/root | task=steel-browser-hold-live | change=retain original citation failure and verify zero tool dispatch/reset

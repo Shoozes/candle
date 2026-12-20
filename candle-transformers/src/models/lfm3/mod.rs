@@ -4,11 +4,13 @@
 //! Reference: LiquidAI/LFM3-Audio-2B at 9d49701c372d6011d900f6abb40c6b296fb706dd.
 
 mod config;
+mod decision;
 mod layers;
 mod packed;
 mod real;
 
 pub use config::{Config, LayerType, RopeParameters};
+pub use decision::DecisionLayout;
 use layers::Layer;
 pub(super) use packed::rotate_retained_w3;
 pub use packed::{Bundle as PackedBundle, PackedMetadata};
@@ -79,6 +81,7 @@ pub struct Backbone {
     layers: Vec<Layer>,
     norm: RmsNorm,
     device: Device,
+    dtype: DType,
 }
 
 impl Backbone {
@@ -91,8 +94,23 @@ impl Backbone {
         vb: VarBuilder,
         packed_ffns: Option<Vec<Option<packed::PackedMlp>>>,
     ) -> Result<Self> {
+        Self::new_inner(config, vb, packed_ffns, false)
+    }
+
+    fn new_inner(
+        config: &Config,
+        vb: VarBuilder,
+        packed_ffns: Option<Vec<Option<packed::PackedMlp>>>,
+        decision_only: bool,
+    ) -> Result<Self> {
         config.validate()?;
-        if vb.dtype() != DType::F32 {
+        let dtype = vb.dtype();
+        if dtype != DType::F32
+            && !(decision_only
+                && dtype == DType::BF16
+                && vb.device().is_cuda()
+                && packed_ffns.is_none())
+        {
             candle::bail!("LFM3 currently requires F32 execution")
         }
         if packed_ffns
@@ -119,6 +137,7 @@ impl Backbone {
                 vb.pp("embedding_norm"),
             )?,
             device: vb.device().clone(),
+            dtype,
         })
     }
 
@@ -138,14 +157,20 @@ impl Backbone {
                 self.config.hidden_size
             )
         }
-        if input.dtype() != DType::F32 || !input.device().same_device(&self.device) {
-            candle::bail!("LFM3 embeddings must use the model's device and F32 dtype")
+        if input.dtype() != self.dtype || !input.device().same_device(&self.device) {
+            candle::bail!(
+                "LFM3 embeddings must use the model's device and {:?} dtype",
+                self.dtype
+            )
         }
         Ok(length)
     }
 
     /// Append a contiguous chunk. On error, the caller's cache remains unchanged.
     pub fn forward_embeds(&self, input: &Tensor, cache: &mut Cache) -> Result<Tensor> {
+        if self.dtype != DType::F32 {
+            candle::bail!("BF16 LFM3 is admitted only for stateless d1 decisions")
+        }
         let length = self.validate_input(input)?;
         if cache.config != self.config || !self.config.is_causal {
             candle::bail!("LFM3 cache configuration does not match this causal backbone")
@@ -173,6 +198,9 @@ impl Backbone {
 
     /// Fresh sequence execution, including the bidirectional depth decoder.
     pub fn forward_uncached(&self, input: &Tensor) -> Result<Tensor> {
+        if self.dtype != DType::F32 {
+            candle::bail!("BF16 LFM3 is admitted only for stateless d1 decisions")
+        }
         let length = self.validate_input(input)?;
         if length > self.config.max_position_embeddings {
             candle::bail!("LFM3 input exceeds max_position_embeddings")
@@ -180,6 +208,27 @@ impl Backbone {
         let mut hidden = input.clone();
         for layer in &self.layers {
             hidden = layer.forward(&hidden, 0, None, &self.config)?;
+        }
+        self.norm.forward(&hidden)
+    }
+
+    /// D1 set attention is a complete, stateless prefill. Full-attention layers
+    /// see the state and their question; sliding and convolution layers stay causal.
+    pub fn forward_decision_embeds(
+        &self,
+        input: &Tensor,
+        layout: &DecisionLayout,
+    ) -> Result<Tensor> {
+        let length = self.validate_input(input)?;
+        if !self.config.is_causal
+            || length != layout.len()
+            || length > self.config.max_position_embeddings
+        {
+            candle::bail!("D1 decision layout does not match the causal LFM3 backbone or context")
+        }
+        let mut hidden = input.clone();
+        for layer in &self.layers {
+            hidden = layer.forward_decision(&hidden, layout, &self.config)?;
         }
         self.norm.forward(&hidden)
     }
@@ -199,6 +248,15 @@ impl Model {
         Self::new_with_packed(config, vb, head, None)
     }
 
+    /// Opt-in CUDA BF16 storage and execution for the complete d1 set layout.
+    pub fn new_decision(config: &Config, vb: VarBuilder, head: Option<VarBuilder>) -> Result<Self> {
+        if !config.is_causal {
+            candle::bail!("D1 set attention requires the causal LFM3 text configuration")
+        }
+        let backbone = Backbone::new_inner(config, vb.clone(), None, true)?;
+        Self::with_backbone(config, vb, head, backbone)
+    }
+
     fn new_with_packed(
         config: &Config,
         vb: VarBuilder,
@@ -206,6 +264,15 @@ impl Model {
         packed_ffns: Option<Vec<Option<packed::PackedMlp>>>,
     ) -> Result<Self> {
         let backbone = Backbone::new_with_packed(config, vb.clone(), packed_ffns)?;
+        Self::with_backbone(config, vb, head, backbone)
+    }
+
+    fn with_backbone(
+        config: &Config,
+        vb: VarBuilder,
+        head: Option<VarBuilder>,
+        backbone: Backbone,
+    ) -> Result<Self> {
         let embedding =
             candle_nn::embedding(config.vocab_size, config.hidden_size, vb.pp("embed_tokens"))?;
         let lm_head = if config.tie_word_embeddings {
@@ -235,6 +302,18 @@ impl Model {
             .backbone
             .forward_embeds(&self.embed_tokens(ids)?, cache)?;
         self.project_logits(&hidden)
+    }
+
+    /// Project only the answer slots of a complete set, without allocating a
+    /// sequence-length by vocabulary logit tensor or retaining a cache.
+    pub fn decision_logits(&self, ids: &Tensor, layout: &DecisionLayout) -> Result<Tensor> {
+        let hidden = self
+            .backbone
+            .forward_decision_embeds(&self.embed_tokens(ids)?, layout)?;
+        let slots = Tensor::from_slice(layout.slots(), layout.slots().len(), hidden.device())?;
+        self.project_logits(&hidden.index_select(&slots, 1)?)?
+            .squeeze(0)?
+            .to_dtype(DType::F32)
     }
 }
 
