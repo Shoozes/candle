@@ -1,7 +1,11 @@
 //! Decision-only vocabulary projection for packed GGUF generation.
 //! Direct forward and trace calls always request every vocabulary row.
 use super::*;
-use crate::models::qwen4::model::serial::{generate_steps, select_token, GenerationStep};
+use crate::models::qwen4::{
+    json_object::{JsonCompletion, JsonObjectConstraint, MAX_JSON_TOKENS},
+    model::serial::{generate_steps_with_refusal, select_token, GenerationStep},
+    tokenizer::Tokenizer,
+};
 
 /// Exact prefix use within a single trusted session. No generated answer
 /// or decision logits are cached.
@@ -62,12 +66,25 @@ impl OutputProjectionStats {
         Ok(logits)
     }
 
+    #[cfg(test)]
     fn decide(
         &mut self,
         output: &Projection,
         mixed: &Tensor,
         step: GenerationStep,
         observe: impl FnOnce(&Tensor) -> Result<()>,
+    ) -> Result<Option<u32>> {
+        self.decide_with(output, mixed, step, |logits| {
+            select_token(logits, observe).map(Some)
+        })
+    }
+
+    fn decide_with(
+        &mut self,
+        output: &Projection,
+        mixed: &Tensor,
+        step: GenerationStep,
+        select: impl FnOnce(&Tensor) -> Result<Option<u32>>,
     ) -> Result<Option<u32>> {
         // Preserve the full mixer and validate every row, including prompt
         // rows that never need a vocabulary distribution.
@@ -76,7 +93,7 @@ impl OutputProjectionStats {
             return Ok(None);
         }
         let logits = self.project(output, &decision_row(mixed)?)?;
-        select_token(&logits, observe).map(Some)
+        select(&logits)
     }
 }
 
@@ -115,6 +132,47 @@ impl Session<'_> {
         max_new_tokens: usize,
         mut observe: impl FnMut(&Tensor) -> Result<()>,
     ) -> Result<(Generation, GenerationStats)> {
+        self.generate_with_decision(prompt, max_new_tokens, false, |logits| {
+            select_token(logits, &mut observe).map(Some)
+        })
+        .map(|(generation, stats, _)| (generation, stats))
+    }
+
+    /// Constrain greedy selection to one raw JSON object and a real stop token.
+    /// Every request owns a fresh grammar. Prefix caching is excluded.
+    pub fn generate_json_object_observed_with_stats(
+        &mut self,
+        prompt: &[u32],
+        max_new_tokens: usize,
+        tokenizer: &Tokenizer,
+        mut observe: impl FnMut(&Tensor) -> Result<()>,
+    ) -> Result<(Generation, GenerationStats, JsonCompletion)> {
+        if max_new_tokens > MAX_JSON_TOKENS || self.prompt_stats.is_some() {
+            bail!("qwen4 JSON object: requires at most 256 decisions and no prefix reuse")
+        }
+        let mut constraint = JsonObjectConstraint::default();
+        let (generation, stats, refused) =
+            self.generate_with_decision(prompt, max_new_tokens, true, |logits| {
+                let row = logits.get(
+                    logits
+                        .dim(0)?
+                        .checked_sub(1)
+                        .ok_or_else(|| Error::msg("qwen4 JSON object: empty logits"))?,
+                )?;
+                observe(&row)?;
+                constraint.choose_token(&row, tokenizer)
+            })?;
+        let completion = constraint.finish(&generation, refused, max_new_tokens)?;
+        Ok((generation, stats, completion))
+    }
+
+    fn generate_with_decision(
+        &mut self,
+        prompt: &[u32],
+        max_new_tokens: usize,
+        allow_refusal: bool,
+        mut select: impl FnMut(&Tensor) -> Result<Option<u32>>,
+    ) -> Result<(Generation, GenerationStats, bool)> {
         self.limits
             .validate_generation(prompt.len(), max_new_tokens)?;
         if self.position() != 0 {
@@ -139,17 +197,18 @@ impl Session<'_> {
         } else {
             0
         };
-        let generation = generate_steps(
+        let (generation, refused) = generate_steps_with_refusal(
             &prompt[reused..],
             max_new_tokens,
             self.limits.max_chunk_tokens,
+            allow_refusal,
             |tokens, step| {
                 let token = self.with_output(
                     tokens,
                     false,
                     |_, _, _| {},
                     |output, mixed, projections| {
-                        projections.decide(output, mixed, step, &mut observe)
+                        projections.decide_with(output, mixed, step, &mut select)
                     },
                 )?;
                 if step == GenerationStep::Prefill && self.position() == target {
@@ -187,7 +246,7 @@ impl Session<'_> {
             };
             self.checkpoint = checkpoint;
         }
-        Ok((generation, stats))
+        Ok((generation, stats, refused))
     }
 }
 

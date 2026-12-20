@@ -1,6 +1,7 @@
 use anyhow::Context;
 use candle_transformers::models::qwen4::{
     gguf_text,
+    json_object::{JsonCompletion, JsonReason, JsonStatus},
     model::serial::{self, Generation, GENERATION_CONTEXT, MAX_BF16_GENERATION_CONTEXT},
     tokenizer::Tokenizer,
 };
@@ -119,7 +120,7 @@ struct Args {
     /// One user message, encoded with thinking disabled.
     #[arg(long, required_unless_present = "requests_jsonl")]
     prompt: Option<String>,
-    /// Load once for JSON lines (prompt and optional document). Use - for stdin.
+    /// Load once for JSON lines (prompt, optional document and response_format). Use - for stdin.
     #[arg(long, requires = "gguf_long", conflicts_with_all = ["prompt", "document_file", "record_logits"])]
     requests_jsonl: Option<PathBuf>,
     /// Keep one exact token prefix across trusted requests in this stream.
@@ -188,15 +189,31 @@ impl Session<'_> {
         &mut self,
         input: &[u32],
         limit: usize,
+        format: Option<requests::ResponseFormat>,
+        tokenizer: &Tokenizer,
         observe: impl FnMut(&candle::Tensor) -> candle::Result<()>,
-    ) -> candle::Result<(Generation, Option<gguf_text::GenerationStats>)> {
+    ) -> candle::Result<(
+        Generation,
+        Option<gguf_text::GenerationStats>,
+        Option<JsonCompletion>,
+    )> {
+        if format == Some(requests::ResponseFormat::JsonObject) {
+            return match self {
+                Self::Gguf(session) => session
+                    .generate_json_object_observed_with_stats(input, limit, tokenizer, observe)
+                    .map(|(generation, stats, completion)| {
+                        (generation, Some(stats), Some(completion))
+                    }),
+                Self::Safetensors(_) => candle::bail!("qwen4 JSON object requires a GGUF session"),
+            };
+        }
         match self {
             Self::Safetensors(session) => session
                 .generate_observed(input, limit, observe)
-                .map(|generation| (generation, None)),
+                .map(|generation| (generation, None, None)),
             Self::Gguf(session) => session
                 .generate_observed_with_stats(input, limit, observe)
-                .map(|(generation, stats)| (generation, Some(stats))),
+                .map(|(generation, stats)| (generation, Some(stats), None)),
         }
     }
 
@@ -312,6 +329,7 @@ struct GenerationRun {
     digests: Vec<String>,
     timings: Vec<u128>,
     gguf_stats: Option<gguf_text::GenerationStats>,
+    format_completion: Option<JsonCompletion>,
 }
 
 fn read_shared_down_package(directory: &Path) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
@@ -337,30 +355,34 @@ fn run_generation(
     session: &mut Session<'_>,
     input: &[u32],
     limit: usize,
+    format: Option<requests::ResponseFormat>,
+    tokenizer: &Tokenizer,
     mut record: Option<&mut BufWriter<File>>,
 ) -> anyhow::Result<GenerationRun> {
     let mut digests = Vec::new();
     let mut timings = Vec::new();
     let mut start = Instant::now();
-    let (answer, gguf_stats) = session.generate_observed(input, limit, |logits| {
-        timings.push(start.elapsed().as_millis());
-        let mut digest = Sha256::new();
-        for value in logits.to_dtype(candle::DType::F32)?.to_vec1::<f32>()? {
-            let bytes = value.to_le_bytes();
-            digest.update(bytes);
-            if let Some(writer) = &mut record {
-                writer.write_all(&bytes)?;
+    let (answer, gguf_stats, format_completion) =
+        session.generate_observed(input, limit, format, tokenizer, |logits| {
+            timings.push(start.elapsed().as_millis());
+            let mut digest = Sha256::new();
+            for value in logits.to_dtype(candle::DType::F32)?.to_vec1::<f32>()? {
+                let bytes = value.to_le_bytes();
+                digest.update(bytes);
+                if let Some(writer) = &mut record {
+                    writer.write_all(&bytes)?;
+                }
             }
-        }
-        digests.push(format!("{:x}", digest.finalize()));
-        start = Instant::now();
-        Ok(())
-    })?;
+            digests.push(format!("{:x}", digest.finalize()));
+            start = Instant::now();
+            Ok(())
+        })?;
     Ok(GenerationRun {
         answer,
         digests,
         timings,
         gguf_stats,
+        format_completion,
     })
 }
 
@@ -607,12 +629,16 @@ fn main() -> anyhow::Result<()> {
         }
     };
     let prepare_line = |request: requests::Request| {
-        prepare(
+        if request.response_format.is_some() {
+            anyhow::ensure!(!args.gguf_reuse_prefix && !args.document_integer && limit <= 256, "JSON object response requires at most 256 decisions, prefix reuse and cited-integer mode disabled");
+        }
+        let (ids, evidence) = prepare(
             &request.prompt,
             request.document.as_deref().map(str::as_bytes),
-        )
+        )?;
+        Ok::<_, anyhow::Error>((ids, evidence, request.response_format))
     };
-    let (mut input, mut evidence) = if let Some(request) = first_request {
+    let (mut input, mut evidence, mut response_format) = if let Some(request) = first_request {
         prepare_line(request)?
     } else {
         let file = args
@@ -623,10 +649,11 @@ fn main() -> anyhow::Result<()> {
                     .with_context(|| format!("reading {}", path.display()))
             })
             .transpose()?;
-        prepare(
+        let (ids, evidence) = prepare(
             args.prompt.as_deref().context("missing prompt")?,
             file.as_deref(),
-        )?
+        )?;
+        (ids, evidence, None)
     };
     let serial_model = if args.shards.is_some() {
         let mut model = serial::Model::released_for_generation_with_context(
@@ -707,6 +734,8 @@ fn main() -> anyhow::Result<()> {
                     &mut session,
                     &input,
                     limit,
+                    response_format,
+                    &tokenizer,
                     record.as_mut().map(|(writer, _)| writer),
                 )
             })?
@@ -715,6 +744,8 @@ fn main() -> anyhow::Result<()> {
                 &mut session,
                 &input,
                 limit,
+                response_format,
+                &tokenizer,
                 record.as_mut().map(|(writer, _)| writer),
             )?
         };
@@ -746,7 +777,14 @@ fn main() -> anyhow::Result<()> {
                     .is_none_or(|s| s == Default::default()),
                 "reset retained expert cache state"
             );
-            let repeat = run_generation(&mut session, &input, limit, None)?;
+            let repeat = run_generation(
+                &mut session,
+                &input,
+                limit,
+                response_format,
+                &tokenizer,
+                None,
+            )?;
             // A replay starts cold. Only prefill expert reads may grow on
             // CPU or partially offloaded cache hits.
             let mut expected = first.gguf_stats;
@@ -768,6 +806,7 @@ fn main() -> anyhow::Result<()> {
             }
             anyhow::ensure!(
                 first.answer == repeat.answer
+                    && first.format_completion == repeat.format_completion
                     && first.digests == repeat.digests
                     && expected == repeat.gguf_stats
                     && session.output_projection_stats() == projections
@@ -779,7 +818,15 @@ fn main() -> anyhow::Result<()> {
             None
         };
         let answer = &first.answer;
-        let text = tokenizer.decode(&answer.tokens)?;
+        let text = if first
+            .format_completion
+            .as_ref()
+            .is_some_and(|c| c.status == JsonStatus::Refused)
+        {
+            None
+        } else {
+            Some(tokenizer.decode(&answer.tokens)?)
+        };
         if let Some((writer, stage)) = record.take() {
             stage.publish(writer)?;
         }
@@ -788,7 +835,7 @@ fn main() -> anyhow::Result<()> {
                 "text": text,
                 "prompt_token_ids": input,
                 "generated_token_ids": answer.tokens,
-                "stop_reason": if answer.stop_token.is_some() { "eos" } else { "max_new_tokens" },
+                "stop_reason": if answer.stop_token.is_some() { "eos" } else if first.format_completion.as_ref().is_some_and(|c| c.reason == JsonReason::NoValidToken) { "json_refused" } else { "max_new_tokens" },
                 "stop_token": answer.stop_token,
                 "context_limit": context_limit,
                 "max_new_tokens": limit,
@@ -803,6 +850,9 @@ fn main() -> anyhow::Result<()> {
                 "prefill_ms": first.timings.first(),
                 "decode_step_ms": &first.timings[1..],
         });
+        if let Some(completion) = &first.format_completion {
+            report["format_completion"] = json!(completion);
+        }
         #[cfg(feature = "cuda")]
         if let (Some(stats), Session::Gguf(inner)) = (cuda_first, &session) {
             report["cuda"] = json!({"first":stats, "total":inner.cuda_stats()});
@@ -879,8 +929,8 @@ fn main() -> anyhow::Result<()> {
                 "decode_tokens_per_second": rate(first.timings.len() - 1,decode_ms),
             });
         }
-        if let Some(evidence) = evidence {
-            report["document"] = evidence.report(&text);
+        if let (Some(evidence), Some(text)) = (evidence, text.as_deref()) {
+            report["document"] = evidence.report(text);
             if args.document_integer {
                 report["document"]["requested_format"] = json!("cited_integer");
             }
@@ -910,7 +960,7 @@ fn main() -> anyhow::Result<()> {
             break;
         };
         let start = Instant::now();
-        (input, evidence) =
+        (input, evidence, response_format) =
             prepare_line(next).with_context(|| format!("encoding request {index}"))?;
         gguf_limits.validate_generation(input.len(), limit)?;
         if let Session::Gguf(inner) = &mut session {

@@ -111,6 +111,17 @@ impl Tokenizer {
         Ok(output)
     }
 
+    pub(super) fn ordinary_token_bytes(&self, token: u32) -> Option<&[u8]> {
+        (token < BASE)
+            .then(|| self.token_bytes.get(token as usize))
+            .flatten()
+            .map(Vec::as_slice)
+    }
+
+    pub(super) fn vocabulary_len(&self) -> usize {
+        self.token_bytes.len()
+    }
+
     /// Decode after concatenating token bytes so split UTF-8 sequences survive.
     /// Like the publisher tokenizer, replace incomplete UTF-8 with U+FFFD.
     pub fn decode(&self, tokens: &[u32]) -> Result<String> {
@@ -123,6 +134,20 @@ impl Tokenizer {
             bytes.extend_from_slice(value);
         }
         Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    #[cfg(test)]
+    pub(super) fn synthetic_tokens(entries: &[(u32, &[u8])]) -> Result<Self> {
+        let mut token_bytes = vec![Vec::new(); VOCAB as usize];
+        for &(id, bytes) in entries {
+            token_bytes[id as usize] = bytes.to_vec();
+        }
+        Ok(Self {
+            ranks: HashMap::new(),
+            token_bytes,
+            specials: HashMap::new(),
+            regex: Regex::new(PATTERN).map_err(Error::wrap)?,
+        })
     }
 
     #[cfg(test)]

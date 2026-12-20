@@ -2,7 +2,16 @@
 
 See [status](STATUS.md) for completed work. Keep F32 as the default.
 
-## 1. Qualify resident timing and reduce remaining host transfers
+## 1. Qualify the host-seed/support-span decision lane
+
+Await separately approved execution of the [frozen Manim positive holdout](D:/Compact_Evidence/GenAce/runs/night-shift-host-seed-span-stubs-20261220/receipt.json)
+and fresh asset and GPU admission. Require exact authenticated seed delivery
+charged once, separate source selection, claim-supported citations, exact
+operation/operands/result, real EOS within 256 decisions, zero initial context,
+exact reset and cleanup. GenAce owns the frozen grader. Correct HOLD variants
+require their own live approval. Preserve `cc27fceb0` and all consumed failures.
+
+## 2. Qualify resident timing and reduce remaining host transfers
 
 Use `workflow__qwen4_cuda_prefill` and the
 [resident GDN proof](RESIDENT_CUDA.md#device-resident-gdn-scan-and-gated-output-projection).
@@ -19,7 +28,7 @@ all 12 frozen cases, targeting under 10 s warm first token and at least
 reuse off and separate authentication. Replay 32K and 64K before changing
 defaults. Preserve failed timing screens at their original proof limits.
 
-## 2. Qualify Q8_0 KV answer quality
+## 3. Qualify Q8_0 KV answer quality
 
 Use `workflow__qwen4_long_context` and the
 [pinned replay](C:/Compact_Evidence/candle/runs/qwen4-cuda-bf2e00b0-20261216-01/kv-inputs.json).
@@ -29,7 +38,7 @@ abstentions and EOS against F32. Stop on any loss. Require exact reset
 within each precision, verified release and peak memory separately from the
 allocation estimate. Keep F32 as the default.
 
-## 3. Improve short-answer accuracy
+## 4. Improve short-answer accuracy
 
 Freeze new arithmetic and coding cases. Grade [uncited integers](RESIDENT_CUDA.md#short-answer-controls)
 separately from [single cited values](RESIDENT_CUDA.md#single-value-document-answers).
@@ -37,7 +46,7 @@ Keep raw answers, EOS and truncation. Separate operator errors from
 formatting and greedy IDs from batch-size or tie effects. Require more
 exact answers without losing correct values, citations or abstentions.
 
-## 4. Check long-document recall before increasing context
+## 5. Check long-document recall before increasing context
 
 Use [both F32 placements](RESIDENT_CUDA.md#streaming-packed-experts).
 Freeze cited questions on both sides of 64K, including late distractors,
@@ -52,7 +61,7 @@ correct citations near tokens 40,243 and 258,439, prefix accounting,
 exact reset and release. Keep [external timings](RESIDENT_CUDA.md#native-128k-on-the-rtx-4090)
 separate.
 
-## 5. Finish F16 qualification through 64K
+## 6. Finish F16 qualification through 64K
 
 Repeat the [F16 controls](RESIDENT_CUDA.md#choosing-kv-precision) on the
 current build. Check the 12 original and 13 cited-integer cases, 32K
@@ -61,7 +70,7 @@ differences separately. Require exact reset and release, at least 10%
 lower peak Job memory on paired 32K CPU runs under 8 GiB and continued
 refusal above 64K after the 128K citation miss.
 
-## 6. Measure CPU latency and isolate expert setup
+## 7. Measure CPU latency and isolate expert setup
 
 Compare cold launch and one authenticated load on the same document and
 code set under 8 GiB. Require fresh-session logits and isolated evidence

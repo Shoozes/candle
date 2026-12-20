@@ -569,8 +569,19 @@ pub(in crate::models::qwen4) fn generate_steps(
     prompt: &[u32],
     max_new_tokens: usize,
     chunk_limit: usize,
-    mut advance: impl FnMut(&[u32], GenerationStep) -> Result<(Option<u32>, u64)>,
+    advance: impl FnMut(&[u32], GenerationStep) -> Result<(Option<u32>, u64)>,
 ) -> Result<Generation> {
+    generate_steps_with_refusal(prompt, max_new_tokens, chunk_limit, false, advance)
+        .map(|(generation, _)| generation)
+}
+
+pub(in crate::models::qwen4) fn generate_steps_with_refusal(
+    prompt: &[u32],
+    max_new_tokens: usize,
+    chunk_limit: usize,
+    allow_refusal: bool,
+    mut advance: impl FnMut(&[u32], GenerationStep) -> Result<(Option<u32>, u64)>,
+) -> Result<(Generation, bool)> {
     if prompt.is_empty() || chunk_limit == 0 || max_new_tokens == 0 {
         bail!("qwen4 generation: expected a prompt and positive chunk and token limits")
     }
@@ -591,7 +602,12 @@ pub(in crate::models::qwen4) fn generate_steps(
     for index in 0..max_new_tokens {
         let (token, dispatches) = decision;
         generation.packed_shared_down_matmuls += dispatches;
-        let token = token.ok_or_else(|| Error::msg("qwen4 generation: missing decision"))?;
+        let Some(token) = token else {
+            if allow_refusal {
+                return Ok((generation, true));
+            }
+            bail!("qwen4 generation: missing decision")
+        };
         if GENERATION_STOPS.contains(&token) {
             generation.stop_token = Some(token);
             break;
@@ -601,7 +617,7 @@ pub(in crate::models::qwen4) fn generate_steps(
             decision = advance(&[token], GenerationStep::Decode)?;
         }
     }
-    Ok(generation)
+    Ok((generation, false))
 }
 
 fn stage_weights(

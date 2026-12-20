@@ -173,6 +173,234 @@ used two distinct orderings with uncontrolled OS cache state.
 Symbio Code owns any later real-pair trial and the Janitor integration.
 The benchmark is complete; retain ordinary CLI replay semantics.
 
+### Opt-in native JSON object generation
+
+With `--gguf-long --requests-jsonl -`, a record may use
+`{"prompt":"Return one JSON object","response_format":"json_object"}`.
+The format is available for GGUF with prefix reuse and cited-integer mode
+both disabled. Ordinary requests retain greedy selection and their existing
+report shape. The constraint selects among raw tokenizer byte prefixes and
+admits a real model stop only after a complete UTF-8 JSON object with unique
+keys at every nesting level. No Markdown wrapper, repair, or synthetic EOS.
+The bound is at most 256 decisions and 128 KiB of object bytes.
+
+Opt-in reports include `format_completion` with `format`, `status`, `reason`,
+`syntax_complete`, `decision_count`, `generated_tokens`, `token_limit` and
+`stop_token`. `status=complete` requires `reason=eos` and a real admitted
+stop. The content token IDs exclude EOS. `generated_tokens` includes EOS;
+`decision_count` also counts a decision that found no admissible token.
+A limit without EOS or no admissible token produces `status=refused`,
+`reason=token_limit` or `no_valid_token`, and `text=null`. Even a syntactically
+complete object at the cap requires a separate real EOS decision.
+Host-side action schemas, field types, citations and semantic correctness
+remain independently validated. Use `--verify-reset --trace-request-context`
+for isolated request replay.
+
+The [model-free Windows receipt](D:/Compact_Evidence/candle/runs/qwen4-native-json-6ca74a1c-20261220-01/receipt.json)
+binds the local release CUDA-feature candidate to source tree
+`e02f8e43034d94f4c466f3754a57cd11b23d6e33` on published base
+`6ca74a1c`. Four JSON controls, six neighboring generation tests and 26 CLI
+controls passed. A separately authorized live acceptance is still required
+before changing a consumer's runtime pin.
+
+### Final-response completion budget
+
+The [frozen Maka live receipt](D:/Compact_Evidence/GenAce/runs/night-shift-maka-native-json-20261220/live-receipt.json)
+binds `cc27fceb0` to four exact resets and three complete raw objects with
+real EOS. The fourth request refused at 256 decisions, with zero prefix
+reuse and no delivered final. Retain that verdict. Its decoded partial
+repeats numeric predictions in explanatory prose and ends inside the
+falsifier string. No final semantic credit was earned.
+
+GenAce's compact final candidate separates selection, rule and edge facts
+and keeps numeric predictions in the typed test fields. A model-free
+reference object addressing the original rubric fits 218 decisions including
+EOS (38 spare), with an independent original-shape compact witness at 206
+(50 spare). The pinned vocabulary and actual native selector replay both
+witnesses with synthetic scores and reproduce the retained 256-token
+refusal. Both complete objects still refuse without EOS. Fresh grammar
+replay is exact. See the [native test receipt](../../artifacts/qwen4-json-completion-refusal-20261220-01/receipt.json)
+and the ignored replay logs. `CANDLE_QWEN4_JSON_REFUSAL` and
+`CANDLE_QWEN4_JSON_COMPACT` select the retained response and compact witness
+for `qwen4_native_json_compact_completion_replays_retained_refusal`.
+The test uses the existing pinned vocabulary and config environment inputs.
+These are consumed reference fixtures; do not supply their answers to a
+live model. The runtime executable stays pinned.
+
+The [fresh serialization-budget live receipt](D:/Compact_Evidence/GenAce/runs/night-shift-compact-final-stubs-20261220/live-receipt.json)
+recorded four exact resets and three real-EOS objects. Its final response
+again refused at 256 decisions. The retained partial repeated hard-overflow
+and reservation-clamp descriptions and ended inside the edge field, before
+scope and numeric predictions. Both arms remain unaccepted. Schema and
+prompt compactness alone did not prevent that completion failure.
+
+### Staged mechanism and numeric completion
+
+GenAce's model-free staged contract admits a strict mechanism/operand
+selection response, dispatches the one authenticated Tool Easy calculation,
+and then allows a separate bounded numeric response. The second request
+binds the accepted mechanism object, exact opened source hashes, tool call,
+packet, session and ordered request indices. Scope and numeric predictions
+belong in that response; independent full source and semantic grading still
+applies to both stages. The host assembles only delivered accepted fields.
+Each request retains the 256-decision cap including real EOS and requires
+fresh starting position zero, exact reset and disabled prefix reuse. A
+refusal or incomplete stage fails the overall result without repair or retry.
+
+Candle replayed both consumed 256-decision refusals and all four exact staged
+calibration objects through the existing pinned tokenizer and native JSON
+selector with synthetic logits. Retry mechanism/numeric used 163/137
+decisions including EOS, and serialization mechanism/numeric used 157/134.
+The smallest headroom was 93 decisions. Complete objects without EOS still
+refused; fresh grammar replay was exact. See the [staged native replay receipt](../../artifacts/qwen4-staged-completion-20261220-01/receipt.json).
+No live semantic result is implied by these fixtures. GenAce owns the fresh
+disjoint frozen trial and hidden rubric. Live execution requires separate
+approval and a confirmed GPU window. Preserve `cc27fceb0` and both prior
+failures.
+
+### Separate decision-only tool selection and mechanism analysis
+
+The [staged live failure](D:/Compact_Evidence/GenAce/runs/night-shift-staged-final-stubs-20261220/live-receipt.json)
+recorded two strict EOS source reads and an incomplete mechanism refusal
+at 256 decisions before the tool choice, with exact reset on all three
+executed requests. Tool dispatch and numeric evaluation were withheld. The
+Luna arm completed both stages and all four numeric predictions. Its
+full semantic rubric passed one of four criteria. Both arms remain held.
+
+GenAce's narrower decision lane validates source selection and exact spans,
+explicit Tool Easy operation/operand IDs, tool result and correct HOLD.
+It keeps the five-request cap and strict 256-decision cap. Actual native
+model-free replay of the three consumed tool proposals used 66, 62 and 60
+decisions including EOS. A missing-fact HOLD used 51, with no tool call.
+The [GenAce decision-only receipt](D:/Compact_Evidence/GenAce/runs/night-shift-decision-only-stubs-20261220/receipt.json)
+records 14/14 accepted model-free stubs, including six correct HOLDs.
+Each exact retained refusal still refused and each witness without EOS
+refused at its limit. Fresh grammar replay was exact.
+
+Candle also created proof-only reference objects for the consumed body-limit
+case: standalone tool selection (21 decisions including EOS), seed rebuttal
+(64), example mechanism (119), and numeric scope, predictions and falsifier
+(163). Their exact source spans and all four numeric values were independently
+checked against the consumed source and fixture. These reference objects
+show that each separate response can fit the 256 limit. They use a
+proof-only binding. Full integrated host mechanism/numeric analysis remains
+separately unqualified under the narrower decision-only scope. See the
+[decision and reference replay receipt](../../artifacts/qwen4-separated-tool-evidence-20261220-01/receipt.json).
+Do not grant full-review credit for a decision-only success. Keep original
+live verdicts, exact reset, real EOS, and runtime `cc27fceb0`. A separate
+host-integrated bounded mechanism and numeric contract still needs its own
+semantic and binding proof before a fresh full-review live trial.
+
+### Host seed delivery and supporting citation spans
+
+The [UltraGameStudio decision-only live receipt](D:/Compact_Evidence/GenAce/runs/night-shift-decision-only-stubs-20261220/live-receipt.json)
+records Qwen4's correct example-path proposal at 20 decisions including EOS,
+with exact reset. The seed-first gate stopped it before source delivery or
+Tool Easy. Luna selected the correct source and 500-character result. Its
+14–17 example citation failed the original frozen 1–29 range requirement.
+The cost expression is at line 16; those precise lines support the requested
+entry-cost decision. Both original failure verdicts are preserved.
+
+The GenAce v2 host charges and authenticates the seed read once before the
+first model request, delivering its exact line-numbered content. The model
+can select a separate allowlisted example immediately. Both opened-source
+bindings are verified before tool dispatch. The grader freezes exact required
+support-line hashes by source role. A cited span must contain every required
+support line and lie within the authenticated opened source. For the consumed
+cost decision the seed support is 37–43 and example support is line 16.
+Valid precise or enclosing spans pass. Off-by-one omissions, irrelevant or
+unopened sources, stale bytes, and out-of-bounds spans fail. Correct HOLDs
+remain terminal with zero tool dispatch. Host list plus seed plus example
+uses three of four allowed read actions and two model requests. One optional
+decoy consumes the remaining read action and a third model request.
+
+Candle replays the exact observed prior Qwen read and Luna action at 20/65
+decisions including synthetic EOS, and the new missing-fact/no-fit HOLD
+references at 55/85. These are bounded native grammar proofs using consumed
+reference objects alone. The full [source/span receipt](../../artifacts/qwen4-decision-source-span-20261220-01/receipt.json)
+retains the original historical failures, independent source support-line
+checks and the GenAce model-free host proof. The actual Qwen read is only a
+valid proposed first example read under the new policy, with no subsequent
+historical tool credit. The actual Luna action supports the new citation
+policy in a separate counterfactual. Live acceptance on the new contract
+remains pending a separately approved disjoint holdout. Runtime
+`cc27fceb0`, 256 decisions per reply, and exact reset are retained.
+
+### Local decision-model data and benchmark notes
+
+Train the decision model on our actual evidence-to-action workflow: choose
+an allowed source read, select the correct tool operation and operand IDs,
+produce a compact mechanism stage, then make bound numeric predictions
+with one observable falsifier. Include justified no-fit/abstention and
+fail-closed refusal. The goal is reliable host-compatible decisions with
+complete source semantics, including cases where a plausible short answer
+is wrong. General repository knowledge should come from retrieved,
+revision-pinned source evidence available at the decision.
+
+Use consumed holdouts as development error cases, preserving the
+[retry deadline failure](D:/Compact_Evidence/GenAce/runs/night-shift-maka-native-json-20261220/live-receipt.json)
+and [serialization budget failure](D:/Compact_Evidence/GenAce/runs/night-shift-compact-final-stubs-20261220/live-receipt.json),
+plus the [decision-only source-order/span failure](D:/Compact_Evidence/GenAce/runs/night-shift-decision-only-stubs-20261220/live-receipt.json).
+Record whether a useful action was denied by a procedural host gate. Grade
+citation granularity against the claim's independently pinned evidence lines
+and distinguish adequate precise spans from incomplete or irrelevant spans.
+They also expose repeated prose and token-cap refusal, incorrect enclosing line
+ranges, incomplete mechanisms, accumulated totals confused with incremental
+charges, and mistaken header precedence or fallback. The [staged model-free
+proof](D:/Compact_Evidence/GenAce/runs/night-shift-staged-final-stubs-20261220/receipt.json)
+provides accepted reference candidates and adversarial controls. Label
+reference stubs as synthetic verified examples; keep actual model outputs,
+refusals and rejected candidates distinct. Never label a partial or
+structurally accepted response as a full semantic success.
+
+Represent each trajectory as versioned JSONL decision records with a stable
+trajectory ID, stage and request index, repo/revision and source spans/hashes,
+model-visible observation (allowed actions, exact opened evidence, tool
+catalog, delivered tool result, remaining budget and binding), and one exact
+target action object. Training-only fields hold the independent oracle,
+mechanism rubric, expected citations/values, provenance, accepted/rejected
+status, error reason, token count including EOS and split assignment. Build
+the training prompt solely from the observation. Keep oracle fields and
+undelivered source out of it. Sample shape for an abstract numeric decision:
+
+```json
+{"schema_version":1,"trajectory_id":"dev-synthetic-001","stage":"numeric","request_index":3,"observation":{"stage_binding":"<copied from session>","tool_result":{"value":7},"fixture":"Example: capacity 10, used 3","allowed_actions":["final"]},"target":{"action":"final","result":{"binding":"<copied from session>","remaining":7}},"labels":{"split":"development","provenance":"synthetic arithmetic oracle","accepted":true,"semantic_verified":true}}
+```
+
+Use each consumer's actual schema rather than the illustrative field names.
+Generate supervised positives from independently verified source/fixture
+oracles, plus contrast/preference pairs from actual failures and controlled
+mutations. Reward exact source span and mechanism coverage, tool choice and
+result binding, and terse nonrepetitive field content. Reject wrong operand or
+unit, incremental-vs-accumulated confusion, missed fallback/rounding/clamp,
+stale or swapped stage binding, duplicate fields, invalid JSON, missing EOS,
+and incomplete output at the cap. Include varied tool/output constraints,
+distractor reads, multi-source reasoning, abstention with incomplete evidence,
+and cases that genuinely need a separate stage. Vary facts, operation order,
+and wording to teach the calculation and decision rule instead of memorizing
+an answer. Retain public source revision/license/trace provenance, filter
+credentials and private payloads, and deduplicate near-identical cases.
+
+For the first benchmark, freeze development and held-out partitions by
+source repository/revision and task/mechanism family before fitting prompts
+or training. A small pilot of 8–12 new development cases and at least 24
+fresh diverse held-out cases is a proposed starting point. The currently
+frozen staged holdout stays out of training and prompt selection. Compare
+the incumbent Qwen4 and candidate decision model on matched evidence,
+actual tool contracts, the same 256 decisions per response, at most five
+requests and the same admission policy; run model-free protocol controls
+before separate approved live evaluation. Use no retries in scored holdouts.
+Measure both individual decisions and full accepted trajectory: strict
+JSON with real EOS, correct actions/operands, exact source spans, complete
+mechanism rubric, every numeric field, stage binding and fresh reset,
+correct abstentions, and cleanup. Report per-case failures, all-pass rate,
+cap/refusal rate, median and p95 decisions/headroom, accepted result latency,
+tokens per second, peak Job RAM/VRAM and tool calls. Attribute model accuracy,
+transport validity, resource failures and host overhead independently. Keep
+exact frozen manifests, grader version, prompt bytes and output hashes.
+Promote only after full task quality improves under the same bounds, with
+no loss of exact reset, valid refusal or cleanup.
+
 ## Ask for a single cited integer
 
 Use `--document-integer` for a question with one integer answer. Supply

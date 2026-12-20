@@ -6,11 +6,18 @@ use std::path::Path;
 
 const MAX_LINE: u64 = 2 * super::document::MAX_BYTES;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ResponseFormat {
+    JsonObject,
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Request {
     pub(super) prompt: String,
     pub(super) document: Option<String>,
+    pub(super) response_format: Option<ResponseFormat>,
 }
 
 pub(super) fn open(path: &Path) -> Result<Box<dyn BufRead>> {
@@ -54,7 +61,20 @@ mod tests {
         let two = read(&mut bytes)?.unwrap();
         assert_eq!(two.prompt, "two");
         assert!(two.document.is_none());
+        assert!(one.response_format.is_none() && two.response_format.is_none());
         assert!(read(&mut bytes)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn json_object_is_an_explicit_per_record_opt_in() -> Result<()> {
+        let mut bytes =
+            &b"{\"prompt\":\"one\",\"response_format\":\"json_object\"}\n{\"prompt\":\"two\"}"[..];
+        assert_eq!(
+            read(&mut bytes)?.unwrap().response_format,
+            Some(ResponseFormat::JsonObject)
+        );
+        assert!(read(&mut bytes)?.unwrap().response_format.is_none());
         Ok(())
     }
 
@@ -65,6 +85,8 @@ mod tests {
             r#"{"prompt":" "}"#,
             r#"{"prompt":"a","prompt":"b"}"#,
             r#"{"prompt":"a","document_file":"x"}"#,
+            r#"{"prompt":"a","response_format":"schema"}"#,
+            r#"{"prompt":"a","response_format":"json_object","response_format":"json_object"}"#,
             r#"{"prompt":"\u0000"}"#,
             "\n",
         ] {

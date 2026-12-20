@@ -67,6 +67,17 @@ Its trace-only build and product trial have separate identities. The
 benchmark is closed. The local replay build has live numerical and
 timing proof with tracing disabled.
 
+The [native JSON final-response gate](RESIDENT_CUDA.md#final-response-completion-budget)
+recorded four exact resets and final refusals on the first two `cc27fceb0`
+trials. The next staged trial refused at the mechanism stage before tool
+selection, with three exact resets. The [decision-only and separate reference
+proof](RESIDENT_CUDA.md#separate-decision-only-tool-selection-and-mechanism-analysis)
+passed native replay. The decision-only live trial refused before tool
+dispatch on the seed-first gate. The [host seed/support-span candidate](RESIDENT_CUDA.md#host-seed-delivery-and-supporting-citation-spans)
+passed exact model-free replay, including correct HOLDs. Its fresh decision
+holdout and full integrated mechanism/numeric review have separate gates.
+The runtime stays pinned.
+
 For GSQ-RCO on Windows, use the [native CLI and launcher](RESIDENT_CUDA.md).
 CPU is the default. With `--device auto`, the available VRAM determines
 whether Candle uses CPU, shared GPU projections or additionally places

@@ -97,6 +97,7 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 - `tools/qwen4/test_resident_experts.py`
 - `candle-transformers/src/models/qwen4/gguf_expert_cache.rs`
 - `candle-transformers/src/models/qwen4/gguf_generation.rs`
+- `candle-transformers/src/models/qwen4/json_object.rs`
 - `candle-transformers/src/models/qwen4/gguf_hybrid.rs`
 - `candle-transformers/src/models/qwen4/gguf_hybrid_tests.rs`
 - `candle-transformers/src/models/qwen4/gguf_profile_tests.rs`

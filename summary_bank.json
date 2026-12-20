@@ -1577,9 +1577,10 @@
       ]
     },
     "workflow__qwen4_gguf_text": {
-      "description": "Qwen4-Exp GGUF CLI, JSONL request isolation and context diagnostics, token prefix reuse, packed vocabulary projection and decision-only generation. See workflow__qwen4_resident_cuda for placement and benchmark receipts, workflow__qwen4_gguf_prefix for memory admission, feature__qwen4_ple_layer for mixer arithmetic and feature__qwen4_tokenizer for the tokenizer.",
+      "description": "Qwen4-Exp GGUF CLI, JSONL request isolation, opt-in JSON object completion and context diagnostics, token prefix reuse, packed vocabulary projection and decision-only generation. See workflow__qwen4_resident_cuda for placement and benchmark receipts, workflow__qwen4_gguf_prefix for memory admission, feature__qwen4_ple_layer for mixer arithmetic and feature__qwen4_tokenizer for the tokenizer.",
       "status": "active",
       "paths": [
+        "candle-transformers/src/models/qwen4/json_object.rs",
         "candle-transformers/src/models/qwen4/gguf_generation.rs",
         "candle-transformers/src/models/qwen4/gguf_profile_tests.rs",
         "candle-transformers/src/models/qwen4/gguf_text.rs",

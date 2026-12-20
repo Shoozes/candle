@@ -21,6 +21,7 @@ mod gguf_split;
 mod gguf_ternary;
 pub mod gguf_text;
 mod gguf_weight;
+pub mod json_object;
 pub mod layer_math;
 pub mod model;
 pub mod moe;
