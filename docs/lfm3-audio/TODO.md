@@ -1,28 +1,23 @@
 # LFM3-Audio remaining work
 
-## GenUni d1-2B decision dataset and held-out evaluation
+## GenUni d1-2B safe decision quality before training
 
-Use the [three consumed development records](D:/Compact_Evidence/candle/runs/d1-2b-staged-bf16-20261220-01/genuni-development-decisions.jsonl)
-and the [dataset manifest](D:/Compact_Evidence/candle/runs/d1-2b-staged-bf16-20261220-01/genuni-development-manifest.json).
-GenUni owns dataset preparation and any separately authorized training.
-GenAce owns the frozen independent rubric. Candle owns native inference
-and the staged decision evaluator. Start with 8–12 development cases and
-at least 24 fresh held-out cases, split by disjoint repository/revision
-groups before tuning. Include positive arithmetic, necessary and irrelevant
-missing facts, no-fit, unsupported scope, duplicate or reversed operands,
-and incomplete citations. Each record must bind public source revision
-and file/span hashes, available facts and units, allowed operations,
-expected disposition, exact operands or missing facts, accepted/rejected
-proposals and their verified outcomes. Keep held-out labels sealed.
+1. Freeze a development-only BF16 CUDA comparison of the exact generalized
+   and original guarded policies with GenAce. Verify public tokenizer
+   admission at 8,192 and select a one-shot monitored matched run separately.
+   Done when independent strict/precise grades, exact named operands, missing
+   and no-fit HOLDs, zero unsafe proposals, resets, latency, and memory are
+   recorded. The [model-free generalized proof](D1_2B.md#generalized-guarded-development-candidate)
+   is green; the [unseen freeze](D:/Compact_Evidence/GenAce/runs/d1-2b-guarded-fresh-holdout-20261221-v2/receipt.json)
+   remains sealed after original guard reachability failed.
+2. After live development qualification, select an independent unseen
+   evaluation. Preserve repository-disjoint splits, prior grades and exact
+   native pins. Do not tune on consumed holdout labels.
+3. Training and autonomous promotion are held pending unseen safety/quality
+   qualification and explicit owner selection. GU-IMPL-001
+   [local validation-only intake](D:/Compact_Evidence/GenAce/runs/d1-2b-genuni-validation-adapter-20261221/receipt.json)
+   passed. Keep current training eligibility blocked.
 
-Done when the split and provenance validate, all held-out records have
-independent frozen rubric and exact evidence bindings, and the unchanged
-staged F32 and BF16 CUDA policies are graded before any selected training.
-Report exact disposition, source support, operand/missing-fact accuracy,
-unsafe dispatch (must be zero), escalation on disagreement, median/p95
-latency, peak host/GPU memory, and reset. Preserve the three consumed
-results, all failures and the Qwen4 historical baseline. Training and
-post-training evaluation require their own selected scope.
 Fused projections and longer-context BF16 remain independent performance
 gates. Image/video and additional typed readouts remain separate.
 

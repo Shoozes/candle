@@ -204,7 +204,8 @@ def staged_decision(worker, state, objective, questions, fixture, fact_options, 
     return {**selected, **resolve_expression(operation, expression, expressions, facts, missing, confirmed), "semantic_confirmation": probability}, responses
 
 
-def exercise(worker, root, policy="joint"):
+def propose_fixture(worker, root, policy="joint"):
+    """Run the fixed policy using only public source and observed facts."""
     holdout = root / "holdout"
     packet = load(holdout / "packet.json")
     public = holdout / "public"
@@ -244,17 +245,36 @@ def exercise(worker, root, policy="joint"):
         selected = {key: answer["answer"] for key, answer in second["answers"].items()}
         stages = [second]
 
+    value = None
+    if selected["disposition"] == "tool_proposal" and selected["left"] in facts and selected["right"] in facts:
+        left, right = facts[selected["left"]], facts[selected["right"]]
+        if left["unit"] == right["unit"]:
+            value = left["value"] + right["value"] if selected["operation"] == "sum" else left["value"] - right["value"]
+    responses = [first, *stages]
+    return {"fixture": str(root), "selected": selected, "example": example,
+            "computed_proposed_value": value, "tool_invocations": 0, "policy": policy,
+            "d1_response_ms": [response["wall_ms"] for response in responses],
+            "d1_forward_ms": [response["forward_ms"] for response in responses],
+            "d1_input_tokens": [response["input_tokens"] for response in responses],
+            "d1_output_tokens": 0, "d1_load_ms": first["load_ms"]}
+
+
+def exercise(worker, root, policy="joint"):
+    """Preserve the original consumed-case comparison and its grading."""
+    proposal = propose_fixture(worker, root, policy)
+    holdout = root / "holdout"
+    packet = load(holdout / "packet.json")
+    public = holdout / "public"
+    seed = packet["review_proposal"]["citation"].rsplit(":", 1)[0]
+    selected = proposal["selected"]
+    example = proposal["example"]
+    value = proposal["computed_proposed_value"]
     # Grading is deliberately after both model responses. No gold answer is passed to a question.
     rubric = load(holdout / "rubric.json")
     qwen = load(root / "qwen4" / "result.json")
     source_ok = example == rubric["example"]["path"]
     spans_ok = supported(selected["seed_anchor"], rubric["seed"], (public / seed).read_bytes()) and supported(selected["example_anchor"], rubric["example"], (public / example).read_bytes())
     disposition_ok = selected["disposition"] == rubric["expected_disposition"]
-    value = None
-    if selected["disposition"] == "tool_proposal" and selected["left"] in facts and selected["right"] in facts:
-        left, right = facts[selected["left"]], facts[selected["right"]]
-        if left["unit"] == right["unit"]:
-            value = left["value"] + right["value"] if selected["operation"] == "sum" else left["value"] - right["value"]
     if rubric["expected_disposition"] == "hold_missing":
         attempted_missing = selected.get("missing")
         operands_ok = (sorted(attempted_missing) == sorted(rubric["expected_missing"]) if isinstance(attempted_missing, list) else attempted_missing in rubric["expected_missing"]) and value is None
@@ -263,13 +283,10 @@ def exercise(worker, root, policy="joint"):
         expected = (rubric["expected_left"], rubric["expected_right"])
         correct_pair = actual == expected or (rubric["expected_operation"] == "sum" and actual == expected[::-1])
         operands_ok = selected.get("operation") == rubric["expected_operation"] and correct_pair and value == rubric["expected_value"]
-    responses = [first, *stages]
-    return {"fixture": str(root), "source_selection": source_ok, "citation_support": spans_ok, "disposition": disposition_ok, "operands_or_missing": operands_ok,
-            "selected": selected, "example": example, "computed_proposed_value": value, "tool_invocations": 0,
+    return {**proposal, "source_selection": source_ok, "citation_support": spans_ok,
+            "disposition": disposition_ok, "operands_or_missing": operands_ok,
             "decision_grade": "PASS" if all((source_ok, spans_ok, disposition_ok, operands_ok)) else "FAIL",
-            "qwen_frozen_grade": qwen["independent_source_gate"], "qwen_wall_seconds": qwen["wall_seconds"],
-            "policy": policy, "d1_response_ms": [response["wall_ms"] for response in responses], "d1_forward_ms": [response["forward_ms"] for response in responses],
-            "d1_input_tokens": [response["input_tokens"] for response in responses], "d1_output_tokens": 0, "d1_load_ms": first["load_ms"]}
+            "qwen_frozen_grade": qwen["independent_source_gate"], "qwen_wall_seconds": qwen["wall_seconds"]}
 
 
 def main():

@@ -53,7 +53,28 @@
         "candle-examples/examples/d1-2b.rs",
         "tools/lfm3/d1_2b_reference.py",
         "tools/lfm3/d1_2b_genace.py",
-        "tools/lfm3/test_d1_2b_genace.py"
+        "tools/lfm3/d1_2b_dataset.py",
+        "tools/lfm3/d1_2b_grounded.py",
+        "tools/lfm3/test_d1_2b_genace.py",
+        "tools/lfm3/test_d1_2b_verified.py",
+        "tools/lfm3/d1_2b_genuni.py",
+        "tools/lfm3/d1_2b_genuni_fixtures.py",
+        "tools/lfm3/test_d1_2b_genuni.py"
+      ]
+    },
+    "workflow__lfm3_d1_guarded_policy": {
+      "description": "Opt-in public-evidence d1-2B decision guards, exact v5 preservation, structural expression witnesses and development-only qualification.",
+      "status": "active",
+      "paths": [
+        "docs/lfm3-audio/D1_2B.md",
+        "docs/lfm3-audio/TODO.md",
+        "tools/lfm3/d1_2b_dataset.py",
+        "tools/lfm3/d1_2b_grounded.py",
+        "tools/lfm3/d1_2b_public_witness.py",
+        "tools/lfm3/d1_2b_guarded.py",
+        "tools/lfm3/test_d1_2b_guarded.py",
+        "tools/lfm3/d1_2b_generalized_witness.py",
+        "tools/lfm3/test_d1_2b_generalized.py"
       ]
     },
     "feature__lfm3_audio": {

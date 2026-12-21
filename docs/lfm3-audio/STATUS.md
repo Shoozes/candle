@@ -19,6 +19,20 @@ peaked at 5.10 GiB sampled total GPU use. Earlier failed policy attempts and
 Qwen4's historical grades remain recorded. Fresh unseen decision quality,
 actual tool integration and longer-context BF16 stay unqualified.
 [Proof and runbook](D1_2B.md).
+The [decision policy history](D1_2B.md#frozen-genuni-pretraining-baseline)
+retains all F32/BF16, staged, grounded and verified-v5 grades, including
+failed decisions. The [guarded live development pilot](D1_2B.md#guarded-live-bf16-development-pilot)
+passed 9/12 verified versus 12/12 guarded strict and precise decisions,
+zero unsafe proposals, 225 exact resets and cleanup. The unseen freeze
+passed context admission but the original guard had zero reachable witnesses.
+The distinct [generalized guarded candidate](D1_2B.md#generalized-guarded-development-candidate)
+preserved the exact 448-path regression and independently passed 18/18
+new model-free development references, 29 adversarial paths and eight
+source/mutation controls with no unsafe proposals or incorrect HOLDs.
+The next gate is an independently frozen live development comparison.
+The unseen cohort, historical grades, native model pins and training HOLD
+remain in force. GU-IMPL-001 validation-only intake passed; training and
+autonomous promotion require separate qualification.
 
 ## Current single-w3 qualification
 
