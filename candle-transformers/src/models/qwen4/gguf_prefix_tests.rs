@@ -396,6 +396,144 @@ fn aggregate_budget_rejects_before_decoding_weights() -> Result<()> {
 }
 
 #[test]
+fn gguf_prefix_budget_counts_only_committed_q8_pages() -> Result<()> {
+    use crate::models::qwen4::{attention::paged::KvStorage, gguf_ple_rows::tests::Fixture};
+    use candle::quantized::{gguf_file::Value, GgmlDType, QTensor};
+
+    let marker = QTensor::quantize(
+        &Tensor::ones(2, candle::DType::F32, &candle::Device::Cpu)?,
+        GgmlDType::F32,
+    )?;
+    let fixture = Fixture::with_weights(
+        [1., 2., 3., 4.],
+        &[("blk.0.ssm_a", &marker), ("blk.1.marker", &marker)],
+    )?;
+    let (paths, hash, hash_limits) = fixture.inputs();
+    let plan = |max_tokens, head_width, storage, max_bytes| -> Result<MemoryPlan> {
+        let (mut parts, _) = gguf_split::open(paths)?;
+        let metadata = &mut parts[0].1.metadata;
+        for (name, value) in [
+            ("full_attention_interval", 2),
+            ("block_count", 2),
+            ("context_length", 65),
+            ("embedding_length", 32),
+            ("hyper_connection.count", 2),
+            ("hyper_connection.low_rank", 4),
+            ("expert_count", 4),
+            ("expert_feed_forward_length", 8),
+            ("expert_shared_feed_forward_length", 8),
+            ("ssm.state_size", 4),
+            ("ssm.time_step_rank", 2),
+            ("ssm.group_count", 1),
+            ("ssm.conv_kernel", 3),
+            ("ssm.inner_size", 8),
+            ("attention.key_length", head_width),
+            ("attention.head_count_kv", 1),
+            ("attention.head_count", 2),
+            ("attention.indexer.key_length", 4),
+            ("attention.indexer.head_count", 1),
+            ("attention.indexer.top_k", 4),
+            ("rope.dimension_count", 4),
+        ] {
+            metadata.insert(format!("qwen4exp.{name}"), Value::U32(value));
+        }
+        metadata.insert(
+            "qwen4exp.attention.compress_ratios".into(),
+            Value::Array(vec![Value::I32(0), Value::I32(2)]),
+        );
+        // The bounded fixture exercises planning, not the full pinned GSQ-RCO
+        // header inventory. Use a staging cap equal to the selected bank so
+        // only the storage choice can change the plan at a given context.
+        parts.mark_gsq_rco_for_memory_test(512);
+        parts.kv_storage = storage;
+        assert_eq!(
+            parts.kv_pages(max_tokens),
+            (max_tokens > 64).then_some(storage)
+        );
+
+        let (plan, interval) = memory::admit(
+            &parts,
+            Limits {
+                attention_weight_bytes: 1024,
+                fixed_expert_weight_bytes: 1024,
+                selected_expert_bytes: 512,
+                max_tokens,
+            },
+            MemoryLimits {
+                blocks: 2,
+                max_chunk_tokens: 2,
+                max_bytes,
+            },
+            &hash,
+            hash_limits,
+            &gguf_ple_rows::Spec {
+                layer: 1,
+                convolution_kernel: 4,
+                max_decoded_bytes: 256,
+            },
+            &gguf_ple_weights::LayerSpec {
+                streams: 2,
+                hidden: 32,
+                epsilon: 1e-6,
+                max_weight_bytes: 1024,
+            },
+        )?;
+        assert_eq!(interval, 2);
+        Ok(plan)
+    };
+
+    let fixed_bytes = |p: &MemoryPlan| {
+        (
+            p.fixed_weight_bytes,
+            p.tentative_cache_bytes,
+            p.peak_workspace_bytes,
+            p.max_chunk_tokens,
+        )
+    };
+    let f32_64 = plan(64, 32, KvStorage::F32, usize::MAX)?;
+    let q8_64 = plan(64, 32, KvStorage::Q8_0, usize::MAX)?;
+    assert_eq!(fixed_bytes(&f32_64), (16, 18_740, 1_048_576, 2));
+    assert_eq!(f32_64.committed_cache_bytes, 18_740);
+    assert_eq!(f32_64.required_bytes, 1_086_072);
+    assert_eq!(fixed_bytes(&f32_64), fixed_bytes(&q8_64));
+    assert_eq!(f32_64.committed_cache_bytes, q8_64.committed_cache_bytes);
+    assert_eq!(f32_64.required_bytes, q8_64.required_bytes);
+
+    let f32_65 = plan(65, 32, KvStorage::F32, usize::MAX)?;
+    let q8_65 = plan(65, 32, KvStorage::Q8_0, usize::MAX)?;
+    assert_eq!(fixed_bytes(&f32_65), (16, 19_380, 1_048_576, 2));
+    assert_eq!(f32_65.committed_cache_bytes, 19_380);
+    assert_eq!(q8_65.committed_cache_bytes, 7_160);
+    assert_eq!(f32_65.required_bytes, 1_087_352);
+    assert_eq!(q8_65.required_bytes, 1_075_132);
+    assert_eq!(fixed_bytes(&f32_65), fixed_bytes(&q8_65));
+    // One indexed layer, one KV head: two banks, 65 rows, 128 F32
+    // bytes versus one 34-byte Q8_0 block per row.
+    assert_eq!(
+        f32_65.committed_cache_bytes - q8_65.committed_cache_bytes,
+        12_220
+    );
+    assert_eq!(f32_65.required_bytes - q8_65.required_bytes, 12_220);
+
+    let exact = plan(65, 32, KvStorage::Q8_0, q8_65.required_bytes)?;
+    assert_eq!(exact.required_bytes, q8_65.required_bytes);
+    assert_eq!(exact.committed_cache_bytes, q8_65.committed_cache_bytes);
+    assert_eq!(fixed_bytes(&exact), fixed_bytes(&q8_65));
+    let short = plan(65, 32, KvStorage::Q8_0, q8_65.required_bytes - 1)
+        .unwrap_err()
+        .to_string();
+    assert!(short.contains("prefix requires"), "{short}");
+    let misaligned = plan(65, 31, KvStorage::Q8_0, usize::MAX)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        misaligned.contains("whole 32-channel blocks per head"),
+        "{misaligned}"
+    );
+    Ok(())
+}
+
+#[test]
 fn gguf_prefix_token_admission_checks_chunk_sequence_and_overflow() -> Result<()> {
     let limits = TokenLimits {
         chunk: 3,
