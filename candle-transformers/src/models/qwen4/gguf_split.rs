@@ -52,6 +52,13 @@ impl Parts {
         }
     }
 
+    // Synthetic planner fixtures have no released GSQ-RCO headers. Mark
+    // only the eligibility/staging state that successful binding would set.
+    #[cfg(test)]
+    pub(super) fn mark_gsq_rco_for_memory_test(&mut self, largest_expert_bytes: usize) {
+        self.gsq_expert_bytes = Some(largest_expert_bytes);
+    }
+
     pub(super) fn is_gsq_rco(&self) -> bool {
         self.gsq_expert_bytes.is_some()
     }
