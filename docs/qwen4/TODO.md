@@ -2,15 +2,46 @@
 
 See [status](STATUS.md) for completed work. Keep F32 as the default.
 
+## Next LTS gate. Verify the repaired observer on Qwen4
+
+Use `workflow__qwen4_worker_copy` and the [Windows procedure](STATUS.md#reproduce-the-windows-check).
+With fresh approval, admit one shared `dev-blocks` capture at 21,504 MiB
+free or more. Pin the new profiler and reader. Require 23 matching CPU
+hashes, exact answers, citations and both resets. Match calls, API and
+device copies through drain and both release returns. Refuse late work,
+drops, open lifetimes or forced cleanup. Verify independent Windows
+coverage, normal EOF within 12 s and release within 15 s. Recheck formal
+admission separately. No quiet windows, retries or shared timing credit.
+
+Only use a valid profile to decide whether to enqueue GDN convolution
+earlier. Measure scratch growth and tile use before changing expert storage.
+Keep the [previous launches](STATUS.md#resident-prefill-on-the-4090) closed.
+
+Use `workflow__qwen4_lts` for the [three-launch qualification](RESIDENT_CUDA.md#windows-single-worker-lts-check)
+with new evidence directories. Never pool results across batches.
+
+Keep the same 40-block GSQ-RCO profile, F32 KV, resident CUDA experts, 6,144
+positions, 1,024-row chunks, 32 decisions and prefix reuse off. Recheck
+source, binary, driver, inputs, desktop identities and CPU digests. Require
+verified cancellation and exact fresh recovery for the tested build.
+Each of three fresh launches must match all 12 answers, citations, 91 CPU
+decision hashes and exact resets. Require clean GPU telemetry, median warm
+TTFT at most 20 s, median native decode at least 30 tokens/s, peak Job at
+most 20 GiB, free VRAM at least 2 GiB and release within 15 s. Report cold
+TTFT separately. If clean runs miss the thresholds, profile before changing
+the candidate. Hold the freeze on any failure.
+
 ## 1. Qualify resident timing and reduce remaining host transfers
 
-Use `workflow__qwen4_cuda_prefill` and the
-[resident GDN proof](RESIDENT_CUDA.md#device-resident-gdn-scan-and-gated-output-projection).
-Obtain a clean comparison and reprofile the exact resident candidate.
-Measure remaining residual normalization, combination and GDN input
-readback. Screen the dominant measured path while preserving ordered
-rounding, finite refusal, full traces and transactional caches. Bind the
-static GDN norm to resident placement if its measured traffic warrants it.
+Use `workflow__qwen4_cuda_prefill` with the
+[resident BF16 profile](RESIDENT_CUDA.md#resident-bf16-ple-and-sparse-row-reads).
+Test whether overlapping reads of known PLE rows with independent
+layer work reduces the first-step stall. Measure new and repeated rows
+separately, retain the first step in the rate and keep storage settings
+unchanged. For prefill, split residual
+combination and normalization from the wait after the expert join,
+then separate QSA host staging from scoring. Screen one measured change
+with ordered rounding, finite checks, traces and transactional rollback.
 
 Require three clean alternating wins before promoting a repeatable speed
 claim. Verify exact CPU decisions, answers, citations and reset across
@@ -98,3 +129,4 @@ AI-edited: 2026-12-19T21:18:25-05:00 | agent=Codex/root | task=qwen4-host-waits 
 AI-edited: 2026-12-20T01:18:56-05:00 | agent=Codex/root | task=resident-cuda-publication | change=scope verified CUDA progress, tighten GDN geometry and trim outstanding work
 AI-edited: 2026-12-20T18:16:49Z | agent=Codex/root | task=manim-decision-live | change=record verified one-shot positive holdout and remaining gates
 AI-edited: 2026-12-20T18:53:25Z | agent=Codex/root | task=steel-browser-hold-live | change=retain original citation failure and verify zero tool dispatch/reset
+AI-edited: 2026-12-26T23:41:26-05:00 | agent=Codex/root | task=docs | change=require a pinned worker capture after the model-free repair

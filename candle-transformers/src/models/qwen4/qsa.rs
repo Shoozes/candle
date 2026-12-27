@@ -400,6 +400,8 @@ impl State<'_> {
             query: &query,
             keys: scoring_keys.as_ref(),
             config: c,
+            #[cfg(feature = "cuda")]
+            resident: projected.is_some(),
         }
         .fill(&mut selected, width, batch, observe)?;
         let output = Tensor::from_vec(selected, (tokens, width), &Device::Cpu)?;
@@ -444,6 +446,8 @@ struct Scoring<'a> {
     query: &'a Tensor,
     keys: Option<&'a Tensor>,
     config: Config,
+    #[cfg(feature = "cuda")]
+    resident: bool,
 }
 
 // One GEMM for adjacent queries. Only completed groups as of the tile's
@@ -473,9 +477,7 @@ impl Scoring<'_> {
             let full = visible / c.group_size;
             if let Some(dots) = dots.as_ref().filter(|_| full > 0) {
                 let products = dots.get(i)?.narrow(1, 0, full)?;
-                // CPU ReLU can map NaN to zero.
-                require_finite(&products, "raw group dot product")?;
-                let scores = (products.relu()?.sum(0)? / (c.head_width as f64).sqrt())?;
+                let scores = self.scores(&products)?;
                 let winners =
                     ranked_groups(&scores.to_vec1::<f32>()?, c.token_budget / c.group_size)?;
                 for (&group, output) in winners.iter().zip(row.chunks_exact_mut(c.group_size)) {
@@ -495,6 +497,18 @@ impl Scoring<'_> {
             }
         }
         Ok(observed)
+    }
+
+    fn scores(&self, products: &Tensor) -> Result<Tensor> {
+        let width = self.config.head_width;
+        #[cfg(feature = "cuda")]
+        if self.resident && !products.track_op() {
+            let scores = resident_scores(products, width)?;
+            return Tensor::from_vec(scores, products.dim(1)?, &Device::Cpu);
+        }
+        // CPU ReLU can map NaN to zero.
+        require_finite(products, "raw group dot product")?;
+        products.relu()?.sum(0)? / (width as f64).sqrt()
     }
 
     fn fill(
@@ -537,6 +551,44 @@ impl Scoring<'_> {
         }
         Ok(())
     }
+}
+
+// The resident indexer has already computed F32 dots on the host. Fold
+// visible columns directly in the original head order, ignoring future
+// columns in the tile even for finite checks. Keep the affine F32 scale.
+#[cfg(any(test, feature = "cuda"))]
+fn resident_scores(products: &Tensor, width: usize) -> Result<Vec<f32>> {
+    use candle::{CpuStorage, Storage};
+
+    let (heads, groups) = products.dims2()?;
+    let (storage, layout) = products.storage_and_layout();
+    let Storage::Cpu(CpuStorage::F32(values)) = &*storage else {
+        bail!("qwen4 QSA: expected host F32 products")
+    };
+    let stride = layout.stride()[0];
+    if groups == 0 || heads == 0 || layout.stride()[1] != 1 || stride < groups || width == 0 {
+        bail!("qwen4 QSA: invalid group score layout")
+    }
+    let mut scores = vec![0f32; groups];
+    let values = values.get(layout.start_offset()..).ok_or_else(overflow)?;
+    let mut rows = values.chunks(stride);
+    for _ in 0..heads {
+        let row = rows
+            .next()
+            .and_then(|r| r.get(..groups))
+            .ok_or_else(overflow)?;
+        if row.iter().any(|v| !v.is_finite()) {
+            bail!("qwen4 QSA: non-finite raw group dot product")
+        }
+        for (score, &value) in scores.iter_mut().zip(row) {
+            *score += value.max(0.);
+        }
+    }
+    let scale = (1. / (width as f64).sqrt()) as f32;
+    for score in &mut scores {
+        *score *= scale;
+    }
+    Ok(scores)
 }
 
 fn ranked_groups(scores: &[f32], budget: usize) -> Result<Vec<usize>> {

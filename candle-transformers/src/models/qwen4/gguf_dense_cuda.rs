@@ -14,7 +14,7 @@ pub(super) struct Buffers {
     input: Option<CudaSlice<f32>>,
     encoded: Option<CudaSlice<u8>>,
     output: Option<CudaSlice<f32>>,
-    controls: Option<CudaSlice<f32>>,
+    pub(super) controls: Option<CudaSlice<f32>>,
     host: Option<CudaSlice<f32>>,
 }
 
@@ -278,7 +278,9 @@ impl Dense {
         let params = batch * controls.rows as usize;
         let merged = self.project(&x, batch, encoded, output)?;
         let ba = controls.project(&x, batch, encoded, params_slot)?;
-        let mut qkv = dev.alloc_zeros::<f32>(batch * channels)?;
+        // SAFETY: gdn_split writes every column below channels for every row.
+        // The full merged count was checked above and no output escapes on error.
+        let mut qkv = unsafe { dev.alloc::<f32>(batch * channels)? };
         let mut host = scratch(host_slot, dev, gates + params)?;
         let split = dev.get_or_load_func("qwen4_gdn_split", &kernels::QWEN4)?;
         // One thread per merged element. The final slice receives beta/alpha.
@@ -368,6 +370,55 @@ impl Dense {
             workspace.input = Some(staged);
         }
         Ok(result)
+    }
+
+    /// GSQ-RCO PLE projects the same embedding twice. Keep the ggml BF16
+    /// fold and read both matrices back before the ordered host gate.
+    pub(crate) fn ple_pair(&self, value: &Self, input: &Tensor) -> Result<(Tensor, Tensor)> {
+        if !matches!((&self.format, &value.format), (Format::Bf16, Format::Bf16))
+            || !Arc::ptr_eq(&self.gpu, &value.gpu)
+            || self.width != value.width
+            || !self.rows.is_multiple_of(value.rows)
+        {
+            bail!("qwen4 CUDA: incompatible PLE projection pair")
+        }
+        let mut workspace = self
+            .gpu
+            .dense
+            .lock()
+            .map_err(|_| Error::msg("qwen4 CUDA: unavailable dense workspace"))?;
+        let Buffers {
+            input: slot, host, ..
+        } = &mut *workspace;
+        let (batch, x) = self.input(input, slot, None)?;
+        let dev = self.gpu.device.as_cuda_device()?;
+        let channels = self.rows as usize;
+        let hidden = value.rows as usize;
+        let count = channels
+            .checked_add(hidden)
+            .and_then(|cols| cols.checked_mul(batch))
+            .ok_or_else(|| Error::msg("qwen4 CUDA: PLE output overflow"))?;
+        let split = batch * channels;
+        let mut output = scratch(host, dev, count)?;
+        self.project_into(&x, batch, None, &mut output.slice_mut(..split))?;
+        value.project_into(&x, batch, None, &mut output.slice_mut(split..))?;
+        let values = dev.clone_dtoh(&output.as_view())?;
+        if values.iter().any(|v| !v.is_finite()) {
+            bail!("qwen4 CUDA: nonfinite PLE result")
+        }
+        self.gpu.update(|s| {
+            s.dense_projections += 2;
+            s.ple_projection_batches += 1;
+            s.ple_embedding_upload_bytes += x.len() as u64 * 4;
+            s.upload_bytes += x.len() as u64 * 4;
+            s.download_bytes += count as u64 * 4;
+        });
+        let pair = Tensor::from_vec(values, count, &Device::Cpu)?;
+        Ok((
+            pair.narrow(0, 0, split)?.reshape((batch, channels))?,
+            pair.narrow(0, split, count - split)?
+                .reshape((batch, hidden))?,
+        ))
     }
 
     /// All four attention projections consume the same exact input. Pack

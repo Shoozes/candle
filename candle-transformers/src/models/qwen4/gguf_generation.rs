@@ -130,10 +130,24 @@ impl Session<'_> {
         &mut self,
         prompt: &[u32],
         max_new_tokens: usize,
+        observe: impl FnMut(&Tensor) -> Result<()>,
+    ) -> Result<(Generation, GenerationStats)> {
+        self.generate_observed_with_tokens(prompt, max_new_tokens, observe, |_| Ok(()))
+    }
+
+    /// Observe the actual greedy choice after argmax, including a stop token.
+    /// No token event is emitted for intermediate prefill chunks.
+    pub fn generate_observed_with_tokens(
+        &mut self,
+        prompt: &[u32],
+        max_new_tokens: usize,
         mut observe: impl FnMut(&Tensor) -> Result<()>,
+        mut selected: impl FnMut(u32) -> Result<()>,
     ) -> Result<(Generation, GenerationStats)> {
         self.generate_with_decision(prompt, max_new_tokens, false, |logits| {
-            select_token(logits, &mut observe).map(Some)
+            let token = select_token(logits, &mut observe)?;
+            selected(token)?;
+            Ok(Some(token))
         })
         .map(|(generation, stats, _)| (generation, stats))
     }

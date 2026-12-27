@@ -1,4 +1,4 @@
-//! Single-sequence CPU PLE projection, gating and causal convolution.
+//! Single-sequence PLE projection, gating and causal convolution.
 
 use super::bf16_projection::{Projection, GGUF_BF16_STEP};
 use super::layer_math::{
@@ -51,8 +51,10 @@ pub struct State<'layer, 'layout, R = RowReader<'layout>> {
     dilation: usize,
 }
 
-/// A PLE session reading only the requested IQ4_NL rows from an admitted GGUF table.
+/// A PLE session reading only the requested rows from an admitted GGUF table.
 pub struct PackedState<'layer, 'reader> {
+    #[cfg(all(windows, feature = "cuda"))]
+    resident: Option<gguf_ple_rows::ResidentRows>,
     inner: State<'layer, 'reader, &'reader mut PackedTable>,
 }
 
@@ -82,6 +84,16 @@ impl Layer {
     ) -> Result<()> {
         if !self.gguf_reductions || self.kernel >= GGUF_BF16_STEP {
             candle::bail!("qwen4 CUDA: expected short GGUF PLE convolution")
+        }
+        if gpu.options.batched_iq && gpu.options.fused_residual {
+            if !matches!(
+                (&self.key, &self.value),
+                (Projection::GgufBf16(_), Projection::GgufBf16(_))
+            ) {
+                bail!("qwen4 CUDA: expected BF16 GSQ-RCO PLE projections")
+            }
+            self.key.offload_dense(&gpu)?;
+            self.value.offload_dense(&gpu)?;
         }
         self.gpu = Some(gpu);
         Ok(())
@@ -212,7 +224,7 @@ impl Layer {
         self.start_state(layout, reader)
     }
 
-    /// Attach an admitted IQ4_NL table to the same CPU PLE projection and cache path.
+    /// Attach an admitted IQ4_NL or BF16 table to the PLE projection and cache path.
     pub fn start_gguf<'layer, 'reader>(
         &'layer self,
         reader: &'reader mut gguf_ple_rows::RowReader,
@@ -222,6 +234,10 @@ impl Layer {
         }
         let (table, layout) = reader.table_and_layout();
         Ok(PackedState {
+            #[cfg(all(windows, feature = "cuda"))]
+            resident: matches!(self.key, Projection::CudaDense(_))
+                .then(|| gguf_ple_rows::ResidentRows::new(table))
+                .transpose()?,
             inner: self.start_state(layout, table)?,
         })
     }
@@ -313,13 +329,28 @@ impl<'layout, R> State<'_, 'layout, R> {
             }
             norm.forward(input)
         };
-        let keys = layer.key.forward(&embeddings)?;
+        #[cfg(feature = "cuda")]
+        let (keys, value) = match (&layer.key, &layer.value) {
+            (Projection::CudaDense(k), Projection::CudaDense(v)) => {
+                let (keys, value) = k.ple_pair(v, &embeddings)?;
+                (keys, Some(value))
+            }
+            (Projection::CudaDense(..), _) | (_, Projection::CudaDense(..)) => {
+                bail!("qwen4 CUDA: incompatible PLE projection placement")
+            }
+            _ => (layer.key.forward(&embeddings)?, None),
+        };
+        #[cfg(not(feature = "cuda"))]
+        let (keys, value) = (layer.key.forward(&embeddings)?, None);
         observe("key", &keys);
         let keys = normalize(&layer.key_norm, &keys)?;
         observe("key_norm", &keys);
         let query = normalize(&layer.query_norm, hidden)?;
         observe("query_norm", &query);
-        let value = layer.value.forward(&embeddings)?;
+        let value = match value {
+            Some(value) => value,
+            None => layer.value.forward(&embeddings)?,
+        };
         observe("value", &value);
 
         let products = (keys * query)?.reshape((count, g.streams, g.hidden))?;
@@ -485,6 +516,10 @@ impl<'reader> PackedState<'_, 'reader> {
             tokens,
             hidden,
             |table, layout, ids, shape| {
+                #[cfg(all(windows, feature = "cuda"))]
+                if let Some(reader) = &mut self.resident {
+                    return Tensor::from_vec(reader.read(layout, ids)?, shape, &Device::Cpu);
+                }
                 let rows = table.read_rows(layout, ids)?;
                 Tensor::from_vec(rows, shape, &Device::Cpu)
             },

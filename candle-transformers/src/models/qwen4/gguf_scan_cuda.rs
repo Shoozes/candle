@@ -62,7 +62,9 @@ impl Hybrid {
         let input = compact(&state, layout)?;
         let n = samples - width + 1;
         let count = n * channels;
-        let mut output = dev.alloc_zeros::<f32>(count)?;
+        // SAFETY: gdn_conv unconditionally stores one result per input window
+        // and channel. Only the atomic error flag needs an initial value.
+        let mut output = unsafe { dev.alloc::<f32>(count)? };
         let mut bad = dev.alloc_zeros::<u32>(1)?;
         let kernel = dev.get_or_load_func("qwen4_gdn_conv", &kernels::QWEN4)?;
         let (c, k, total) = (channels as u32, width as u32, count as u32);
@@ -144,7 +146,9 @@ impl Hybrid {
         }
         let src = conv.slice(start..end);
         let dev = self.device.as_cuda_device()?;
-        let mut dst = dev.alloc_zeros::<f32>(count)?;
+        // SAFETY: gdn_norm writes every 32-wide tile, including every
+        // repeated value head. Both divisibility checks precede allocation.
+        let mut dst = unsafe { dev.alloc::<f32>(count)? };
         let kernel = dev.get_or_load_func("qwen4_gdn_norm", &kernels::QWEN4)?;
         let (s, w, h, v, n) = (
             u32::try_from(stride)?,
@@ -246,17 +250,28 @@ impl Hybrid {
         let q = compact(&qs, ql)?;
         let k = compact(&ks, kl)?;
         let v = compact(&vs, vl)?;
-        let b = dev.clone_htod(&beta.flatten_all()?.to_vec1::<f32>()?)?;
-        // Keep the same scalar exp implementation as the CPU transition.
-        let d: Vec<_> = log_decay
-            .flatten_all()?
-            .to_vec1::<f32>()?
-            .into_iter()
-            .map(f32::exp)
-            .collect();
-        let decay = dev.clone_htod(&d)?;
-        let mut output = dev.alloc_zeros::<f32>(value.elem_count())?;
-        let mut next = dev.alloc_zeros::<f32>(state.elem_count())?;
+        // Stage both per-head controls in one transfer, preserving host exp.
+        let mut controls = beta.flatten_all()?.to_vec1::<f32>()?;
+        let split = controls.len();
+        let logs = log_decay.flatten_all()?.to_vec1::<f32>()?;
+        controls
+            .try_reserve_exact(logs.len())
+            .map_err(Error::wrap)?;
+        controls.extend(logs.into_iter().map(f32::exp));
+        // The input projection has finished reading its beta/alpha slot.
+        // Reuse it on the same stream until the scan has been enqueued.
+        let mut workspace = self
+            .dense
+            .lock()
+            .map_err(|_| Error::msg("qwen4 CUDA: unavailable dense workspace"))?;
+        let controls = super::stage(&mut workspace.controls, dev, &controls)?;
+        let b = controls.slice(..split);
+        let decay = controls.slice(split..);
+        // SAFETY: lane zero writes each token's output for its row. All lanes
+        // store that row's full final state in 32-wide tiles. Neither buffer
+        // aliases the previous state or is read before a successful launch.
+        let mut output = unsafe { dev.alloc::<f32>(value.elem_count())? };
+        let mut next = unsafe { dev.alloc::<f32>(state.elem_count())? };
         let kernel = dev.get_or_load_func("qwen4_scan", &kernels::QWEN4)?;
         let (n, h, w) = (tokens as u32, heads as u32, width as u32);
         // One warp owns a complete state row. The old cache remains read-only
@@ -282,6 +297,7 @@ impl Hybrid {
                 })
                 .map_err(Error::wrap)?;
         }
+        drop(workspace);
         let next = Tensor::from_storage(
             Storage::Cuda(CudaStorage::wrap_cuda_slice(next, dev.clone())),
             (heads, width, width),

@@ -41,9 +41,12 @@ impl GroupedRmsNorm {
         let mut out = vec![0.0f32; source.len()];
         let epsilon = self.epsilon as f32;
         let inverse_width = 1.0 / g.hidden as f64;
+        // Keep short decode heads together. Prefill still divides into
+        // independent whole rows, with at least 16 KiB of input per task.
+        let rows_per_task = 4096usize.div_ceil(g.channels).max(4);
         // Preserve square in F32, ordered F64 mean, F32 inverse RMS.
         out.par_chunks_exact_mut(g.channels)
-            .with_min_len(4)
+            .with_min_len(rows_per_task)
             .zip(source.par_chunks_exact(g.channels))
             .for_each(|(dst, row)| {
                 for ((dst, row), scale) in dst
@@ -187,7 +190,7 @@ fn resident_grouped_norm_matches_generic() -> Result<()> {
             Tensor::from_vec(scale, g.channels, &Device::Cpu)?,
             1e-6,
         )?;
-        for rows in [1, 7, 64] {
+        for rows in [1, 7, 16, 64] {
             let values: Vec<_> = (0..rows * (g.channels + 1))
                 .map(|i| {
                     (((i * 117 + 19) % 509) as f32 - 254.) / 307.

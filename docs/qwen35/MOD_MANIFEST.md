@@ -94,6 +94,27 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 - `candle-transformers/src/models/qwen4/gguf_scan_cuda.rs`
 - `docs/qwen4/RESIDENT_CUDA.md`
 - `tools/qwen4/resident_experts.py`
+- `tools/qwen4/cuda_copy.py`
+- `tools/qwen4/cuda_copy_probe.cpp`
+- `tools/qwen4/cupti_control.cpp`
+- `tools/qwen4/cupti_control.py`
+- `tools/qwen4/cupti_worker.cpp`
+- `tools/qwen4/cupti_worker.py`
+- `tools/qwen4/lts_failure.py`
+- `tools/qwen4/lts_worker.py`
+- `tools/qwen4/qualify_lts.py`
+- `tools/qwen4/single_worker.py`
+- `tools/qwen4/test_cuda_copy.py`
+- `tools/qwen4/test_cupti_worker.py`
+- `tools/qwen4/test_lts_failure.py`
+- `tools/qwen4/test_lts_worker.py`
+- `tools/qwen4/test_single_worker.py`
+- `tools/qwen4/test_wddm_clock.py`
+- `tools/qwen4/test_wddm_timing.py`
+- `tools/qwen4/wddm_clock.py`
+- `tools/qwen4/wddm_sensor.py`
+- `tools/qwen4/wddm_timing.py`
+- `tools/qwen4/wddm_trace.cpp`
 - `tools/qwen4/test_resident_experts.py`
 - `candle-transformers/src/models/qwen4/gguf_expert_cache.rs`
 - `candle-transformers/src/models/qwen4/gguf_generation.rs`
@@ -262,3 +283,4 @@ AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=register the Qwen4
 AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=register the session-local Q4_K_M CPU expert cache
 AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=register the Qwen4 GGUF CPU generation path
 AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=register the long-context CPU sources and replay guide
+AI-edited: 2026-12-26T23:41:26-05:00 | agent=Codex/root | task=docs | change=register the model-free CUPTI retirement control

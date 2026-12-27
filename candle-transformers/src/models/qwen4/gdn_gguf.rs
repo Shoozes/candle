@@ -182,7 +182,20 @@ mod tests {
         }
         assert_eq!(gpu.snapshot().gdn_convolutions, 2);
         assert_eq!(gpu.snapshot().upload_bytes, 0);
-        let (n, h, w) = (5, 3, 128);
+        for width in [32, 64, 96, 128] {
+            check_scan_width(&gpu, &device, width)?;
+        }
+        assert_eq!(gpu.snapshot().recurrent_scans, 16);
+        Ok(())
+    }
+
+    #[cfg(feature = "cuda")]
+    fn check_scan_width(
+        gpu: &crate::models::qwen4::gguf_hybrid::Hybrid,
+        device: &Device,
+        w: usize,
+    ) -> Result<()> {
+        let (n, h) = (5, 3);
         let data = |len: usize, seed: usize| {
             (0..len)
                 .map(|i| ((i * seed % 251) as f32 - 125.) / 997.)
@@ -216,7 +229,7 @@ mod tests {
         let prev = state
             .transpose(1, 2)?
             .contiguous()?
-            .to_device(&device)?
+            .to_device(device)?
             .transpose(1, 2)?;
         let bits = |x: &Tensor| -> Result<Vec<_>> {
             Ok(x.to_device(&Device::Cpu)?
@@ -235,14 +248,14 @@ mod tests {
             .unsqueeze(1)?
             .broadcast_as((n, 2, 2, w))?
             .reshape((n, 4, w))?;
-        let src = wide.to_device(&device)?.narrow(1, 3, 2 * w)?;
+        let src = wide.to_device(device)?.narrow(1, 3, 2 * w)?;
         let heads = gpu.normalize_heads(&src, 2, 4, eps)?;
         assert_eq!(bits(&expected_heads)?, bits(&heads)?);
         assert!(gpu.normalize_heads(&src, 2, 3, eps).is_err());
         let (q, k, v) = (
-            q.to_device(&device)?,
-            k.to_device(&device)?,
-            v.to_device(&device)?,
+            q.to_device(device)?,
+            k.to_device(device)?,
+            v.to_device(device)?,
         );
         let (output, next) = gpu.scan(&prev, &q, &k, &v, &beta, &decay)?;
         assert!(next.device().is_cuda());
@@ -265,7 +278,6 @@ mod tests {
         assert!(bits(&cache)? == bits(&final_state)?);
         assert!(bits(&prev)? == bits(&state)?);
         assert!(gpu.scan(&state, &q, &k, &v, &beta, &decay).is_err());
-        assert_eq!(gpu.snapshot().recurrent_scans, 4);
         Ok(())
     }
 

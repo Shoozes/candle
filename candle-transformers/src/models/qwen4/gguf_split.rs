@@ -52,6 +52,12 @@ impl Parts {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn configure_test_gsq_rco(&mut self, expert_bytes: usize, storage: KvStorage) {
+        self.gsq_expert_bytes = Some(expert_bytes);
+        self.kv_storage = storage;
+    }
+
     pub(super) fn is_gsq_rco(&self) -> bool {
         self.gsq_expert_bytes.is_some()
     }

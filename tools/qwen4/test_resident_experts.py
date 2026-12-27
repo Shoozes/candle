@@ -289,6 +289,30 @@ class ResidentTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     check.check_dispatch(corrupt, None, counts)
 
+    def test_resident_ple_requires_bf16_weights_and_one_embedding_upload(self):
+        case, cpu, row = fixture()
+        flags = check.resident_flags("iq", "candidate") + ["--gguf-fused-residual"]
+        row["cuda"] = {"before": phase(0), "first": phase(1), "total": phase(2)}
+        for scale, stats in enumerate(row["cuda"].values()):
+            stats.update(gpu_routing_batches=120 * scale, batched_iq_projections=120 * scale,
+                         ple_projection_batches=3 * scale, ple_embedding_upload_bytes=65 * 2048 * 4 * scale)
+            stats["resident_scalar_bytes"] += 41_943_040
+            stats["resident_dense_bytes"] += 41_943_040
+            stats["upload_bytes"] += 41_943_040
+            stats["dense_projections"] += 6 * scale
+        counts = check.check_request(case, cpu, row, flags=flags)
+        check.check_dispatch(row, None, counts)
+        for field in ("resident_packed_bytes", "resident_scalar_bytes", "resident_dense_bytes",
+                      "dense_projections", "ple_projection_batches", "ple_embedding_upload_bytes"):
+            with self.subTest(field=field):
+                invalid = copy.deepcopy(row)
+                invalid["cuda"]["first"][field] -= 1
+                with self.assertRaises(ValueError):
+                    check.check_dispatch(invalid, None, counts)
+        del row["cuda"]["before"]["ple_projection_batches"]
+        with self.assertRaisesRegex(ValueError, "incomplete PLE"):
+            check.check_request(case, cpu, row, flags=flags)
+
     def test_attention_reuse_requires_gdn_and_qsa_counts(self):
         case, cpu, row = fixture()
         flags = check.resident_flags("iq", "candidate") + ["--gguf-fused-residual"]

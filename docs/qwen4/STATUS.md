@@ -2,8 +2,12 @@
 
 ## Current boundary
 
-[Current work](TODO.md) starts with the remaining warm prefill bottleneck,
-then answer preservation with [Q8_0 KV](RESIDENT_CUDA.md#experimental-q8_0-kv).
+**LTS on hold.** [Three launches](#resident-prefill-on-the-4090)
+matched 36/36 answers, citations and resets. Concurrent work excluded
+timing despite passing medians. [CUPTI shutdown](#windows-timing-evidence)
+passed both model-free controls. The [queue](TODO.md) still requires
+a fresh worker capture before using transfer timings.
+[Q8_0 KV](RESIDENT_CUDA.md#experimental-q8_0-kv) remains separate.
 The [IQ read-buffer reuse](RESIDENT_CUDA.md#iq-read-buffer-reuse) is published
 at `0fe5d267`; its retained proof established copy elimination and parity.
 Repeatable loading speed remains unproven.
@@ -197,6 +201,305 @@ token histories. The calibration control exercised eight cached decode
 steps with zero packed decode calls. [Sealed CPU results](#expert-103-sealed-cpu-quality).
 BF16, persisted Q8 and PTQ1_0 sidecars retain their CPU scope. The
 separate Metal encoder compile check needs an Apple SDK host. [Local proof](D:/Compact_Evidence/candle/runs/qwen4-proof-repair-075eae8c-20261211/verification.json)
+
+## Windows timing evidence
+
+The [Windows shutdown control](D:/Compact_Evidence/candle/runs/qwen4-cupti-retirement-15844b2b-20261227-01/controls.json)
+reproduced the 12 s timeout without weights. With cuBLAS holding a second
+reference, the old observer entered a forced flush during the legacy
+release and never returned before termination. A single flush on entry to
+the explicit driver release now drains the copy records. Both release
+callbacks must return with unchanged counts. The mixed control reached
+EOF in 101 ms and released its Job and GPU in 194 ms. Driver-only times
+were 51 and 154 ms. Each matched six copies (25,165,848 bytes), with zero
+drops. Replay rejected 187 altered or truncated captures and the old worker
+trace. Short controls can fall between GPU polls. Device identity came from
+CUPTI and the Job. No clean timing credit or new inference.
+
+[One shared CUPTI capture](D:/Compact_Evidence/candle/runs/qwen4-worker-copy-15844b2b-20261227-02/receipt.json)
+matched both answers, citations, 23 CPU hashes and two exact resets.
+Warm `dev-blocks` took 16.72 s to first token and decoded at 24.35 native
+tokens/s. The first drain matched 41,913 copies with no drops. The warm
+request including reset accounted for 26,284 copies and 5.219 s on device.
+A second primary context release has no recorded return or final drain.
+The Job terminated the worker after the 12 s EOF timeout. Owned cleanup
+took 12.15 s with 22,459 MiB free afterward. Coverage through exit remains
+unproven. LTS admission stopped at 20% load (15% limit). No retry or timing credit.
+
+[Earlier admission](D:/Compact_Evidence/candle/runs/qwen4-worker-copy-15844b2b-20261227-01/receipt.json)
+stopped at 20,989 MiB free (21,504 required). The SDK control matched six
+calls through context release (25,165,848 bytes, zero drops).
+
+The [128 MiB control](D:/Compact_Evidence/candle/runs/qwen4-cuda-copy-15844b2b-20261227-01/receipt.json)
+matched bytes. CUPTI measured 4.993 ms up and 5.080 ms down within
+CUDA events of 5.324 and 5.096 ms. Channel 8 linked to node 4 submissions
+42 and 47 despite zero Windows copy ticks in 11 samples and no switches.
+It exited cleanly. At 22,950 MiB free, 21% load blocked admission.
+Replay in the receipt directory with
+`python <checkout>/tools/qwen4/cuda_copy.py control --plan copy-plan.json --sha256 <plan-hash>`.
+
+[Queue replay](D:/Compact_Evidence/candle/runs/qwen4-queue-timing-15844b2b-20261227-01/receipt.json)
+paired 335,111 submissions. An open desktop interval and missing execution
+evidence for 125,923 worker copy notifications preclude timing credit.
+The 4 MiB D3D12 probe took 186.72 µs on device versus 3,242.5 µs at the fence.
+All 70 intervals had graphics and encoding (23,058 MiB free).
+
+The [shared desktop diagnostic](D:/Compact_Evidence/candle/runs/qwen4-dev-blocks-15844b2b-20261227-01/receipt.json)
+used executable `795704ab3116` after 15 s admission with 23,291 MiB free.
+After a 4,232-token `dev-layout` primer, the 5,048-token `dev-blocks` case
+measured 17.018 s to first token, 29.88 native tokens/s over 15 steps
+and 28.79 streamed tokens/s through EOS. [Independent replay](D:/Compact_Evidence/candle/runs/qwen4-dev-blocks-15844b2b-20261227-01/independent.json)
+matched both answers, citations, 7 + 16 CPU hashes including EOS and
+exact resets from position zero with prefix reuse off. Peak Job was
+15.50 GiB with at least 8,302 MiB free on the GPU. Normal exit released
+the worker in 382 ms with 23,243 MiB free. Concurrent work and unresolved
+queue activity excluded clean timing and speedup claims.
+
+The [clock check](D:/Compact_Evidence/candle/runs/qwen4-clock-15844b2b-20261226-01/receipt.json)
+stopped before launch on load and then low VRAM. Per-node
+`D3DKMTQueryClockCalibration` paired GPU time with QPC for 48,843
+entries on 15 nodes. Another 2,379 preceded capture. A [fence control](D:/Compact_Evidence/candle/runs/qwen4-clock-15844b2b-20261226-01/clock-controls.json)
+detected delayed rendering and compute. Unresolved handles, incomplete
+intervals and foreign work exclude clean timing.
+
+The [first Windows check](D:/Compact_Evidence/candle/runs/qwen4-wddm-15844b2b-20261226-01/receipt.json)
+refused an unlisted process and exposed a missing clock bracket.
+The collector now records system and precise FILETIME bounds.
+[Instrument checks](D:/Compact_Evidence/candle/runs/qwen4-wddm-15844b2b-20261226-01/controls-proof.json)
+found graphics and compute on a shared node. ETW caught a 200 ms process
+polling missed. All 14,337 scheduler entries in the passive trace fell
+outside their GPU clock brackets. Arrival times cannot prove execution.
+
+### Reproduce the Windows check
+
+Build `tools/qwen4/wddm_trace.cpp` in a dedicated output directory
+with x64 MSVC, `/std:c++17 /EHsc /O2 /W4 /WX /DUNICODE /D_UNICODE`
+and `advapi32.lib`. In the [launch plan](RESIDENT_CUDA.md#windows-single-worker-lts-check),
+pin the observer executable, C++ source, `wddm_clock.py`, `wddm_sensor.py` and
+`wddm_timing.py` by absolute path and SHA-256. Set `wddm.observer` to
+that executable, `wddm.luid` to the current CUDA adapter LUID,
+`wddm.physical` to 0 and `wddm.engines` to the ordered lowercase PDH
+engine names. Keep each `cases` entry's request-line `wire` hash,
+prompt `ids` hash and `decisions` bound to the frozen CPU reference.
+
+For a separately authorized shared observation, use a new plan and phase
+`dev-blocks`. Set `diagnostic` to `shared-desktop-dev-blocks-v2` and keep
+the original twelve-case packet. The worker receives only slots 0 and 2
+with stream indexes 0 and 1. Bind exact image paths in `wddm.background`
+and the System creation time in `wddm.system_birth`. Extra process instances
+require pinned image and parent paths, PIDs and creation times in
+`wddm.instances`. A shared result always has `timing_valid=false`.
+
+For optional `dev-blocks` profiling only, build `tools/qwen4/cupti_worker.cpp`
+with x64 MSVC C++17, `/MD /LD`, CUDA 13.3 headers and CUPTI's `cupti.lib`.
+Pin that source, `cupti_worker.py` and both DLLs. Set `cupti_copy.dll` and
+`cupti_copy.cupti` to the absolute paths of `cupti_worker.dll` and
+`cupti64_2026.2.0.dll`. Only the child gets the profiler environment.
+For the weight-free control, build `tools/qwen4/cupti_control.cpp` with
+the same compiler, `/MT`, `cuda.lib` and `cublas.lib`. Use a fresh directory
+per mode and a reviewed `control.json` with absolute paths for `exe`, `dll`,
+`cupti`, `blas`, `lt` and `runner`, plus `gpu` UUID, `driver`, `mode` (`driver`
+or `runtime`) and a `pins` map of absolute paths to SHA-256 digests for
+the images, sources and checker dependencies. The [mixed control plan](D:/Compact_Evidence/candle/runs/qwen4-cupti-retirement-15844b2b-20261227-01/mixedfixed/control.json)
+shows the exact inputs. Run
+`python tools/qwen4/cupti_control.py <directory> --sha256 <control-hash>`.
+Require matching per-direction bytes, normal EOF, both release returns
+in runtime mode and owned resource release. Keep the trace and Job even
+on failure. Never reuse a consumed directory.
+
+Replay a complete worker capture with
+`python tools/qwen4/cupti_worker.py <arm>/dev-blocks --sha256 <plan-hash>`.
+Keep `cupti.jsonl` and `cupti.json` with Job and Windows evidence.
+
+Run unittest discovery in `tools/qwen4` for `test_wddm*.py` and
+`test_cupti_worker.py`. Keep `smi.json`, `counters.jsonl`, `dxg.jsonl` and
+`wddm.json`. Check 250 ms samples and DxgKrnl through cleanup. Reject
+gaps over 500 ms, stale bindings, unknown activity, counter errors and
+incomplete drain. Foreign GPU work excludes timing even for reviewed apps.
+
+## Resident prefill on the 4090
+
+The [Windows receipt](D:/Compact_Evidence/candle/runs/qwen4-prefill-15844b2b-20261226-01/receipt.json) binds working sources
+over `15844b2b`, [the patch](D:/Compact_Evidence/candle/runs/qwen4-prefill-15844b2b-20261226-01/rows/candidate.patch)
+and native CUDA executable `795704ab3116`. The 40-block GSQ-RCO
+run used F32 KV, 6,144 positions, 1,024-token chunks, a 32-decision
+limit and no expert cache or prefix reuse. The host rejected a competing request,
+cancelled the acknowledged request and refused late delivery. A fresh
+worker matched seven CPU decisions. [Independent replay](D:/Compact_Evidence/candle/runs/qwen4-prefill-15844b2b-20261226-01/rows/independent.json)
+matched all 273 CPU logit hashes, 36 answers and their citations.
+Every request started at position zero and reset exactly. Each launch
+authenticated the model once.
+
+| Launch | Cold TTFT (s) | Median warm TTFT (s) | Native tokens/s | Event tokens/s | Warm ≤20 s | Decode ≥30/s | Min free VRAM (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 41.11 | 13.24 | 32.18 | 31.03 | 11/11 | 8/12 | 6,842 |
+| 2 | 37.36 | 13.09 | 35.89 | 34.42 | 11/11 | 10/12 | 7,125 |
+| 3 | 38.55 | 13.18 | 35.49 | 34.08 | 11/11 | 10/12 | 8,054 |
+
+Both rates are medians over 12 cases. Warm TTFT uses requests 2–12.
+[Per-case results](D:/Compact_Evidence/candle/runs/qwen4-prefill-15844b2b-20261226-01/rows/case-metrics.json) show 33/33 warm
+times within 20 s and 28/36 rates at or above 30 tokens/s.
+Only `dev-absent` missed 30 at the three-launch median (21.74 tokens/s
+on one decode step). The slowest warm first token took 16.05 s.
+Peak suite Job memory was 15.75 GiB.
+Every owned process and pipe closed. Maximum release including cancellation
+was 1.22 s. Concurrent GPU processes excluded all three timings.
+The first launch also crossed the board usage threshold while retaining
+the 2 GiB free reserve.
+
+The [three alternating pairs](D:/Compact_Evidence/candle/runs/qwen4-prefill-15844b2b-20261226-01/rows/compare/independent.json)
+against `c3536a82` observed a 12.5% median first-pass prefill
+reduction and 0.3% longer reset replay on the code prompt.
+All six workers reproduced the 16 CPU decisions and exact reset.
+Zero pairs qualified for a repeatable gain. See [resident placement and
+profiling](RESIDENT_CUDA.md#resident-bf16-ple-and-sparse-row-reads).
+
+## Shared desktop 4090 LTS check
+
+The [December 26, 2026 receipt](D:/Compact_Evidence/candle/runs/qwen4-lts-local-15844b2b-20261226-01/receipt.json)
+covers three fresh launches without a reserved window. It retains plan
+`4a4ac951`, Windows binary `c3536a82`, the original cancellation and
+recovery proof and the same CPU references. [Independent replay](D:/Compact_Evidence/candle/runs/qwen4-lts-local-15844b2b-20261226-01/independent.json)
+matched all 24 completed answers, citations, 182 decision hashes and
+24 exact resets. Each started at position zero with prefix reuse off.
+
+| Launch | Cold TTFT (s) | Median warm TTFT (s) | Median native tokens/s | Min free VRAM (MiB) | Outcome |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 1 | 58.09 | 18.27 | 27.33 | 6,604 | 12/12 exact, timing excluded |
+| 2 | 55.34 | 19.75 | 24.10 | 6,449 | 12/12 exact, timing excluded |
+| 3 | — | — | — | 1,636 | Stopped before the first decision |
+
+Other GPU processes appeared during both completed runs. Across 22 warm
+requests, 13 met 20 s. No case met 30 native tokens/s. [Prefill and its
+reset replay](D:/Compact_Evidence/candle/runs/qwen4-lts-local-15844b2b-20261226-01/case-costs.json)
+took 90.6% and 91.4% of worker wall time. These shared-host observations
+cannot isolate kernel performance. No clean miss triggered Nsight.
+
+An earlier admission check started no worker. Launch 3 then admitted
+with 22,455 MiB free. A second GPU process appeared after acknowledgement.
+The monitor stopped the owned Job at 1,636 MiB free, below the 2,048 MiB
+reserve. The worker exited 124 with no answer or reset credit. The
+[release check](D:/Compact_Evidence/candle/runs/qwen4-lts-local-15844b2b-20261226-01/released.json)
+confirmed every owned process exited. Free VRAM rose to 16,512 MiB in the
+first postflight sample and remained below the recovery threshold at 15 s.
+The phase remains failed. No inference was retried.
+
+## Coordinated 4090 LTS timing
+
+**Two of three timings qualified on December 26, 2026.** The
+[receipt](D:/Compact_Evidence/candle/runs/qwen4-lts-window-15844b2b-20261226-01/receipt.json) binds three new processes to
+[plan `4a4ac951`](D:/Compact_Evidence/candle/runs/qwen4-lts-window-15844b2b-20261226-01/plan.json) and Windows binary
+`c3536a82` on driver 621.47. The same 40-block GSQ-RCO profile uses
+resident experts, F32 KV, 6,144 positions, chunks of 1,024 and a 32-decision
+limit. Cancellation and recovery were rechecked from their original records.
+
+[Independent replay](D:/Compact_Evidence/candle/runs/qwen4-lts-window-15844b2b-20261226-01/independent.json) verified
+all 36 answers, citations, token sequences and resets, including all 273
+CPU logit hashes through EOS. Every request began at position zero with
+prefix reuse disabled. All three Jobs exited normally with empty membership.
+
+| Launch | Cold TTFT (s) | Warm TTFT (s) | Native tokens/s | Event tokens/s | Cases ≥30 native | Peak Job (GiB) | Min free VRAM (MiB) | Release (ms) | Timing |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | 40.46 | 15.31 | 30.22 | 29.31 | 6/12 | 15.83 | 7,787 | 321 | Excluded |
+| 2 | 39.12 | 14.46 | 31.01 | 29.78 | 8/12 | 15.83 | 8,094 | 314 | Pass |
+| 3 | 38.38 | 14.25 | 32.65 | 31.49 | 12/12 | 15.84 | 8,342 | 312 | Pass |
+
+All 33 warm requests reached the first token within 20 seconds. The
+[frozen gate](RESIDENT_CUDA.md#windows-single-worker-lts-check) uses each
+launch's median warm TTFT and median native rate over all 12 cases.
+[Event intervals](D:/Compact_Evidence/candle/runs/qwen4-lts-window-15844b2b-20261226-01/profile-outcome.json) include logit hashing
+and instrumentation. Native step timers record whole milliseconds.
+Both clean launches passed, so no additional profiler run was needed.
+
+[Windows observations](D:/Compact_Evidence/candle/runs/qwen4-lts-window-15844b2b-20261226-01/window-analysis.json) cover
+the reserved 04:25–05:00 UTC interval through early release.
+[Three Chrome GPU processes](D:/Compact_Evidence/candle/runs/qwen4-lts-window-15844b2b-20261226-01/review.json) appeared after
+launch 1 admission. One remained at postflight, triggering the timing
+guard's `GPU release unverified` flag. Rust compilation also overlapped.
+Qwen4 itself released normally. Launches 2 and 3 had no new foreign GPU
+processes or observed competing builds. The [release check](D:/Compact_Evidence/candle/runs/qwen4-lts-window-15844b2b-20261226-01/released.json)
+found all three workers, supervisors and the observer gone at 04:50 UTC
+with 23,467 MiB free. The excluded timing remains in the record.
+
+## Live 4090 single-worker qualification
+
+**Exactness and cleanup passed. LTS timing remains on hold.** The
+[local receipt](D:/Compact_Evidence/candle/runs/qwen4-lts-live-15844b2b-20261225-01/receipt.json) binds the
+[working source](D:/Compact_Evidence/candle/runs/qwen4-lts-live-15844b2b-20261225-01/release-source.json) at base `15844b2b`,
+[plan](D:/Compact_Evidence/candle/runs/qwen4-lts-live-15844b2b-20261225-01/plan.json), binary `c3536a82`, tokenizer, both GSQ-RCO
+files, driver 621.47 and Windows Job helper. The profile uses 40 resident
+blocks, F32 KV, chunks of 1,024, a 6,144-position limit, at most 32 decisions
+and no prefix reuse. [Request events](RESIDENT_CUDA.md#windows-single-worker-lts-check)
+are opt-in. The retained `cc27fceb0` executable stayed unchanged.
+
+The native worker acknowledged the exact first request. The host rejected a
+second submission as busy before dispatch. After the first matching token,
+the host cancelled the ticket. Seven provisional decisions arrived in total.
+The worker returned no complete reply. A late attempt to deliver a result
+under the cancelled ticket failed. The host terminated the Job after a one-second grace period.
+The process, handles and GPU allocation cleared in 1.28 s. A separate
+process accepted the same bytes, matched all seven CPU decisions, verified
+reset and released normally in 0.39 s. Both lifecycle runs saw concurrent
+GPU activity and are excluded from timing.
+
+Each fresh launch matched the same 12 frozen answers, citation sets, token IDs
+and 91 CPU logit hashes including EOS. All 36 requests started at position zero,
+replayed exactly after reset and used no prefix. Prompt lengths ranged from
+4,215 to 5,295 tokens. All three Jobs exited normally with empty membership
+and closed handles. Free VRAM returned to within the 1,024 MiB tolerance.
+See the [independent readback](D:/Compact_Evidence/candle/runs/qwen4-lts-live-15844b2b-20261225-01/independent.json) for samples, process
+identities and per-case results.
+
+| Launch | Cold TTFT (s) | Warm TTFT (s) | Native tokens/s | Event tokens/s | Peak Job (GiB) | Min free VRAM (MiB) | Cleanup (s) | Timing |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | 57.40 | 23.90 | 22.24 | 21.70 | 15.73 | 5,391 | 0.50 | Rejected |
+| 2 | 57.99 | 21.26 | 25.14 | 24.45 | 15.74 | 7,236 | 0.39 | Rejected |
+| 3 | 39.77 | 17.15 | 28.22 | 27.29 | 15.89 | 8,017 | 0.48 | Rejected |
+
+Cold TTFT starts at process launch. Warm TTFT is the median from submission
+to first token for requests 2–12. The decode gate uses the median of all 12
+native rates. Event rates include hashing and tracing. Other GPU processes
+were still visible at all three postflight checks. The monitor flagged
+`GPU release unverified` for timing isolation in each case. It verified
+the exit and VRAM recovery of the owned worker separately. Launch 1 also
+exceeded the timing guard's 16 GiB drop in free memory. Only launch 3 met
+the warm threshold of 20 s. None reached 30 native tokens/s.
+
+The [CPU planner proof](D:/Compact_Evidence/candle/runs/qwen4-kv-admission-15844b2b-20261225-01/receipt.json)
+covers synthetic KV admission at 64 and 65 positions. At 65, Q8_0 reduced
+committed KV by 12,220 bytes with identical tentative and workspace charges.
+Exact-budget admission, one-byte-short refusal and rejection of a 33-channel
+Q8_0 head passed. Other KV formats and context lengths need separate live proof.
+
+## Inert single-worker qualification
+
+On Windows with Python 3.11 or newer, run the [lifecycle checks](../../tools/qwen4/test_single_worker.py)
+from the checkout. The default Job helper is the retained
+[resident runner](RESIDENT_CUDA.md#reproduce-the-comparison).
+Pass `--runner PATH` for a relocated copy with the same SHA-256.
+
+```powershell
+python -X utf8 -B tools/qwen4/test_single_worker.py
+```
+
+The [host](../../tools/qwen4/single_worker.py) reserves one named Windows
+Job per test slot before reading the packet. Each attempt owns one process
+tree and one JSONL request. The fixture acknowledges the exact input digest
+and Job members on stderr. Cancellation invalidates the attempt before stdin
+closes. A second caller cannot queue a request. The host checks both output
+pipes for EOF, empty Job membership, exit status, unchanged input bytes and
+the fresh request's index, position, reset and prefix flags before delivery.
+
+[Windows evidence](D:/Compact_Evidence/candle/runs/qwen4-lts-single-worker-15844b2b-20261225-01/receipt.json)
+covers cancellation before output, after output was buffered and during
+validation. A fresh attempt accepted the same 203 bytes that cancellation
+refused. A stuck descendant holding a pipe required Job termination and
+could not turn a clean parent exit into success. Abrupt owner exit also
+released both processes. The cleanup ceiling is 15 seconds.
+
+The inert checks use synthetic acknowledgements and reset fields. The
+[live protocol](RESIDENT_CUDA.md#windows-single-worker-lts-check) verifies
+actual greedy decisions and fresh context on the native GGUF worker.
 
 ## Implemented
 
@@ -1636,3 +1939,4 @@ AI-edited: 2026-12-19T21:18:25-05:00 | agent=Codex/root | task=qwen4-host-waits 
 AI-edited: 2026-12-20T01:18:56-05:00 | agent=Codex/root | task=resident-cuda-publication | change=scope verified CUDA progress, tighten GDN geometry and trim outstanding work
 AI-edited: 2026-12-20T18:16:49Z | agent=Codex/root | task=manim-decision-live | change=record verified one-shot positive holdout and remaining gates
 AI-edited: 2026-12-20T18:53:25Z | agent=Codex/root | task=steel-browser-hold-live | change=retain original citation failure and verify zero tool dispatch/reset
+AI-edited: 2026-12-26T23:41:26-05:00 | agent=Codex/root | task=docs | change=distinguish model-free dual release from worker coverage

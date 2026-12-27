@@ -498,9 +498,11 @@ fn compare_scoring(past: usize, n: usize, head_width: usize) -> Result<()> {
         query: &q,
         keys: Some(&pooled),
         config: c,
+        #[cfg(feature = "cuda")]
+        resident: false,
     };
     let width = c.token_budget + c.group_size - 1;
-    let run = |batch: usize| -> Result<_> {
+    let run = |rank: &Scoring<'_>, batch: usize| -> Result<_> {
         let mut scores = Vec::new();
         let mut ids = vec![-1; n * width];
         rank.fill(&mut ids, width, batch, |name, x| {
@@ -524,8 +526,8 @@ fn compare_scoring(past: usize, n: usize, head_width: usize) -> Result<()> {
     };
     let count = scoring_rows(n);
     assert!(count > 1);
-    let (ids, scores) = run(count)?;
-    let (expected_ids, expected_scores) = run(1)?;
+    let (ids, scores) = run(&rank, count)?;
+    let (expected_ids, expected_scores) = run(&rank, 1)?;
     for (i, (actual, expected)) in scores.iter().zip(&expected_scores).enumerate() {
         assert_eq!(actual, expected, "past {past}, score row {i}");
     }
@@ -536,5 +538,47 @@ fn compare_scoring(past: usize, n: usize, head_width: usize) -> Result<()> {
     {
         assert_eq!(actual, expected, "past {past}, selected row {i}");
     }
+    #[cfg(feature = "cuda")]
+    {
+        let resident = Scoring {
+            resident: true,
+            ..rank
+        };
+        assert_eq!(run(&resident, count)?, (ids, scores));
+    }
+    Ok(())
+}
+
+#[test]
+fn resident_scores_respect_strides_visibility_and_nonfinite_refusal() -> Result<()> {
+    let data = [
+        -1.,
+        -0.,
+        1.,
+        f32::NAN,
+        1.,
+        0.,
+        -1.,
+        f32::INFINITY,
+        1.,
+        0.,
+        1.,
+        f32::NEG_INFINITY,
+    ];
+    let wide = Tensor::from_slice(&data, (3, 4), &Device::Cpu)?;
+    let visible = wide.narrow(1, 0, 3)?;
+    for width in [32, 96, 128] {
+        let expected = (visible.relu()?.sum(0)? / (width as f64).sqrt())?;
+        let values = resident_scores(&visible, width)?;
+        assert!(values
+            .iter()
+            .zip(contents(&expected))
+            .all(|(a, b)| a.to_bits() == b.to_bits()));
+        assert_eq!(ranked_groups(&values, 1)?, [0]);
+    }
+    assert!(resident_scores(&wide, 128).is_err());
+    assert!(resident_scores(&wide.t()?, 128).is_err());
+    let overflow = Tensor::full(f32::MAX, (2, 1), &Device::Cpu)?;
+    assert!(ranked_groups(&resident_scores(&overflow, 128)?, 1).is_err());
     Ok(())
 }

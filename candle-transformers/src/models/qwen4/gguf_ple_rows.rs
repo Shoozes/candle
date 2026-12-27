@@ -186,6 +186,21 @@ pub(super) fn read_bf16_rows(
     max_bytes: usize,
     read_count: &mut usize,
 ) -> Result<Vec<f32>> {
+    let (stride, mut output) = bf16_output(width, logical_rows, rows, max_bytes)?;
+    fill_bf16_rows(offset, stride, rows, &mut output, |start, bytes| {
+        file.seek(SeekFrom::Start(start))?;
+        *read_count = read_count.saturating_add(1);
+        file.read_exact(bytes)
+    })?;
+    Ok(output)
+}
+
+fn bf16_output(
+    width: usize,
+    logical_rows: u64,
+    rows: &[u64],
+    max_bytes: usize,
+) -> Result<(usize, Vec<f32>)> {
     let elements = rows
         .len()
         .checked_mul(width)
@@ -202,23 +217,102 @@ pub(super) fn read_bf16_rows(
         .ok_or_else(|| Error::msg("Qwen4 mixed GGUF: BF16 stride overflow"))?;
     let mut output = Vec::new();
     output.try_reserve_exact(elements).map_err(Error::wrap)?;
+    output.resize(elements, 0.);
+    Ok((stride, output))
+}
+
+fn fill_bf16_rows(
+    offset: u64,
+    stride: usize,
+    rows: &[u64],
+    output: &mut [f32],
+    mut read: impl FnMut(u64, &mut [u8]) -> std::io::Result<()>,
+) -> Result<()> {
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(stride).map_err(Error::wrap)?;
     bytes.resize(stride, 0);
-    for &row in rows {
+    for (&row, dst) in rows.iter().zip(output.chunks_exact_mut(stride / 2)) {
         let start = row_offset(offset, u64::try_from(stride).map_err(Error::wrap)?, row)?;
-        file.seek(SeekFrom::Start(start))?;
-        *read_count = read_count.saturating_add(1);
-        file.read_exact(&mut bytes)?;
-        for pair in bytes.chunks_exact(2) {
+        read(start, &mut bytes)?;
+        for (slot, pair) in dst.iter_mut().zip(bytes.chunks_exact(2)) {
             let value = bf16::from_le_bytes([pair[0], pair[1]]);
             if !value.is_finite() {
                 bail!("Qwen4 mixed GGUF: non-finite BF16 row value")
             }
-            output.push(value.to_f32());
+            *slot = value.to_f32();
         }
     }
-    Ok(output)
+    Ok(())
+}
+
+/// Keep independent cursors on the authenticated file for resident PLE.
+/// File::try_clone shares the cursor and opening by name can change the file.
+#[cfg(all(windows, feature = "cuda"))]
+pub(super) struct ResidentRows {
+    lanes: Vec<File>,
+    offset: u64,
+    max_decoded_bytes: usize,
+}
+
+#[cfg(all(windows, feature = "cuda"))]
+impl ResidentRows {
+    pub(super) fn new(table: &PackedTable) -> Result<Self> {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn ReOpenFile(file: RawHandle, access: u32, share: u32, flags: u32) -> RawHandle;
+        }
+        const GENERIC_READ: u32 = 0x8000_0000;
+        const FILE_SHARE_READ: u32 = 1;
+        const FILE_SHARE_DELETE: u32 = 4;
+        if !table.bf16 {
+            bail!("qwen4 CUDA: resident PLE requires a BF16 table")
+        }
+        let mut lanes = Vec::new();
+        for _ in 0..rayon::current_num_threads().min(8) {
+            // SAFETY: the borrowed handle stays live. ReOpenFile returns a new,
+            // synchronous handle to the same object with writes still excluded.
+            let handle = unsafe {
+                ReOpenFile(
+                    table.file.as_raw_handle(),
+                    GENERIC_READ,
+                    FILE_SHARE_READ | FILE_SHARE_DELETE,
+                    0,
+                )
+            };
+            if handle as isize == -1 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            // SAFETY: transfer this new, valid handle to exactly one File.
+            lanes.push(unsafe { File::from_raw_handle(handle) });
+        }
+        Ok(Self {
+            lanes,
+            offset: table.offset,
+            max_decoded_bytes: table.max_decoded_bytes,
+        })
+    }
+
+    pub(super) fn read(&mut self, layout: &Layout, rows: &[u64]) -> Result<Vec<f32>> {
+        use rayon::prelude::*;
+        use std::os::windows::fs::FileExt;
+        let width = layout.row_width();
+        let (stride, mut output) =
+            bf16_output(width, layout.logical_rows(), rows, self.max_decoded_bytes)?;
+        let chunk = rows.len().div_ceil(self.lanes.len());
+        // A lane owns whole rows in the single admitted output, including duplicates.
+        self.lanes
+            .par_iter_mut()
+            .zip(rows.par_chunks(chunk))
+            .zip(output.par_chunks_mut(chunk * width))
+            .try_for_each(|((file, ids), dst)| {
+                fill_bf16_rows(self.offset, stride, ids, dst, |start, bytes| {
+                    let n = file.seek_read(bytes, start)?;
+                    file.read_exact(&mut bytes[n..])
+                })
+            })?;
+        Ok(output)
+    }
 }
 
 fn decode_row(bytes: &[u8], output: &mut Vec<f32>) -> Result<()> {

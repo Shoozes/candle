@@ -71,6 +71,71 @@ fn gpu_route_topk_matches_ggml_weights_ties_and_errors() -> Result<()> {
 
 #[test]
 #[ignore = "requires a CUDA device"]
+fn resident_ple_shares_bf16_input_across_keys_and_values() -> Result<()> {
+    let gpu = Hybrid::new(&Device::new_cuda(0)?)?;
+    let width = 2048;
+    let matrix = |rows: usize, seed: usize| -> Result<Projection> {
+        let w = (0..rows * width)
+            .map(|i| ((i * seed % 181) as f32 - 90.) / 117.)
+            .collect();
+        let weights = Tensor::from_vec(w, (rows, width), &Device::Cpu)?;
+        Ok(Projection::GgufBf16(weights.to_dtype(DType::BF16)?))
+    };
+    let key = matrix(8192, 47)?;
+    let value = matrix(2048, 73)?;
+    let place = |mut projection: Projection| -> Result<_> {
+        projection.offload_dense(&gpu)?;
+        let Projection::CudaDense(dense) = projection else {
+            bail!("expected a dense PLE projection")
+        };
+        Ok(dense)
+    };
+    let k = place(key.clone())?;
+    let v = place(value.clone())?;
+    let before = gpu.snapshot();
+    assert_eq!(before.resident_packed_bytes, 0);
+    assert_eq!(before.resident_scalar_bytes, (8192 + 2048) * width * 2);
+    assert_eq!(before.resident_dense_bytes, before.resident_scalar_bytes);
+    let mut data: Vec<_> = (0..10 * (width + 1))
+        .map(|i| ((i * 53 % 251) as f32 - 125.) / 131.)
+        .collect();
+    data[1..=width].fill(0.);
+    data[width + 2..width + 10].copy_from_slice(&[127., -127., 0.5, -0.5, 1.5, -1.5, 2.5, -2.5]);
+    let input = Tensor::from_vec(data, (10, width + 1), &Device::Cpu)?.narrow(1, 1, width)?;
+    // Strided and sliced inputs, then decode and a second prefill with
+    // the same scratch buffers. The value view starts after the keys.
+    let compact = input.contiguous()?;
+    for x in [
+        input.narrow(0, 0, 8)?,
+        compact.narrow(0, 1, 7)?,
+        compact.narrow(0, 9, 1)?,
+        input.narrow(0, 0, 8)?,
+    ] {
+        let (keys, values) = k.ple_pair(&v, &x)?;
+        let dense = x.force_contiguous()?;
+        assert_eq!(bits(&keys)?, bits(&key.forward(&dense)?)?);
+        assert_eq!(bits(&values)?, bits(&value.forward(&dense)?)?);
+    }
+    let after = gpu.snapshot();
+    assert_eq!(after.ple_projection_batches, 4);
+    assert_eq!(after.ple_embedding_upload_bytes, 24 * width as u64 * 4);
+    assert_eq!(
+        after.upload_bytes - before.upload_bytes,
+        after.ple_embedding_upload_bytes
+    );
+    assert_eq!(after.download_bytes, 24 * (8192 + 2048) * 4);
+    assert_eq!(after.dense_projections, 8);
+    assert_eq!(after.shared_projections, 0);
+    let bad = Tensor::full(f32::INFINITY, (1, width), &Device::Cpu)?;
+    assert!(k.ple_pair(&v, &bad).is_err());
+    assert!(v.ple_pair(&k, &compact).is_err());
+    assert!(k.ple_pair(&v, &compact.narrow(1, 0, width - 1)?).is_err());
+    assert_eq!(gpu.snapshot(), after);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
 fn resident_projections_match_cpu_at_mixed_precision() -> Result<()> {
     use candle::quantized::ggml_file::qtensor_from_ggml;
     let gpu = Hybrid::new(&Device::new_cuda(0)?)?;

@@ -147,6 +147,14 @@ struct Args {
     /// Report the actual cache position and prefix reuse for each JSONL request.
     #[arg(long, requires_all = ["requests_jsonl", "verify_reset"])]
     trace_request_context: bool,
+    /// Write provisional admission and greedy decision events to stderr.
+    /// Only the final reset-verified JSONL record on stdout is a result.
+    #[arg(
+        long,
+        requires = "trace_request_context",
+        conflicts_with = "gguf_reuse_prefix"
+    )]
+    trace_request_events: bool,
     /// Directory with the pinned layer-39 shared-down.gguf and retained.safetensors.
     #[arg(long, conflicts_with = "gguf_dir")]
     q8_shared_down_dir: Option<PathBuf>,
@@ -192,6 +200,7 @@ impl Session<'_> {
         format: Option<requests::ResponseFormat>,
         tokenizer: &Tokenizer,
         observe: impl FnMut(&candle::Tensor) -> candle::Result<()>,
+        mut events: Option<requests::Events<std::io::Stderr>>,
     ) -> candle::Result<(
         Generation,
         Option<gguf_text::GenerationStats>,
@@ -212,7 +221,12 @@ impl Session<'_> {
                 .generate_observed(input, limit, observe)
                 .map(|generation| (generation, None, None)),
             Self::Gguf(session) => session
-                .generate_observed_with_stats(input, limit, observe)
+                .generate_observed_with_tokens(input, limit, observe, |token| {
+                    if let Some(events) = &mut events {
+                        events.selected(token)?;
+                    }
+                    Ok(())
+                })
                 .map(|(generation, stats)| (generation, Some(stats), None)),
         }
     }
@@ -358,12 +372,17 @@ fn run_generation(
     format: Option<requests::ResponseFormat>,
     tokenizer: &Tokenizer,
     mut record: Option<&mut BufWriter<File>>,
+    events: Option<requests::Events<std::io::Stderr>>,
 ) -> anyhow::Result<GenerationRun> {
     let mut digests = Vec::new();
     let mut timings = Vec::new();
     let mut start = Instant::now();
-    let (answer, gguf_stats, format_completion) =
-        session.generate_observed(input, limit, format, tokenizer, |logits| {
+    let (answer, gguf_stats, format_completion) = session.generate_observed(
+        input,
+        limit,
+        format,
+        tokenizer,
+        |logits| {
             timings.push(start.elapsed().as_millis());
             let mut digest = Sha256::new();
             for value in logits.to_dtype(candle::DType::F32)?.to_vec1::<f32>()? {
@@ -376,7 +395,9 @@ fn run_generation(
             digests.push(format!("{:x}", digest.finalize()));
             start = Instant::now();
             Ok(())
-        })?;
+        },
+        events,
+    )?;
     Ok(GenerationRun {
         answer,
         digests,
@@ -592,7 +613,10 @@ fn main() -> anyhow::Result<()> {
     // arrives. An interactive user may leave stdin idle for minutes.
     let first_request = stream
         .as_deref_mut()
-        .map(|reader| requests::read(reader)?.context("expected at least one JSONL request"))
+        .map(|reader| {
+            requests::read(reader, args.trace_request_events)?
+                .context("expected at least one JSONL request")
+        })
         .transpose()?;
     let start = Instant::now();
     let tokenizer = Tokenizer::load(
@@ -636,25 +660,26 @@ fn main() -> anyhow::Result<()> {
             &request.prompt,
             request.document.as_deref().map(str::as_bytes),
         )?;
-        Ok::<_, anyhow::Error>((ids, evidence, request.response_format))
+        Ok::<_, anyhow::Error>((ids, evidence, request.response_format, request.wire_sha256))
     };
-    let (mut input, mut evidence, mut response_format) = if let Some(request) = first_request {
-        prepare_line(request)?
-    } else {
-        let file = args
-            .document_file
-            .as_deref()
-            .map(|path| {
-                read_pin(path, document::MAX_BYTES)
-                    .with_context(|| format!("reading {}", path.display()))
-            })
-            .transpose()?;
-        let (ids, evidence) = prepare(
-            args.prompt.as_deref().context("missing prompt")?,
-            file.as_deref(),
-        )?;
-        (ids, evidence, None)
-    };
+    let (mut input, mut evidence, mut response_format, mut wire) =
+        if let Some(request) = first_request {
+            prepare_line(request)?
+        } else {
+            let file = args
+                .document_file
+                .as_deref()
+                .map(|path| {
+                    read_pin(path, document::MAX_BYTES)
+                        .with_context(|| format!("reading {}", path.display()))
+                })
+                .transpose()?;
+            let (ids, evidence) = prepare(
+                args.prompt.as_deref().context("missing prompt")?,
+                file.as_deref(),
+            )?;
+            (ids, evidence, None, None)
+        };
     let serial_model = if args.shards.is_some() {
         let mut model = serial::Model::released_for_generation_with_context(
             SOURCE_LOCK,
@@ -730,6 +755,21 @@ fn main() -> anyhow::Result<()> {
         let position_before = session.position();
         let first = if args.trace_request_context {
             with_fresh_request(position_before, index, || {
+                let events = if let Some(digest) = wire.take() {
+                    let Session::Gguf(inner) = &session else {
+                        anyhow::bail!("request events require GGUF");
+                    };
+                    Some(requests::Events::acknowledge(
+                        std::io::stderr(),
+                        index,
+                        digest,
+                        &input,
+                        position_before,
+                        inner.prompt_cache_stats().is_some(),
+                    )?)
+                } else {
+                    None
+                };
                 run_generation(
                     &mut session,
                     &input,
@@ -737,6 +777,7 @@ fn main() -> anyhow::Result<()> {
                     response_format,
                     &tokenizer,
                     record.as_mut().map(|(writer, _)| writer),
+                    events,
                 )
             })?
         } else {
@@ -747,6 +788,7 @@ fn main() -> anyhow::Result<()> {
                 response_format,
                 &tokenizer,
                 record.as_mut().map(|(writer, _)| writer),
+                None,
             )?
         };
         #[cfg(feature = "cuda")]
@@ -783,6 +825,7 @@ fn main() -> anyhow::Result<()> {
                 limit,
                 response_format,
                 &tokenizer,
+                None,
                 None,
             )?;
             // A replay starts cold. Only prefill expert reads may grow on
@@ -954,13 +997,13 @@ fn main() -> anyhow::Result<()> {
         stdout.flush()?;
         drop(stdout);
         index += 1;
-        let Some(next) =
-            requests::read(reader).with_context(|| format!("reading request {index}"))?
+        let Some(next) = requests::read(reader, args.trace_request_events)
+            .with_context(|| format!("reading request {index}"))?
         else {
             break;
         };
         let start = Instant::now();
-        (input, evidence, response_format) =
+        (input, evidence, response_format, wire) =
             prepare_line(next).with_context(|| format!("encoding request {index}"))?;
         gguf_limits.validate_generation(input.len(), limit)?;
         if let Session::Gguf(inner) = &mut session {
@@ -1029,6 +1072,27 @@ mod tests {
             "-",
         ];
         assert!(Args::try_parse_from(base).is_ok());
+        assert!(!Args::try_parse_from(base).unwrap().trace_request_events);
+        let events =
+            |flags: &[&str]| Args::try_parse_from(base.into_iter().chain(flags.iter().copied()));
+        assert!(events(&["--trace-request-events"]).is_err());
+        assert!(events(&["--trace-request-events", "--trace-request-context"]).is_err());
+        assert!(events(&[
+            "--trace-request-events",
+            "--trace-request-context",
+            "--verify-reset",
+            "--gguf-reuse-prefix"
+        ])
+        .is_err());
+        assert!(
+            events(&[
+                "--trace-request-events",
+                "--trace-request-context",
+                "--verify-reset"
+            ])
+            .unwrap()
+            .trace_request_events
+        );
         for flag in ["--prompt", "--document-file", "--record-logits"] {
             assert!(Args::try_parse_from(base.into_iter().chain([flag, "x"])).is_err());
         }

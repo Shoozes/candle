@@ -25,6 +25,8 @@ MIB = 1024 ** 2
 RESIDENT = dict(resident_packed_bytes=13_805_625_344, resident_scalar_bytes=163_840_000,
                 resident_routed_bytes=12_108_955_648, resident_grid_bytes=33_792,
                 resident_dense_bytes=946_405_376)
+# Pinned GSQ-RCO PLE key and value. Earlier binaries place neither on CUDA.
+PLE_BF16 = (8192 + 2048) * 2048 * 2
 # These eight complete 12-request reports predate the streaming counters.
 # Pin the decoded rows so a missing field in a new run cannot downgrade its checks.
 PRE_STREAM_REPORTS = {
@@ -104,14 +106,18 @@ def check_dispatch(row, previous, expected, *, historical=False):
         check_counts(row.get("placement"), plan, "full placement")
     stats = row["cuda"]
     initial = stats["before"]
+    resident = RESIDENT.copy()
+    if expected.get("ple_projection_batches"):
+        resident["resident_scalar_bytes"] += PLE_BF16
+        resident["resident_dense_bytes"] += PLE_BF16
     if previous is None:
-        placed = sum(RESIDENT[k] for k in ("resident_packed_bytes", "resident_scalar_bytes", "resident_grid_bytes"))
+        placed = sum(resident[k] for k in ("resident_packed_bytes", "resident_scalar_bytes", "resident_grid_bytes"))
         check_counts(initial, dict.fromkeys(expected, 0) | {"upload_bytes": placed, "download_bytes": 0}, "initial")
     else:
         require(initial == previous, "non-contiguous CUDA snapshots")
     for phase, runs in (("before", 0), ("first", 1), ("total", 2)):
         counts = {k: initial[k] + runs * n for k, n in expected.items()}
-        counts.update(RESIDENT)
+        counts.update(resident)
         if not historical:
             counts.update(streamed_batches=0, streamed_weight_bytes=0)
         check_counts(stats[phase], counts, phase)
@@ -210,6 +216,15 @@ def _check_request(case, cpu, row, flags, storage):
     if routed or "gpu_routing_batches" in row.get("cuda", {}).get("before", {}):
         counts["gpu_routing_batches"] = counts["routed_batches"] if routed else 0
     tiled = "--gguf-batched-iq" in flags
+    ple = ("ple_projection_batches", "ple_embedding_upload_bytes")
+    snapshots = row.get("cuda", {})
+    if any(key in stats for stats in snapshots.values() for key in ple):
+        require(all(key in snapshots.get(phase, {}) for phase in ("before", "first", "total")
+                    for key in ple), "incomplete PLE projection counters")
+        resident_ple = tiled and "--gguf-fused-residual" in flags
+        counts["ple_projection_batches"] = counts["convolutions"] if resident_ple else 0
+        counts["ple_embedding_upload_bytes"] = (n + generated) * 2048 * 4 if resident_ple else 0
+        counts["dense_projections"] += 2 * counts["ple_projection_batches"]
     if tiled or "batched_iq_projections" in row.get("cuda", {}).get("before", {}):
         require(not tiled or routed, "batched IQ requires GPU routing")
         counts["batched_iq_projections"] = 120 * (n // chunk + int(n % chunk >= 8)) if tiled else 0
@@ -399,6 +414,22 @@ def gpu_children(pid, exe):
         return
 
 
+def gpu_timing_errors(before, observations, count, owned):
+    """Check both the original wrapper and the directly assigned JSONL worker."""
+    errors = set()
+    if not any(owned.intersection(ids) for _, _, ids in observations[:count]):
+        errors.add("GPU worker unobserved")
+    if any(set(ids) - owned for _, _, ids in observations):
+        errors.add("concurrent GPU process")
+    if len(observations) <= count or observations[-1][1] <= before - 1024 or observations[-1][2]:
+        errors.add("GPU release unverified")
+    if any(free < 2048 or before - free > 16384 for _, free, _ in observations):
+        errors.add("VRAM pressure")
+    if any(b[0] - a[0] > 5 for a, b in zip(observations, observations[1:])):
+        errors.add("GPU sampling gap")
+    return errors
+
+
 def timed_run(base, trees, builds, role, uuid, launch, job_report, capture_path, sample=gpu_sample,
               children=gpu_children, desktop_pids=(), *, experiment=None):
     """Wrap the owner's bounded process context. Grade captures independently."""
@@ -425,8 +456,6 @@ def timed_run(base, trees, builds, role, uuid, launch, job_report, capture_path,
         if now - last > 5:
             errors.add("GPU sampling gap")
         last = now
-        if free < 2048 or before - free > 16384:
-            errors.add("VRAM pressure")
         if sample is gpu_sample:
             import psutil
             for pid in pids - existing - identities.keys():
@@ -460,12 +489,7 @@ def timed_run(base, trees, builds, role, uuid, launch, job_report, capture_path,
     if job["owner_pid"] != process.pid or job["command_executable"] != exe.name:
         errors.add("unbound Job")
     owned = {pid for parent, pid in workers if parent == job["assigned_child_pid"]}
-    if not any(owned.intersection(ids) for _, _, ids in observations[:count]):
-        errors.add("GPU worker unobserved")
-    if any(set(ids) - owned for _, _, ids in observations):
-        errors.add("concurrent GPU process")
-    if len(observations) <= count or observations[-1][1] <= before - 1024 or observations[-1][2]:
-        errors.add("GPU release unverified")
+    errors.update(gpu_timing_errors(before, observations, count, owned))
     build_pair(base, trees, builds, experiment)
     rows = captures(read_bounded(capture_path, 4 * MIB))
     return dict(row_hashes=[row_hash(row) for row in rows],

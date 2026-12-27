@@ -263,6 +263,7 @@ fn failed_forward_preserves_ternary_accounting_until_reset() -> Result<()> {
 
 #[test]
 fn aggregate_budget_rejects_before_decoding_weights() -> Result<()> {
+    use crate::models::qwen4::attention::paged::KvStorage;
     use crate::models::qwen4::gguf_ple_rows::tests::Fixture;
     use candle::quantized::{gguf_file::Value, GgmlDType, QTensor};
 
@@ -279,13 +280,13 @@ fn aggregate_budget_rejects_before_decoding_weights() -> Result<()> {
         ],
     )?;
     let (paths, hash, hash_limits) = fixture.inputs();
-    let split = || -> Result<_> {
+    let split = |context_length, key_length, storage| -> Result<_> {
         let (mut parts, table) = gguf_split::open(paths)?;
         let metadata = &mut parts[0].1.metadata;
         for (name, value) in [
             ("full_attention_interval", 2),
             ("block_count", 3),
-            ("context_length", 8),
+            ("context_length", context_length),
             ("embedding_length", 32),
             ("hyper_connection.count", 2),
             ("hyper_connection.low_rank", 4),
@@ -297,7 +298,7 @@ fn aggregate_budget_rejects_before_decoding_weights() -> Result<()> {
             ("ssm.group_count", 1),
             ("ssm.conv_kernel", 3),
             ("ssm.inner_size", 8),
-            ("attention.key_length", 8),
+            ("attention.key_length", key_length),
             ("attention.head_count_kv", 1),
             ("attention.head_count", 2),
             ("attention.indexer.key_length", 4),
@@ -315,6 +316,9 @@ fn aggregate_budget_rejects_before_decoding_weights() -> Result<()> {
             "qwen4exp.attention.layer_norm_rms_epsilon".into(),
             Value::F32(1e-6),
         );
+        if let Some(storage) = storage {
+            parts.configure_test_gsq_rco(512, storage);
+        }
         Ok((parts, table))
     };
     let rows = || gguf_ple_rows::Spec {
@@ -339,7 +343,7 @@ fn aggregate_budget_rejects_before_decoding_weights() -> Result<()> {
         max_chunk_tokens: 2,
         max_bytes: usize::MAX,
     };
-    let (parts, _) = split()?;
+    let (parts, _) = split(8, 8, None)?;
     let (plan, interval) = memory::admit(
         &parts,
         limits,
@@ -354,9 +358,9 @@ fn aggregate_budget_rejects_before_decoding_weights() -> Result<()> {
     assert_eq!(plan.committed_cache_bytes, 2132);
     assert_eq!(plan.tentative_cache_bytes, plan.committed_cache_bytes);
 
-    let try_load = |limits, max_bytes| {
+    let try_load = |split, limits, max_bytes| {
         Prefix::from_budgeted_split(
-            split()?,
+            split,
             limits,
             MemoryLimits {
                 max_bytes,
@@ -374,17 +378,22 @@ fn aggregate_budget_rejects_before_decoding_weights() -> Result<()> {
             .expect("fixture cannot load weights")
             .to_string()
     };
-    let exact = message(try_load(limits, plan.required_bytes));
+    let exact = message(try_load(split(8, 8, None)?, limits, plan.required_bytes));
     assert!(
         exact.contains("missing tensor blk.0.attn_qkv_gate.weight"),
         "{exact}"
     );
-    let short = message(try_load(limits, plan.required_bytes - 1));
+    let short = message(try_load(
+        split(8, 8, None)?,
+        limits,
+        plan.required_bytes - 1,
+    ));
     assert!(
         short.contains("prefix requires") && short.contains(&plan.required_bytes.to_string()),
         "{short}"
     );
     let overflow = message(try_load(
+        split(8, 8, None)?,
         Limits {
             selected_expert_bytes: usize::MAX,
             ..limits
@@ -392,6 +401,77 @@ fn aggregate_budget_rejects_before_decoding_weights() -> Result<()> {
         usize::MAX,
     ));
     assert!(overflow.contains("byte count overflow"), "{overflow}");
+
+    // Two 32-channel rows (K and V) per position. The pool and recurrent
+    // caches contribute 2,356 bytes in each case, and paging adds 384 bytes
+    // of directory overhead at 65. Tentative appends still charge F32.
+    for (positions, storage, committed, tentative) in [
+        (64, KvStorage::F32, 18_740, 18_740),
+        (64, KvStorage::Q8_0, 18_740, 18_740),
+        (65, KvStorage::F32, 19_380, 19_380),
+        (65, KvStorage::Q8_0, 7_160, 19_380),
+    ] {
+        let limits = Limits {
+            max_tokens: positions,
+            ..limits
+        };
+        let open = || split(65, 32, Some(storage));
+        let (parts, _) = open()?;
+        assert_eq!(
+            parts.kv_pages(positions),
+            (positions == 65).then_some(storage)
+        );
+        let (plan, interval) = memory::admit(
+            &parts,
+            limits,
+            memory_limits,
+            &hash,
+            hash_limits,
+            &rows(),
+            &weights(),
+        )?;
+        assert_eq!(interval, 2);
+        assert_eq!(plan.max_chunk_tokens, 2);
+        assert_eq!(plan.fixed_weight_bytes, 16);
+        assert_eq!(plan.committed_cache_bytes, committed);
+        assert_eq!(plan.tentative_cache_bytes, tentative);
+        assert_eq!(plan.peak_workspace_bytes, 1024 * 1024);
+        assert_eq!(
+            plan.required_bytes,
+            16 + committed + tentative + 1024 * 1024
+        );
+
+        let reads = read_attempts::snapshot();
+        let exact = message(try_load(open()?, limits, plan.required_bytes));
+        assert_eq!(
+            exact,
+            "Qwen4 GSQ-RCO: missing bound tensor blk.0.attn_qkv_gate.weight"
+        );
+        let short = message(try_load(open()?, limits, plan.required_bytes - 1));
+        assert_eq!(
+            short,
+            format!(
+                "qwen4 GGUF memory: prefix requires {} bytes, budget is {}",
+                plan.required_bytes,
+                plan.required_bytes - 1
+            )
+        );
+        assert_eq!(read_attempts::snapshot(), reads);
+        println!("positions={positions} storage={storage:?} {plan:?} exact_budget=admitted short_budget=refused");
+    }
+
+    let invalid_width = message(try_load(
+        split(65, 33, Some(KvStorage::Q8_0))?,
+        Limits {
+            max_tokens: 65,
+            ..limits
+        },
+        usize::MAX,
+    ));
+    assert!(
+        invalid_width.contains("Q8_0 KV needs whole 32-channel blocks per head"),
+        "{invalid_width}"
+    );
     Ok(())
 }
 

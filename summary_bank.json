@@ -1281,13 +1281,94 @@
         "tools/lfm2_moe/test_q2_cpu.py"
       ]
     },
+    "workflow__qwen4_ngram": {
+      "description": "Qwen4 n-gram inputs, tests and exact reference. See feature__qwen4 for current status and the queue.",
+      "status": "active",
+      "paths": [
+        "candle-transformers/src/models/qwen4/ngram.rs",
+        "candle-transformers/src/models/qwen4/ngram_tests.rs",
+        "tests/fixtures/qwen4/ngram-golden.json"
+      ]
+    },
+    "workflow__qwen4_single_worker": {
+      "description": "Qwen4 Windows LTS inert worker admission, cancellation, stale replies and Job cleanup. See feature__qwen4 for the queue, workflow__qwen4_gguf_text for the native JSONL contract and workflow__qwen4_lts for live qualification.",
+      "status": "active",
+      "paths": [
+        "docs/qwen4/STATUS.md",
+        "tools/qwen4/single_worker.py",
+        "tools/qwen4/test_single_worker.py",
+        "tools/qwen4/intake.py",
+        "candle-examples/examples/qwen4/requests.rs",
+        "candle-examples/examples/qwen4/main.rs"
+      ]
+    },
+    "workflow__qwen4_lts": {
+      "description": "Qwen4 single-worker live CUDA qualification, admission, cancellation, recovery, exact parity and timing. See workflow__qwen4_wddm for Windows engine checks, workflow__qwen4_single_worker for native events and feature__qwen4 for the active gate.",
+      "status": "active",
+      "paths": [
+        "docs/qwen4/RESIDENT_CUDA.md",
+        "tools/qwen4/qualify_lts.py",
+        "tools/qwen4/lts_worker.py",
+        "tools/qwen4/test_lts_worker.py",
+        "tools/qwen4/lts_failure.py",
+        "tools/qwen4/test_lts_failure.py",
+        "tools/qwen4/single_worker.py",
+        "tools/qwen4/resident_experts.py",
+        "candle-transformers/src/models/qwen4/gguf_generation.rs"
+      ]
+    },
+    "workflow__qwen4_wddm": {
+      "description": "Qwen4 Windows scheduler clocks, GPU activity, diagnostic and LTS admission. See workflow__qwen4_worker_copy for worker transfers, workflow__qwen4_cuda_copy for the SDK control and workflow__qwen4_lts for qualification.",
+      "status": "active",
+      "paths": [
+        "docs/qwen4/STATUS.md",
+        "tools/qwen4/qualify_lts.py",
+        "tools/qwen4/wddm_trace.cpp",
+        "tools/qwen4/wddm_sensor.py",
+        "tools/qwen4/wddm_clock.py",
+        "tools/qwen4/test_wddm_clock.py",
+        "tools/qwen4/wddm_timing.py",
+        "tools/qwen4/test_wddm_timing.py",
+        "tools/qwen4/lts_failure.py"
+      ]
+    },
+    "workflow__qwen4_cuda_copy": {
+      "description": "Model-free Qwen4 CUDA transfer timing on Windows, offline replay and submission attribution. Formal admission stays in workflow__qwen4_wddm.",
+      "status": "active",
+      "paths": [
+        "docs/qwen4/STATUS.md",
+        "tools/qwen4/cuda_copy_probe.cpp",
+        "tools/qwen4/cuda_copy.py",
+        "tools/qwen4/test_cuda_copy.py",
+        "tools/qwen4/wddm_timing.py",
+        "tools/qwen4/wddm_clock.py",
+        "tools/qwen4/wddm_sensor.py",
+        "tools/qwen4/wddm_trace.cpp",
+        "tools/qwen4/qualify_lts.py",
+        "tools/qwen4/lts_worker.py"
+      ]
+    },
+    "workflow__qwen4_worker_copy": {
+      "description": "Windows CUPTI lifecycle controls and Qwen4 dev-blocks transfer timing. See workflow__qwen4_wddm for admission, workflow__qwen4_cuda_copy for the control and feature__qwen4 for the runbook and active gate.",
+      "status": "active",
+      "paths": [
+        "tools/qwen4/single_worker.py",
+        "tools/qwen4/qualify_lts.py",
+        "tools/qwen4/cupti_worker.cpp",
+        "tools/qwen4/cupti_worker.py",
+        "tools/qwen4/test_cupti_worker.py",
+        "tools/qwen4/wddm_timing.py",
+        "tools/qwen4/wddm_clock.py",
+        "tools/qwen4/lts_worker.py",
+        "tools/qwen4/cupti_control.cpp",
+        "tools/qwen4/cupti_control.py"
+      ]
+    },
     "feature__qwen4": {
-      "description": "Qwen4-35B-A3B queue, status, pinned metadata and PLE foundation. Use workflow__qwen4_cuda_prefill for fresh document latency, workflow__qwen4_resident_cuda for placement, workflow__qwen4_hybrid for the short profiles, workflow__qwen4_upstream for references and workflow__qwen4_gguf_mixed_cpu for inventory.",
+      "description": "Qwen4-35B-A3B queue, status, pinned metadata and PLE foundation. See workflow__qwen4_ngram for the n-gram oracle, workflow__qwen4_single_worker for LTS lifecycle checks, workflow__qwen4_cuda_prefill for fresh document latency, workflow__qwen4_resident_cuda for placement, workflow__qwen4_hybrid for the short profiles, workflow__qwen4_upstream for references and workflow__qwen4_gguf_mixed_cpu for inventory.",
       "status": "active",
       "paths": [
         "candle-transformers/src/models/qwen4/mod.rs",
-        "candle-transformers/src/models/qwen4/ngram.rs",
-        "candle-transformers/src/models/qwen4/ngram_tests.rs",
         "candle-transformers/src/models/qwen4/ple_rows.rs",
         "candle-transformers/src/models/qwen4/ple_rows_tests.rs",
         "docs/qwen4/STATUS.md",
@@ -1295,8 +1376,7 @@
         "docs/qwen4/sources.lock.json",
         "tests/fixtures/qwen4/README.md",
         "tests/fixtures/qwen4/checkpoint-config.json",
-        "tests/fixtures/qwen4/checkpoint-ple-constants.json",
-        "tests/fixtures/qwen4/ngram-golden.json"
+        "tests/fixtures/qwen4/checkpoint-ple-constants.json"
       ]
     },
     "feature__qwen4_ple_layer": {
@@ -1385,7 +1465,7 @@
       ]
     },
     "workflow__qwen4_gguf_mixed_cpu": {
-      "description": "See workflow__qwen4_iq_storage for IQ storage and IQ3_XXS tests. Qwen4 GSQ-RCO CPU admission, IQ codecs, authenticated split parity, and the pinned PTQ1_0 routed-down row and expert. Use workflow__qwen4_gsq_rco_slots for full-profile binding. Open workflow__gguf_artifact_inspection for the GGUF header reader.",
+      "description": "See workflow__qwen4_iq_storage for IQ storage and IQ3_XXS tests. Qwen4 GSQ-RCO CPU admission, IQ codecs, authenticated split parity, and the pinned PTQ1_0 routed-down row and expert. Use workflow__qwen4_gsq_rco_slots for full-profile binding. Open workflow__gguf_artifact_inspection for the GGUF header reader. See workflow__qwen4_checkpoint_roles for intake.py and workflow__qwen4_resident_cuda for the GPU codecs.",
       "status": "active",
       "paths": [
         "docs/qwen4/CPU_ADMISSION.md",
@@ -1405,7 +1485,6 @@
         "tools/qwen4/test_ternary_expert_export.py",
         "tools/qwen4/gguf_inventory.py",
         "tools/qwen4/test_gguf_inventory.py",
-        "tools/qwen4/intake.py",
         "tools/qwen4/iq3_xxs_fixture.py",
         "tools/qwen4/iq3_xxs_row_fixture.py",
         "tools/qwen4/iq1_m_fixture.rs",

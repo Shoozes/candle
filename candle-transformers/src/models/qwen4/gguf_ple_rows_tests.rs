@@ -149,6 +149,69 @@ impl Drop for Fixture {
     }
 }
 
+#[cfg(all(windows, feature = "cuda"))]
+#[test]
+fn resident_bf16_uses_original_file_and_preserves_row_order_and_limits() -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let fixture = Fixture::new()?;
+    let reader = fixture.open(1, 128)?;
+    assert!(ResidentRows::new(&reader.table).is_err());
+    let layout = reader.layout;
+    let path = &fixture.parts[0];
+    let width = layout.row_width();
+    let mut bytes = vec![0xff; 13];
+    for i in 0..3 * width {
+        bytes.extend(bf16::from_f32(i as f32 - 30.).to_le_bytes());
+    }
+    std::fs::write(path, &bytes)?;
+    let open = || -> Result<PackedTable> {
+        Ok(PackedTable {
+            file: File::options().read(true).share_mode(5).open(path)?,
+            offset: 13,
+            stride: width * 2,
+            bf16: true,
+            max_decoded_bytes: 16384 * width * 4,
+        })
+    };
+    let mut table = open()?;
+    std::fs::rename(path, path.with_extension("retained"))?;
+    std::fs::write(path, vec![0; bytes.len()])?;
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .map_err(Error::wrap)?;
+    pool.install(|| -> Result<()> {
+        let mut resident = ResidentRows::new(&table)?;
+        assert_eq!(resident.lanes.len(), 4);
+        for n in [1, 15, 16, 17, 16384] {
+            let ids: Vec<_> = (0..n).map(|i| [2, 1, 0, 2, 0][i % 5]).collect();
+            let expected = table.read_rows(&layout, &ids)?;
+            let cursor = table.file.stream_position()?;
+            let actual = resident.read(&layout, &ids)?;
+            assert_eq!(table.file.stream_position()?, cursor);
+            assert!(actual
+                .iter()
+                .zip(&expected)
+                .all(|(a, b)| a.to_bits() == b.to_bits()));
+            assert_eq!(actual.len(), n * width);
+        }
+        for bad in [&[][..], &[0, 3], &[u64::MAX], &vec![0; 16385]] {
+            assert!(resident.read(&layout, bad).is_err());
+        }
+        Ok(())
+    })?;
+    std::fs::write(path, &bytes[..bytes.len() - 1])?;
+    assert!(ResidentRows::new(&open()?)?
+        .read(&layout, &[0, 1, 2])
+        .is_err());
+    bytes[13..15].copy_from_slice(&bf16::NAN.to_le_bytes());
+    std::fs::write(path, bytes)?;
+    let mut nonfinite = ResidentRows::new(&open()?)?;
+    assert!(nonfinite.read(&layout, &[2, 0, 1]).is_err());
+    assert!(nonfinite.read(&layout, &[2, 1]).is_ok());
+    Ok(())
+}
+
 fn fixture_pins(paths: &[PathBuf]) -> Result<Vec<gguf_split::PartPin>> {
     use sha2::{Digest, Sha256};
     paths

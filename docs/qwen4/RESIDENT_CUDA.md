@@ -506,6 +506,53 @@ combines residuals. After placement, allocation and execution errors
 propagate. There is no silent change of experts or quantization. The 16 GiB
 static weight limit excludes cache, workspace, context and driver overhead.
 
+## Resident BF16 PLE and sparse row reads
+
+The opt-in GSQ-RCO path with batched IQ and fused residuals uses two
+resident BF16 PLE matrices. The actual header rules out treating them
+as Q8_0. The pair adds 40 MiB of device weights. Both projections use
+one embedding upload and one combined output readback. For 5,048 prompt
+tokens that adds 41,353,216 upload bytes and 206,766,080 download bytes
+per pass. The pinned checker validates placement, counts and payloads
+against the CUDA snapshots. CPU, IQ4_NL and ordinary hybrid selection
+retain their existing paths.
+
+On Windows, the PLE session uses [ReOpenFile](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-reopenfile)
+to read from up to eight independent cursors on the authenticated file.
+Each cursor fills disjoint output rows. Replacing the file at its
+original path cannot redirect those reads. Row order, repeats, the decoded
+byte limit and rejection of padding, truncation and nonfinite rows
+still apply. The session retains file handles and discards
+the decoded rows. The scan
+packs beta and host exponentials into one upload. Full-write GDN
+destinations skip initialization. Error flags still start at zero,
+and the old recurrent state stays separate until commit. The host
+reduces only visible QSA columns in head order and keeps short
+normalization groups on one thread.
+
+The [instrumented code prompt](D:/Compact_Evidence/candle/runs/qwen4-prefill-15844b2b-20261226-01/rows/nsys-attribution.json)
+used 5,048 input tokens and 16 decisions with exact CPU logits and reset.
+The [hash-to-convolution interval](D:/Compact_Evidence/candle/runs/qwen4-prefill-15844b2b-20261226-01/rows/ple-interval.json)
+fell from 5.50 to 0.68 s on the first pass and from 2.96 to 0.65 s
+on replay. Across both passes the scan used 1,200 control uploads
+instead of 2,400 with identical payload size. Skipping 900 clears per
+prefill avoided 17,682,923,520 bytes of device writes. Of 13.42 s
+profiled prefill, GPU activity occupied 5.80 s, idle time inside CUDA
+calls 0.34 s and time outside both 7.28 s. The two largest remaining
+gaps follow the expert join (1.95 s) and precede QSA scores (1.73 s).
+These intervals include scheduling and host work.
+
+The [sparse read probe](D:/Compact_Evidence/candle/runs/qwen4-prefill-15844b2b-20261226-01/storage-results.json)
+timed 16 new rows after short and long gaps, four times each. Median
+read latency rose from 0.34 ms after 32 ms to 9.36 ms after 3.1 s.
+Previously read rows took about 0.10 ms in both groups. The first
+decode gap between the hash and projection took 9.76 ms. The same
+interval took 0.26 ms on reset.
+Storage power state was unobserved. Keep that first step in decode
+rates, particularly for one-step answers. See the
+[three-launch results](STATUS.md#resident-prefill-on-the-4090) for
+the separate uninstrumented measurements.
+
 ## Native results on the RTX 4090
 
 These [Windows measurements](D:/Compact_Evidence/candle/runs/qwen4-adaptive-9fbc2995-20261215-01/summary.json)
@@ -1541,6 +1588,91 @@ The [PowerShell console check](D:/Compact_Evidence/candle/runs/qwen4-gpu-experts
 reproduced all five answers exactly in the launcher's default text view.
 Submitting a blank line ended the session and released the model.
 
+## Windows single-worker LTS check
+
+Use the [qualification launcher](../../tools/qwen4/qualify_lts.py) only on
+an admitted 4090. It uses the [Windows Job primitives](HYBRID.md#run)
+directly so the native process can read stdin. The named slot is local to
+the Windows session and GPU UUID. Each launch admits one process, a 20 GiB
+Job and a 3,600-second ceiling. It requires at least 22 GiB of available
+physical memory and 21 GiB of free VRAM at admission. Check for 15 seconds
+of GPU utilization at or below 15% with only reviewed desktop executables.
+Record their current PIDs and creation times again for each launch. A new
+GPU process or a sampling gap over five seconds invalidates timing.
+Keep at least 2 GiB of VRAM free throughout.
+
+New timed suites also require the [Windows engine observation](STATUS.md#windows-timing-evidence)
+and a pinned `wddm` plan. An active engine, missing coverage or unverified
+release excludes timing even when the original GPU monitor passes.
+A failed admission ends the attempt. Never search for a quieter window.
+The separate [shared desktop diagnostic](STATUS.md#reproduce-the-windows-check)
+records utilization without applying the clean timing threshold. It keeps
+the process, clock, memory and cleanup checks. It cannot count as a suite.
+
+Use the pinned GSQ-RCO weights, F32 KV, resident CUDA experts and
+`combined1024` flags from the [comparison](#reproduce-the-comparison).
+The 6,144-position context includes up to 32 decisions. Keep prefix reuse
+off. For the [native event stream](../../candle-examples/examples/qwen4/requests.rs),
+add `--requests-jsonl - --verify-reset --trace-request-context --trace-request-events`.
+This opt-in is for greedy text. Ordinary JSONL output is unchanged.
+
+* Each stderr acknowledgement binds the PID, request index, SHA-256 of
+  the exact input line including its terminator, little-endian u32 prompt
+  ID digest, zero cache position and disabled prefix reuse. It follows
+  validation and placement and precedes the first forward pass.
+* Decision events report the selected token after greedy argmax, including
+  EOS, with a zero-based index and elapsed microseconds since acknowledgement.
+  They are provisional. Only a complete stdout response can pass. The native
+  reset replay must reproduce tokens, logits, counters and stop state.
+* The [host](../../tools/qwen4/lts_worker.py) sends one line at a time.
+  It checks each response against the CPU reference before sending the
+  next. A separate launch must reuse neither the old process nor the old
+  request ticket. Check the final EOF, empty Job, closed handles and VRAM
+  recovery before accepting a launch. There is no inference retry.
+* To test cancellation, reject a competing submission after acknowledgement,
+  observe the first CPU-matching token and invalidate the ticket before closing
+  stdin. Allow one second for exit, then terminate only that Job if still
+  active. Withhold every later event and reject delivery under the cancelled
+  ticket. Recover the same request from a fresh process. Normal EOF must
+  succeed without forced exit. Require release within 15 seconds in both cases.
+
+Use Python 3.11 or newer with psutil. Supply a fresh local directory with
+the [exact request packet](#reproduce-the-comparison) named `requests.jsonl`
+and an independently reviewed `plan.json`. Pin the build inputs and launcher
+files in `pins` by absolute path and SHA-256, the binary in `exe` and
+`exe_sha256`, the GPU UUID in `gpu`, driver version in `driver`, and the
+reviewed `desktop` list by `path` and `sha`. Bind `runner`, `vocab`, `config`,
+`weights` and `cpu` to their local paths. The `assets` map records file
+`size`, `modified_ns` and `sha256` after full verification. Native admission
+rechecks both complete GGUF files at every launch.
+
+```powershell
+# Set $run and $planSha to the reviewed directory and manifest digest.
+foreach ($phase in 'cancel','recovery','suite1','suite2','suite3') {
+    python -X utf8 -B tools/qwen4/qualify_lts.py $run $planSha $phase
+    if ($LASTEXITCODE) {
+        python -X utf8 -B tools/qwen4/lts_failure.py (Join-Path $run $phase) $planSha
+        throw "Qualification stopped at $phase"
+    }
+}
+```
+
+The [offline diagnostic](../../tools/qwen4/lts_failure.py) reads a failed
+phase without starting a worker or changing the run. A truncated pipe can
+follow Job termination. Check the last running sample and exit code before
+attributing it to a reserve breach. Postflight lows alone cannot explain a
+running stop. Job cleanup and GPU recovery are separate fields. Exit 1
+reports an incomplete phase. Exit 2 indicates missing, inconsistent or
+inapplicable records. Neither permits a retry.
+
+Each phase requires the previous phase's bound evidence and an unused output
+directory. Check all three `result.json` files for exactness, valid timing and
+target attainment. Warm TTFT measures submission to receipt of the first
+token event for requests 2–12. Report cold time from process launch separately.
+Use the median of the 12 native decode rates for the frozen 30 tokens/s
+criterion and report the event-to-event rate including instrumentation
+separately. The warm median ceiling is 20 seconds for each launch.
+
 ## Reproduce the comparison
 
 Use the [original CPU captures](D:/Compact_Evidence/candle/runs/qwen4-gsq-long-eee5ec7e-20261213-01)
@@ -1602,3 +1734,4 @@ AI-edited: 2026-12-20T01:18:41-05:00 | agent=Codex/root | task=resident-cuda-pub
 AI-edited: 2026-12-20T01:18:56-05:00 | agent=Codex/root | task=resident-cuda-publication | change=scope verified CUDA progress, tighten GDN geometry and trim outstanding work
 AI-edited: 2026-12-20T18:16:49Z | agent=Codex/root | task=manim-decision-live | change=record verified one-shot positive holdout and remaining gates
 AI-edited: 2026-12-20T18:53:25Z | agent=Codex/root | task=steel-browser-hold-live | change=retain original citation failure and verify zero tool dispatch/reset
+AI-edited: 2026-12-26T19:02:48-05:00 | agent=Codex/root | task=docs | change=distinguish diagnostic admission from clean LTS timing

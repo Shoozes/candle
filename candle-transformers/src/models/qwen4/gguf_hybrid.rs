@@ -45,7 +45,7 @@ pub struct CudaStats {
     /// Subset of the resident payload used by the routed IQ projections.
     pub resident_routed_bytes: usize,
     pub resident_grid_bytes: usize,
-    /// Mixer and router weights (a subset of packed plus scalar bytes).
+    /// Mixer, router and PLE weights (a subset of packed plus scalar bytes).
     pub resident_dense_bytes: usize,
     pub dense_projections: u64,
     pub residual_projections: u64,
@@ -95,6 +95,9 @@ pub struct CudaStats {
     pub qsa_context_readback_avoided_bytes: u64,
     /// PLE convolution uploads of already rounded BF16 samples.
     pub ple_bf16_convolutions: u64,
+    /// BF16 PLE key/value pairs sharing one embedding upload and readback.
+    pub ple_projection_batches: u64,
+    pub ple_embedding_upload_bytes: u64,
     pub q8_heads: u64,
     pub q6_heads: u64,
     pub hashes: u64,
