@@ -290,6 +290,14 @@ Of those, 6,848 fell between observed Direct3D runs, including 6,836
 inside gaps in the same scheduler record. A missing trace tail cannot
 explain that gap. A fence can bound waiting but cannot time a transfer.
 
+A separate model-free control synchronized the CUDA stream before a
+normal CUPTI flush. All 8,194 copies arrived before release with zero
+drops. The [offline receiver](../../tools/qwen4/cuda_copy.py) compares
+the complete reports in JSON form so process and engine pairs survive
+the round trip. The original refusal stands. Replay found zero independent
+Windows matches and no activity on any of the worker's six copy counters.
+Formal LTS remains at **0/3**.
+
 Admission identified the reviewed Windows clients and stopped at 26%
 GPU utilization against a 15% ceiling. The next [qualification](TODO.md)
 requires a calibrated execution source for the actual CUDA queue.
@@ -2207,3 +2215,6 @@ AI-edited: 2026-12-27T10:35:10-05:00 | agent=Codex/root | task=docs | change=rec
 
 ---
 AI-edited: 2026-12-28T00:22:22-05:00 | agent=Codex/root | task=docs | change=record the per-queue timestamp check and separate passive refusal
+
+---
+AI-edited: 2026-12-28T12:58:02-05:00 | agent=Codex/root | task=docs | change=separate saved-report replay from independent Windows copy timing

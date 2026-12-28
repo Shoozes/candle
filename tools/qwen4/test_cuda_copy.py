@@ -1,8 +1,42 @@
 """Model-free controls for CUDA execution versus WDDM queue delay."""
 from copy import deepcopy
+import json
 import unittest
 
 import cuda_copy as c
+
+
+class ControlReplay(unittest.TestCase):
+    def setUp(self):
+        self.result = dict(executions=dict(count=8194, bytes=2164293640))
+        self.windows = dict(pdh=dict(samples=23, active=[(71, 0), (82, 4)]),
+                            dxg=dict(execution=[[71, 0]]), copy_runs=0, timing_valid=False)
+        self.markers = deepcopy(self.result)
+        self.saved = json.loads(json.dumps(dict(self.result, windows=self.windows)))
+
+    def test_counter_pairs_round_trip_without_changing_execution_evidence(self):
+        c.require_control_replay(self.markers, self.saved, self.result, self.windows)
+        self.assertEqual(self.windows["pdh"]["active"], [(71, 0), (82, 4)])
+        self.assertEqual(self.saved["windows"]["pdh"]["active"], [[71, 0], [82, 4]])
+        self.assertFalse(self.windows["timing_valid"])
+
+    def test_changed_reports_are_refused(self):
+        for key, value in (("samples", 24), ("active", [[71, 4], [82, 4]]),
+                           ("active", [[82, 4], [71, 0]]), ("active", [[71, 0]])):
+            with self.subTest(key=key, value=value):
+                saved = deepcopy(self.saved)
+                saved["windows"]["pdh"][key] = value
+                with self.assertRaisesRegex(ValueError, "raw replay mismatch"):
+                    c.require_control_replay(self.markers, saved, self.result, self.windows)
+        for key, value in (("dxg", {}), ("copy_runs", False), ("timing_valid", True)):
+            with self.subTest(key=key):
+                saved = deepcopy(self.saved)
+                saved["windows"][key] = value
+                with self.assertRaisesRegex(ValueError, "raw replay mismatch"):
+                    c.require_control_replay(self.markers, saved, self.result, self.windows)
+        self.markers["executions"]["count"] -= 1
+        with self.assertRaisesRegex(ValueError, "raw replay mismatch"):
+            c.require_control_replay(self.markers, self.saved, self.result, self.windows)
 
 
 class CopyTiming(unittest.TestCase):

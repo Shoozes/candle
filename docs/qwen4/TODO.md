@@ -10,8 +10,10 @@ timed Direct3D copies, but Windows supplied no execution intervals for
 the CUDA worker. The [offline analysis](STATUS.md#copy-queue-timing-on-the-4090)
 rules out a missing trace tail as the sole cause.
 
-1. Obtain a supported source of GPU execution timestamps for the CUDA
-   worker's async copy queue on the RTX 4090 (driver 621.47, WDDM 3.2).
+1. Request one existing NVIDIA or Microsoft trace sample pairing a CUDA
+   async copy with Windows execution on that worker's queue (RTX 4090,
+   driver 621.47, WDDM 3.2, hardware scheduling enabled). Check one
+   transfer offline before considering another capture.
    Require running and exit events, positive per-process copy counters
    and a unique match by PID, creation time, adapter, engine, queue
    lifetime, packet and calibrated clock. Verify compute/3D and copy
@@ -194,3 +196,6 @@ AI-edited: 2026-12-27T19:28:05-05:00 | agent=Codex/root | task=docs | change=req
 
 ---
 AI-edited: 2026-12-28T00:22:22-05:00 | agent=Codex/root | task=docs | change=require new evidence for worker copy execution before further runs
+
+---
+AI-edited: 2026-12-28T12:58:02-05:00 | agent=Codex/root | task=docs | change=prioritize a vendor sample with worker-specific copy execution

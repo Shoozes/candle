@@ -3,6 +3,7 @@
 Activity timestamps measure the transfer. Stream events bound the work.
 Windows observations remain independent and can exclude formal timing.
 """
+import json
 from functools import lru_cache
 from hashlib import sha256
 from math import isfinite
@@ -147,6 +148,16 @@ def correlate_submissions(transfers, records, queues):
         used.add((match["parent"], match["serial"]))
         joined.append(match)
     return joined
+
+
+def require_control_replay(markers, verified, result, windows):
+    """Compare both saved reports before grading independent Windows execution."""
+    def wire(report):
+        # PDH (PID, node) tuples become JSON arrays. Preserve order and numeric types.
+        return json.dumps(report, sort_keys=True, allow_nan=False)
+
+    require(wire(markers) == wire(result) and wire(verified) == wire(dict(result, windows=windows)),
+            "raw replay mismatch")
 
 
 def windows_confirmed(rows, pid, result):
@@ -324,7 +335,6 @@ def verify(directory, plan, pin):
 
 if __name__ == "__main__":
     import argparse
-    import json
     from pathlib import Path
 
     from eval_packet import json_value
