@@ -63,6 +63,15 @@ The development repeat reproduced all 16 responses and grades. Both models
 still fenced JSON and guessed missing room values. Eight new final cases
 were frozen before launch and remain unrun. [Measurements and replay](LFM2_230M.md#output-contract-development-study).
 
+## 2026-11-29 - SNAC rotary window admission
+
+SNAC now rejects `attn_window_size` before loading weights. The old encoder
+and decoder loaded optional attention weights, but their forward paths never
+used them. Three constructor tests initially reached weight lookup. They now
+return an actionable error, and the no-window convolution control passes
+before and after the change. Native Windows library check and strict Clippy
+passed. The four cases live in the [SNAC module](../../candle-transformers/src/models/snac.rs).
+
 ## 2026-11-29 - ViT positional interpolation error
 
 The public ViT embeddings call now returns a Candle error with fixed-size usage

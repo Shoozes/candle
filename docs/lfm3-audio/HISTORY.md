@@ -57,6 +57,7 @@ freshly verified GenAce workers admitted for each exact plan.
 ## Single-w3 Windows CPU packet and admission history
 
 These checkpoints precede the completed raw and GGUF CPU runs above.
+Admission and CUDA holds describe the recorded checkpoint at the time.
 
 The local Windows CPU loader admits the exact shard and raw layer-0 `w3`
 sidecar before constructing model tensors. It streams all other BF16 weights
@@ -113,6 +114,14 @@ receipts cover their exact source snapshot. On the local loader candidate,
 compile-only CUDA feature check at SM 89 passed. CUDA runtime parity is held.
 [Loader closeout](D:/Compact_Evidence/candle/runs/lfm3-real-device-loader-20261130/closeout.json).
 
+The [device acceptance verifier](TERNARY.md#verify-an-owned-packed-cuda-run-offline)
+now checks the exact planned binary and inputs, the Job log and resources,
+and the candidate's placement and reset before accepting numerical parity.
+It rejects host and VRAM samples outside the approved interval before the
+Job starts. The timing controls passed with the rest of the offline verifier
+suite. Packed CUDA runtime parity and independent bundle CPU parity remain
+open in the [LFM3 queue](TODO.md#lfm3-single-w3-follow-ups).
+
 The independent Windows CPU bundle contains 3,447,552,116 bytes. The export
 matched all 285 retained BF16 tensors byte for byte, kept the archived PTQ1_0
 projection, and included the pinned tokenizer and template. The locked,
@@ -126,8 +135,8 @@ build and Python processes outside the verified GenAce worker set.
 [Export closeout](D:/Compact_Evidence/candle/runs/lfm3-single-w3-real-export-20261130/closeout.json).
 
 At published `350933ea` the offline verifier rehashed all nine bundle members,
-the executable and source inputs, and the saved Candle trace. The focused Windows
-Python suite passed. The refreshed stock preflight
+the executable and source inputs, and the saved Candle trace. The current
+Windows suite passed 57 model-free tests. The refreshed stock preflight
 found no competing model or build and still refused inference because 13
 Python processes were running. All 13 matched the independent GenAce worker
 identity check. This bundle plan awaits its own admission. CUDA is held.
@@ -157,7 +166,7 @@ The GGUF CPU trace is wired and bound to the unchanged package and saved
 Candle comparison. Through the regular trace command, the pinned package
 passed native admission and the deliberate invalid-token control refused
 before model allocation. The Job released. The Windows example build,
-strict Clippy, six example tests, and the focused Python suite passed. Both
+strict Clippy, six example tests, and 66 Python controls passed. Both
 production CPU traces still require host admission.
 [Trace routing receipt](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/trace-routing.json).
 
@@ -189,7 +198,7 @@ the pinned prompt assets. Native Windows admission verified all 286 tensors
 and refused the wrong manifest, changed template, and misaligned extent.
 The bound CPU trace command also admitted the package before refusing a
 deliberately invalid token. The owned Jobs released. The raw-bundle and
-GGUF inference comparisons remain in TODO.
+GGUF inference comparisons completed later under their separate plans.
 [Trace closeout](D:/Compact_Evidence/candle/runs/lfm3-single-w3-gguf-cpu-trace-20261130/closeout.json).
 
 ## Independent LFM3 single-w3 bundle exported and admitted on Windows
@@ -198,8 +207,16 @@ The export preserved all 285 retained BF16 tensors and the pinned PTQ1_0
 projection in a 3,447,552,116-byte bundle with the prompt assets and tied
 table contract. The Windows example read the complete bundle before rejecting
 an invalid token and refused a modified template. Both controls released
-their Jobs. The frozen inference trace and residency check remain in TODO.
+their Jobs. The frozen inference trace and residency check followed later.
 [Export closeout](D:/Compact_Evidence/candle/runs/lfm3-single-w3-real-export-20261130/closeout.json).
+
+## LFM3 packed device comparison gained an offline acceptance verifier
+
+The verifier derives the next case from the sealed CPU trace and checks
+the planned CUDA binary and device, owned Job, sampled memory, packed
+placement and byte counts, reset, and parity. Model-free controls exercise
+the acceptance and refusal paths. The real-oracle fixture also passed when
+Python started through an executable symlink.
 
 ## Real LFM3 single-w3 loader selects the storage device
 
@@ -399,6 +416,221 @@ mean choice NLL 1.3474, compared with 4/8 and 1.1394 for the teacher and
 5/8 and 1.2954 for official Q4_K_M on CPU. Layer 0 `w3` alone scored
 6/8 and 0.6795, sufficient to select it for a wider screen.
 [Terminal evidence](D:/Compact_Evidence/candle/runs/lfm3-ffn-sensitivity-20261129/summary.json).
+
+## Standalone LFM3-1.7B qualified on Windows CPU and RTX 4090
+
+Packet 1bf5031c verified the full 3,457,635,448-byte checkpoint,
+24 draft bindings and 3,457 runtime files. It ran six stages in one
+authorized attempt under the fixed numerical criteria. Exact top IDs
+matched at all 387 positions per candidate device. All 4,257 selected
+logits per device passed; the worst absolute error was
+1.0538143615723694e-4 on sliding CPU. Every Job exited with code 0
+and released its PID.
+
+The owner authorized a packet-specific admission change after repeated
+quiet-host stops. Cargo and rustc appeared in the model-free admission
+fixture, and Python was present before the real short reference and
+sliding CPU stages. The reference launcher allowed unrelated Python
+while preserving its executable mutex and bounded Windows Job. Resource
+floors, competing-model exclusion, and cleanup were exercised by the
+fixtures and the production audit. The separately granted 30-minute
+sliding CPU cap covered its measured 1,257.187-second Job. The total
+attempt ran for 1,528.776 seconds. [Terminal audit](D:/Compact_Evidence/candle/runs/lfm3-standalone-resource-gated-20261117/terminal-audit.json).
+
+## Coordinated standalone attempt stopped before RTX 4090
+
+Five active project chats received the quiet-window request. The owner
+released the holds before launch and granted exact packet `4fd3ad94`.
+After the active build exited, preflight and whole-checkpoint verification
+passed. Both short CPU Jobs exited with code 0 and released their PIDs.
+The comparison reproduced all 33 top IDs and maximum probe-logit error
+`2.1144531249461807e-5` across 363 values.
+
+Cargo PID `25192` started while the attempt was underway. At
+`short-cuda0` admission it remained active, while all three resource
+floors passed. The controller stopped before GPU dispatch and consumed
+the one attempt. Terminal audit (`lfm3-standalone-coordinated-20261117/terminal-audit.json`).
+
+## Reserved-window standalone attempt stopped before RTX 4090
+
+After the active build exited, the owner reserved the host and granted
+exact packet `04942f90`. The verifier checked the unchanged six-stage
+contract, retained executable and full checkpoint. The short CPU
+reference and Candle stages exited cleanly, reproduced all 33 top IDs,
+and compared all 363 selected logits within `2.1144531249461807e-5`.
+Both Jobs released their processes.
+
+The next census found new Cargo and Python jobs. All three resource
+floors still passed. The quiet-host gate stopped before dispatching
+`short-cuda0` and preserved both Job receipts and the comparison.
+This consumed the packet. Terminal audit (`lfm3-standalone-reserved-20261117/terminal-audit.json`).
+
+## Standalone successor stopped before short Candle CPU
+
+The explicitly authorized `1f7f0537` successor retained the model,
+runtime, reference and exact numerical contract under a fresh output
+root. The initial census and full checkpoint verification passed.
+The short CPU reference exited with code 0, released its PID, and
+recorded a peak Job memory of 20,992,458,752 bytes. A later census
+found Python PID `32560` before the short Candle CPU launch. The
+packet stopped with one stage and zero comparisons, meeting the
+stop and cleanup rules. Terminal audit (`lfm3-standalone-fresh-20261117/terminal-audit.json`).
+
+## Standalone production attempt stopped at first RTX 4090 admission
+
+On November 17, 2026, EdgeSymbio cleared and packet `ab4b2858` passed
+fresh admission and the full checkpoint hash check. The short CPU
+reference and Candle Jobs exited with code 0 and released both PIDs.
+Their observed Job memory peaks were 20,990,693,376 and 10,683,109,376
+bytes. The 33-token case matched all top IDs and compared 363 finite
+F32 logits with maximum absolute error `2.1144531249461807e-5`.
+
+The `short-cuda0` census found Python PID `36636`. Physical memory,
+commit headroom and dedicated RTX 4090 memory met the packet floors.
+The controller stopped before GPU dispatch and returned exit code 1.
+The two short CPU Jobs and one comparison are retained. The attempt is
+consumed. Terminal audit (`lfm3-standalone-docs-bound-20261117/terminal-audit.json`).
+
+## Standalone text qualification preparation
+
+These notes record the state before the [completed standalone qualification](STATUS.md#standalone-lfm3-17b-qualification).
+
+The shared LFM3 backbone has an independent CPU F32 ShortConv fixture.
+PyTorch generated 18 outputs for biased, width-seven causal convolution.
+Candle matched them across cached chunks of 4, 4, and 1 tokens within 1e-7.
+An independent PyTorch F32 attention fixture also checks all 80 sliding
+and full attention outputs across cached chunks within 2e-7. Standalone
+text has a 95-logit PyTorch F32 fixture covering full prefill, irregular
+chunks, single-token decode, and cache reset within 2e-6. Actual checkpoint
+qualification on CPU and RTX 4090 remains open.
+
+The offline `lfm3-text` example accepts explicit local config and safetensors
+paths, input IDs and probe IDs. It reports ordered top IDs and probe logits
+for teacher-forced execution. The diagnostic limits are 4,096 context
+tokens, 128 tokens per chunk and 64 probe columns. For actual checkpoint
+qualification, bind the files and binary to the run record and invoke the
+example through the bounded host launcher.
+The Windows CPU smoke test loaded a synthetic safetensors checkpoint.
+Full versus chunked prefill matched all five top IDs and 15 probe logits
+within 6.1e-8. An over-budget chunk was rejected.
+
+The retained Windows CPU probe also loaded a synthetic BF16 safetensors
+checkpoint and ran in F32. All 95 logits matched exactly against an F32
+checkpoint made by widening the same BF16 values. Chunked BF16-input
+execution retained all five top IDs and stayed within 6.1e-8 of one-shot
+prefill. [Storage conversion receipt](D:/Compact_Evidence/candle/runs/lfm3-reference-e7200cd9/bf16-storage-smoke/summary.json).
+
+The same probe parsed and validated the released standalone config after its
+size and SHA-256 matched the pinned source record. An oversized chunk was
+rejected before weight access. [Config preflight receipt](D:/Compact_Evidence/candle/runs/lfm3-reference-e7200cd9/standalone-config-smoke.json).
+
+The published standalone Python implementation ran offline on the same tiny
+BF16 fixture in F32. All five top IDs matched in both lanes. Across 95
+logits per lane, maximum absolute error was `2.24e-7` for one-shot prefill
+and `1.79e-7` for cached chunks of 2, 2 and 1. The actual standalone
+checkpoint remains to be qualified on Windows CPU and RTX 4090.
+[Reference replay](D:/Compact_Evidence/candle/runs/lfm3-reference-e7200cd9/tiny-replay-result.log).
+
+The parameterized offline CPU reference probe reads BF16 safetensors one
+tensor at a time into the F32 model. It takes a frozen case and emits one
+JSON report compatible with the Candle comparator. With the tiny fixture
+and cached chunks it matched five top IDs and 95 logits within `1.76e-7`.
+The report was checked with `tools/lfm3/compare_probes.py`.
+[Reference probe](D:/Compact_Evidence/candle/runs/lfm3-reference-e7200cd9/reference_probe.py).
+[Comparison receipt](D:/Compact_Evidence/candle/runs/lfm3-reference-e7200cd9/reference-probe-smoke/comparison.json).
+
+The Candle text probe releases its source tensor map after model
+construction and device synchronization, before prefill. This shortens the
+lifetime of the BF16 source tensors but retains the construction-time peak.
+A fresh locked/offline Windows build matched the same five top IDs and all
+95 synthetic logits within `1.76e-7` of the pinned CPU reference.
+[Rebuilt probe comparison](D:/Compact_Evidence/candle/runs/lfm3-reference-e7200cd9/reference-probe-smoke/comparison-release-map.json).
+
+Locked, offline native Windows CUDA check and build passed for `lfm3-text`.
+The linker emitted `LNK4098` for `LIBCMT`. The RTX 4090 tiny BF16 fixture
+matched all five top IDs and 95 F32 logits against the pinned CPU reference
+within `2.21e-7`. No probe process remained. The tested binary SHA-256 was
+`1215e8935dedefc71f95751835668bb9fca2b584731c0cdb93ef866be57194d5`.
+[CUDA fixture comparison](D:/Compact_Evidence/candle/runs/lfm3-reference-e7200cd9/reference-probe-smoke/comparison-cuda.json).
+
+The released standalone tokenizer was size- and SHA-256-verified. The inert
+case inventory freezes a 33-token prompt and a 354-token prompt that crosses
+the 256-token sliding window, with 11 probe columns per position. Both
+candidate devices use the same IDs and probe columns, 16-token chunks and
+a 384-token context. The sealed packet fixed the absolute logit tolerance
+at `0.001`. The tokenizer exposes 125,033 token IDs
+within the checkpoint's 128,000 embedding rows. All four case files passed
+the comparator's schema and token bounds checks.
+[Frozen case inventory](D:/Compact_Evidence/candle/runs/lfm3-reference-e7200cd9/standalone-frozen-cases/inventory.json).
+
+The inert standalone qualification draft binds the tested CUDA-enabled
+probe, pinned reference sources, launch/preflight tools, comparator and four
+case files. It specifies six serial model invocations and four comparisons
+with one attempt and no retries. The exact checkpoint is now present on D:.
+Its full SHA-256, size and safetensors header matched the pinned records.
+The checkpoint binding includes the runtime inventory and the six verified
+extractor commands. The review packet is sealed and inert. It requires the
+exact owner grant, whole-checkpoint re-verification and fresh quiet/resource
+admission before execution. Admission floors are 24 GiB available physical
+memory and commit headroom, plus 14 GiB free dedicated memory for RTX 4090
+stages. They give margin over the 9.66 GiB of simultaneous BF16 and F32
+parameter storage during Candle load. Production peaks remain unmeasured.
+Acceptance requires exact top IDs and a fixed `0.001` absolute error ceiling
+on the probed logits. No production run occurred.
+[Qualification draft](D:/Compact_Evidence/candle/runs/lfm3-reference-e7200cd9/standalone-production-draft.json).
+[Checkpoint binding](D:/Compact_Evidence/candle/runs/lfm3-reference-e7200cd9/standalone-checkpoint-binding.json).
+[Inert qualification packet](D:/Compact_Evidence/candle/runs/lfm3-reference-e7200cd9/standalone-production-packet.json)
+SHA-256 `f243359f37bc3b58d0157386586897eaeeb3792f9a7c0a99b013af94d149eb06`.
+The prior packet remains preserved. The [snapshot receipt](D:/Compact_Evidence/candle/runs/lfm3-standalone-published-snapshot-20261115/summary.json)
+identifies the superseded inert packet bound to the clean MoE/LFM3 snapshot.
+The read-only verifier checked the full checkpoint, 24 draft bindings,
+3,457 runtime files, extractor identity, canonical HEAD and absence of
+the production output directory. It rejected an incorrect packet digest.
+[Verifier](D:/Compact_Evidence/candle/runs/lfm3-reference-e7200cd9/verify_standalone_packet.py).
+[Verification receipt](D:/Compact_Evidence/candle/runs/lfm3-reference-e7200cd9/standalone-packet-verification.json).
+
+The packet controller defaults to read-only verification and left the
+production output path absent in that mode. Its held execution path applies
+the per-stage quiet and resource gates, aggregate deadline, bounded launcher,
+GPU sampling, report extraction and stop-on-failure comparisons. The
+controller's production execution path has not run.
+[Controller](D:/Compact_Evidence/candle/runs/lfm3-reference-e7200cd9/invoke_standalone_packet.ps1)
+SHA-256 `422d18b312f7cb42a006371913679672fcf8cdca77c155be63a57f1957371586`.
+The same controller bytes passed a separate three-stage synthetic packet
+on the reference CPU, Candle CPU and RTX 4090. It captured a GPU memory
+sample, recorded a passing terminal receipt, and rejected reuse of the
+consumed fixture packet. The production output path remained absent.
+[Controller fixture receipt](D:/Compact_Evidence/candle/runs/lfm3-reference-e7200cd9/controller-tiny-smoke/results/terminal.json).
+
+The reference runtime inventory binds the Python executable, the isolated
+wheel files, the extracted Transformers source tree, and version and
+`RECORD` identities for nine Python distributions. Base package `RECORD`
+hashes identify their installed manifests. The inventory records individual
+file hashes for the isolated wheels and Transformers tree.
+[Runtime inventory](D:/Compact_Evidence/candle/runs/lfm3-reference-e7200cd9/standalone-reference-runtime.json).
+
+The Windows Job launcher ran both CPU probes against the tiny BF16 fixture.
+The extractor verified the combined-log hash, successful job exit and PID
+cleanup before validating and writing each report. The comparator matched
+five top IDs and 95 logits within `1.76e-7`. The extractor rejected duplicate
+reports and a receipt without confirmed PID cleanup.
+[Extractor](D:/Compact_Evidence/candle/runs/lfm3-reference-e7200cd9/extract_bounded_report.py).
+[Bounded comparison](D:/Compact_Evidence/candle/runs/lfm3-reference-e7200cd9/bounded-report-smoke/comparison.json).
+
+The same Windows Job launcher and extractor passed the RTX 4090 tiny
+fixture with the packet-bound executable. The job exited and its PID was
+absent after cleanup. All five top IDs matched the bounded CPU reference,
+with a maximum absolute difference of `2.21e-7` across 95 logits.
+[Bounded CUDA comparison](D:/Compact_Evidence/candle/runs/lfm3-reference-e7200cd9/bounded-cuda-smoke/comparison.json).
+
+Use `tools/lfm3/compare_probes.py --case CASE --reference REF --candidate GOT`
+for frozen report comparison. The case fixes `vocab_size`, `context`,
+ordered `tokens` and `probes`, `max_abs`, and each side's `device` and
+`chunk`. Each report must match the runner's F32 JSON fields. The
+comparator requires exact top IDs, checks every selected logit, and reports
+max absolute and RMS differences with the three input hashes.
+The retained Transformers 5.12.1 tree cannot import the pinned LFM3 module
+because it lacks `use_kernel_func_from_hub_with_fallback`.
 
 ## 2026-10-29: five-record catalog-closure delivery
 

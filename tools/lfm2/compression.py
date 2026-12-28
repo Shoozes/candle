@@ -377,6 +377,9 @@ def summarize(root, parity_path, output=None):
     tokens = tokenizer(dense_dir)
     template = (dense_dir / "chat_template.jinja").read_text(encoding="utf-8")
     require(set(freeze["splits"]) == set(CASES), "expected development and final study inputs")
+    for split, cases in CASES.items():
+        require(freeze["splits"][split]["cases"] == [list(case) for case in cases],
+                f"{split} case definitions differ from the canonical study")
     receipt = {"grading": "lfm25-compression-paired-eos.v3", "freeze": identity(root / "freeze.json"), "q8_parity": identity(parity_path),
                "q8_parity_passed": q8_parity["passed"], "splits": {}}
     for split, inputs in freeze["splits"].items():

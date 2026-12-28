@@ -121,44 +121,14 @@ pub struct Lfm2Config {
 }
 ```
 
-The normalized calculation should be centralized:
+The checked normalization lives in
+[the LFM2 configuration implementation](../../candle-transformers/src/models/lfm2/config.rs).
+The explicit width takes precedence over the fallback. The implementation
+validates scaling, rejects empty dimensions and checks the final rounding.
 
-```rust
-fn effective_ffn_dim(cfg: &Lfm2Config) -> Result<usize> {
-    let mut dim = cfg
-        .block_ff_dim
-        .or(cfg.intermediate_size)
-        .unwrap_or(
-            cfg.hidden_size
-                .checked_mul(4)
-                .ok_or_else(|| Error::Msg("LFM2 FFN size overflow".into()))?,
-        );
-
-    if cfg.block_auto_adjust_ff_dim {
-        dim = dim
-            .checked_mul(2)
-            .ok_or_else(|| Error::Msg("LFM2 FFN size overflow".into()))?
-            / 3;
-
-        dim = (cfg.block_ffn_dim_multiplier * dim as f64) as usize;
-
-        if cfg.block_multiple_of == 0 {
-            candle::bail!("block_multiple_of cannot be zero");
-        }
-
-        dim = dim.div_ceil(cfg.block_multiple_of) * cfg.block_multiple_of;
-    }
-
-    Ok(dim)
-}
-```
-
-Required tests:
-
-```rust
-assert_eq!(effective_ffn_dim(&lfm25_vl_450m_cfg)?, 4608);
-assert_eq!(effective_ffn_dim(&lfm25_vl_16b_cfg)?, 8192);
-```
+The [LFM2 configuration tests](../../candle-transformers/src/models/lfm2.rs)
+exercise explicit-width precedence, legacy fallback and the official
+450M and 1.6B widths of 4608 and 8192.
 
 ### Constructor root problem
 
@@ -1878,11 +1848,21 @@ The implementation is complete when all of the following are true:
 * No model dimensions, tile counts, projector widths, or token counts are hardcoded to one checkpoint.
 * Malformed images and model files return controlled errors rather than panics.
 
-## TL;DR
+## Implementation sequence
 
-We should not bolt an MLP onto Candle’s current LFM2 implementation. First repair dense LFM2 configuration and add `forward_embeds`; then add a separate SigLIP2 NaFlex model, exact processor, factor-2 pixel-unshuffle projector, and placeholder-span prefill path. Prove native safetensors parity on the 450M checkpoint first, because it exposes Candle’s current FFN-width bug. After that, add quantized GGUF text plus split mmproj, then direct llama.cpp-compatible GGUF mmproj loading and finally quantized vision execution. mistral.rs is the best Rust donor, Transformers is the numerical oracle, and llama.cpp is the GGUF and parity reference.
+The overlay starts with normalized dense LFM2 configuration and
+`forward_embeds`, followed by SigLIP2 NaFlex, the processor, the factor-2
+pixel-unshuffle projector, and placeholder-span prefill. Native safetensors
+parity on the 450M checkpoint precedes quantized GGUF text with split mmproj,
+direct GGUF mmproj loading, and quantized vision execution. Transformers
+remains the numerical oracle and llama.cpp the GGUF parity reference. See
+[the current status](STATUS.md) for completed and remaining gates.
 
 [1]: https://huggingface.co/LiquidAI/LFM2.5-VL-450M/blob/main/config.json "config.json · LiquidAI/LFM2.5-VL-450M at main"
 [2]: https://huggingface.co/LiquidAI/LFM2.5-VL-450M/blob/main/processor_config.json "processor_config.json · LiquidAI/LFM2.5-VL-450M at main"
 [3]: https://huggingface.co/LiquidAI/LFM2.5-VL-450M?utm_source=chatgpt.com "LiquidAI/LFM2.5-VL-450M · Hugging Face"
 [4]: https://huggingface.co/LiquidAI/LFM2.5-VL-1.6B?utm_source=chatgpt.com "LiquidAI/LFM2.5-VL-1.6B · Hugging Face"
+
+---
+AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=link the checked FFN implementation and clarify the phase sequence
+AI-edited: 2026-12-10 | agent=Codex/root | task=work | change=link executable FFN width coverage

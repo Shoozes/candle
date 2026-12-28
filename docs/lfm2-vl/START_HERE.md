@@ -50,6 +50,9 @@ or activate them. Native Windows/MSVC remains primary; WSL2 is secondary,
 with missing offline dependencies reported rather than fetched.
 
 
+Use the [support matrix and development checks](MAINTAINED_MODELS.md#current-fork-support)
+for the seven current overlays. The frozen release covers five.
+
 ## One-Task Contract
 
 Before editing, state:

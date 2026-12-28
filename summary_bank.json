@@ -338,10 +338,11 @@
       ]
     },
     "fork_compatibility": {
-      "description": "Retained upstream ug APIs, onig selection, and exact fork-delta ownership.",
+      "description": "Retained upstream ug APIs, onig selection, SNAC window admission and fork ownership.",
       "status": "active",
       "paths": [
         "docs/fork-compat/MOD_MANIFEST.md",
+        "candle-transformers/src/models/snac.rs",
         "docs/lfm2-vl/UPSTREAM_SYNC.md",
         "docs/FORK_OVERLAYS.md",
         "scripts/verify-fork-overlays.sh",
@@ -898,7 +899,6 @@
       "description": "Post-release slices for externally reachable model or ONNX branches that still panic through todo! instead of implementing the contract or returning a controlled error.",
       "status": "active",
       "paths": [
-        "candle-transformers/src/models/snac.rs",
         "candle-transformers/src/models/segment_anything/image_encoder.rs",
         "candle-transformers/src/models/debertav2.rs",
         "candle-onnx/src/eval.rs",
@@ -1007,6 +1007,7 @@
       "paths": [
         "summary_bank.json",
         "scripts/lfm2-vl/verify-summary-bank.ps1",
+        "scripts/lfm2-vl/test-summary-bank.ps1",
         "scripts/lfm2-vl/replay-context-delivery.py",
         "docs/lfm2-vl/START_HERE.md",
         "docs/lfm2-vl/STATUS.md",
@@ -1227,13 +1228,16 @@
       ]
     },
     "feature__lfm2_moe_cuda_fast_mmq": {
-      "description": "Fast MMQ dispatch, Q4_K DS4 activation metadata, and the CUDA instantiation used in the shared-input replay. Read docs/lfm2-moe/HISTORY.md for evidence.",
+      "description": "CUDA MMQ and MMVQ dispatch, activation encoding, Q4_K DS4 and Q8_0 D4 kernels. Read feature__lfm2_moe_cpu_schedules for ShortConv dispatch and workflow__lfm2_moe_qad_q2_cuda for qualification.",
       "status": "active",
       "paths": [
         "candle-core/src/quantized/fast_mmq.rs",
+        "candle-core/src/quantized/fast_mmvq.rs",
         "candle-kernels/src/ffi.rs",
         "candle-kernels/src/mmq_gguf/mmq_quantize.cu",
-        "candle-kernels/src/mmq_gguf/mmq_instance_q4_k.cu"
+        "candle-kernels/src/mmq_gguf/mmq_instance_q4_k.cu",
+        "candle-kernels/src/mmq_gguf/mmq_instance_q8_0.cu",
+        "candle-kernels/src/mmvq_gguf.cu"
       ]
     },
     "workflow__lfm2_moe_qualification": {
@@ -1254,7 +1258,7 @@
       ]
     },
     "workflow__lfm2_moe_qad_q2_cuda": {
-      "description": "QAD-Q2 ShortConv build capture and packet provenance, retained CPU comparator, exact worker admission, arithmetic-first Windows Jobs, VRAM sampling and model-free tests. Load feature__lfm2_text for the shared mixer.",
+      "description": "QAD-Q2 CUDA packet and build execution audit, exact Windows admission and arithmetic-first grading. Includes the retained CPU comparator, reset and native admission tests.",
       "status": "active",
       "paths": [
         "docs/lfm2-moe/QUALIFICATION.md",
@@ -1262,9 +1266,9 @@
         "tools/lfm2_moe/q2_cpu.py",
         "tools/lfm2_moe/q2_cuda.py",
         "tools/lfm2_moe/test_q2_cuda.py",
+        "tools/lfm2_moe/verify_q2_cuda_build.py",
         "tools/lfm2_moe/q2_cuda_build_owner.patch",
         "tools/lfm2_moe/test_verify_q2_cuda_build.py",
-        "tools/lfm2_moe/verify_q2_cuda_build.py",
         "scripts/lfm2-vl/q2-cuda-job.ps1",
         "scripts/lfm2-vl/q2_cuda_sequence.py",
         "scripts/lfm2-vl/q2_cuda_windows.py",

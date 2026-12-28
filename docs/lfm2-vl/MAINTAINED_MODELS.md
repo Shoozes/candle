@@ -1,4 +1,79 @@
-# Maintained-model implementation, 2026-10-12
+# Maintained model support
+
+## Current fork support
+
+The [live registry](../FORK_OVERLAYS.md) has seven source overlays. The
+[frozen 0.2.0 contract](../releases/CANDLE_OVERLAYS_MVP_0.2.0.md) covers five
+at source `9a7c65c2`. Its inventory, evidence and release assets keep their
+original identities.
+
+| Capability | Weight storage and execution | Tested boundary and evidence | Support |
+| --- | --- | --- | --- |
+| LFM2.5-VL / MMProj | Native safetensors, hybrid and compatible GGUF load paths; Windows CPU first with scoped CUDA proof | The [VL parity ledger](PARITY.md) binds model, tensor, processor, context and backend claims. Native 3B and official 400M Q8 production proof have separate open gates. | Maintain the proven loader, processing and forward contracts. |
+| LFM2 d1 text-only | Quantized GGUF with explicit Q8Rows or default DenseF32 embedding lookup; F32 lookup on Windows CPU/CUDA | Source `7568791a` t01 uses 4,096-token admission and source-bound logit/decision parity. [Loading contract and receipts](D1_LOADING.md). | Maintain the typed finite-choice and usage API. Broader adviser usefulness stays unqualified. |
+| Finite LFM3-Audio | Native CPU F32 TTS/ASR and LiquidCodec | Source `87e13046` covered the finite cache/depth, codec and speech cases. WAV padding repair published at `a213f04f`. [Audio scope and receipts](../lfm3-audio/STATUS.md#finite-cpu-f32-audio). | Maintain the proven finite supplier slice. Consumer lifecycle proof stays with its owners. |
+| Standalone LFM3-1.7B | BF16 safetensors, F32 execution on Windows CPU and RTX 4090 | 33- and 354-token cases, 256-token window crossed, context 384, chunk 16. Six runs, four comparisons, exact top IDs, selected error at most 0.001, clean Job release. [Checkpoint and binary identity](../lfm3-audio/STATUS.md#standalone-lfm3-17b-qualification). | Locally qualified for this frozen scope. GGUF, lower precision and other checkpoints remain outside it. |
+| LFM2-MoE | Native safetensors fixtures and mixed Q4_K/Q6_K GGUF with F32 execution | One Candle executable matched pinned CPU at all 32 frozen Unicode and arithmetic positions across Windows CPU and RTX 4090. Sampled logit deltas were finite, and all four candidate Jobs released. [Qualification status](../lfm2-moe/STATUS.md). | Candle published the supplier at `d510ec92`. Edge passed isolated CLI/API qualification on both devices and owns the remaining pin and lock adoption. [Owning queue](../lfm2-moe/TODO.md#remaining-gates-in-order). |
+| Qwen3.5 GGUF | Q8_0/F32 text | [Source-bound compatibility evidence](../qwen35/MOD_MANIFEST.md) scopes CPU proof and CUDA quantization. | Maintain the proven compatibility surface; broader production and performance remain separate. |
+| Qwen3.8-27B GGUF | Pinned Q4_K_M text and BF16 image pair | [Published vision qualification](../qwen35/VISION.md#published-runtime-qualification) covers Windows CPU and the RTX 4090 decoder with the host encoder. | Preserve the exact artifact and source binding for any delivery. |
+| LiquidAI d1-2B | Native Windows CPU and RTX 4090 decision scoring, including an opt-in BF16 path | [Development and held-out results](../lfm3-audio/STATUS.md#d1-2b-text-decision-qualification). | Experimental. Autonomous decisions and training remain on hold. |
+| Qwen4-35B-A3B text | BF16 CPU and bounded GGUF CPU/CUDA profiles | [Exact profile limits and measurements](../qwen4/STATUS.md#current-boundary). | [Formal timing qualification](../qwen4/TODO.md) requires independent evidence of CUDA copy execution. Shared-desktop runs are diagnostic. |
+| GPT-OSS | Packed quantized CPU/CUDA | [Source-bound short parity and 2,080-token capacity proof](../gpt-oss/MOD_MANIFEST.md). | Experimental. Long-context, coding and consumer routing need their own gates. |
+
+The compatibility and diffusion overlays maintain the existing ug, onig, ZIP
+and SDXL contracts scoped by their [registered manifests](../FORK_OVERLAYS.md).
+Preserve documented public Rust APIs, CLI behavior, loader defaults and formats
+within supported slices. Use a focused regression for a compatibility or security
+backport and record its affected source, scope and native evidence. A backport
+uses an explicitly selected forward commit on the intended line and the guarded
+publication gate. Published tags and their assets remain fixed. There is no
+separate LTS branch, support period, or automatic consumer adoption in this contract.
+
+### Evidence lookup
+
+Owners retain receipts under their configured `Compact_Evidence/candle/runs`
+root. The run name and SHA-256 identify the same receipt when the local drive
+letter differs.
+
+| Result | Run and receipt | SHA-256 |
+| --- | --- | --- |
+| LFM3 frozen qualification | `lfm3-standalone-resource-gated-20261117/terminal-audit.json` | `6115f8647a996277e0570e709d7ae2ffd41a31d8c7868262073e97b16c05afe6` |
+| MoE frozen Candle CPU and RTX 4090 qualification | `lfm2-moe-arithmetic-mixture-ablation-20261118-remaining/qualification-audit.json` | `b6352c96c78767d0ca5f7195636bd5ee901b83ce3b83bb6128b3027845846e38` |
+| Predecessor MoE arithmetic result | `lfm2-moe-layer2-sigmoid-cuda-20261118/production-verified/terminal-audit.json` | `0f1354958d2d39d88124cbd230624480d2d786bf72a283165971f41a195319e5` |
+| Predecessor MoE Unicode result | `lfm2-moe-sigmoid-unicode-ram34-commit36-20261118/terminal-audit.json` | `57d1560e04d7af139e26c49be34932fd2507719b3903853d735f01e27005794e` |
+| Layer-2 MoE Q/K/V replay | `lfm2-moe-layer2-qkv-dropin-20261118/summary.json` | `18c042ae5af9f6227645f593f23607e4d2fa6d0511d00dc1e8841c35f62dadd3` |
+
+### Focused native Windows development checks
+
+Use PowerShell 7 and MSVC. Rust commands use `--locked --offline -j 2` during
+focused work. Run `git diff --check` for each batch.
+
+- Documentation and routes. Check changed links and current source/evidence
+  references. Run `pwsh -NoProfile -File scripts/lfm2-vl/verify-summary-bank.ps1`
+  when routes change. Run the overlay union when registered paths or ownership change.
+- MoE. Run `cargo test --locked --offline -j 2 -p candle-transformers --lib lfm2_moe`
+  and `cargo check --locked --offline -j 2 -p candle-examples --example lfm2-moe`.
+  Repeat the touched GPU tests and example with `--features cuda` for CUDA changes.
+  Run `python -B -m unittest discover -s tools/lfm2_moe -p test_compare_probes.py`
+  for comparison logic. Use the [frozen protocol](../lfm2-moe/QUALIFICATION.md)
+  for any separately granted production run.
+- LFM3. Run `cargo test --locked --offline -j 2 -p candle-transformers --lib lfm3`
+  and `cargo check --locked --offline -j 2 -p candle-examples --example lfm3-text --example lfm3-audio`.
+  For CUDA changes, include the CUDA flavor. Run
+  `python -B tools/lfm3/compare_probes.py --case CASE --reference REFERENCE --candidate CANDIDATE`
+  on the retained relevant probe outputs.
+- D1. Run `cargo test --locked --offline -j 2 -p candle-examples --example lfm2-d1`,
+  then the [loading-contract checks](D1_LOADING.md) for affected text loading,
+  logits or admission.
+- Shared tensors or operators. Read [shared hunk ownership](../FORK_OVERLAYS.md),
+  run the backend-specific operator checks, every affected owner's focused checks,
+  and `bash scripts/verify-fork-overlays.sh`. Inventory success proves ownership;
+  each selected behavior still needs its own test.
+
+At source publication, `.tools/gitpush.ps1` runs the no-argument
+`.tools/verify-before-push.ps1` gate on reviewed clean `main`.
+
+## Historical implementation and parity, 2026-10-12
 
 These are retained October 12 implementation/parity records. GenEye pin and
 pending-work statements below describe that historical cohort. Current GenEye
@@ -252,3 +327,7 @@ fetch or hosted substitute was used. Native Windows/MSVC is the primary lane.
 
 ---
 AI-edited: 2026-10-25 | agent=Codex/root | task=review-recheck-cleanup | change=label retained maintained-model records and route current consumer proof
+
+---
+AI-edited: 2026-11-18 | agent=Codex/root | task=portfolio-dropin | change=document scope and focused development checks
+AI-edited: 2026-11-18 | agent=Codex/root | task=moe-candle-qualification | change=put the passing frozen Candle result in the maintained matrix

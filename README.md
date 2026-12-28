@@ -24,6 +24,8 @@ remaining work live in [`STATUS.md`](./docs/lfm2-vl/STATUS.md) and
 [`TODO.md`](./docs/lfm2-vl/TODO.md). The pinned upstream integration and retained
 ug/onig compatibility are documented in [`UPSTREAM_SYNC.md`](./docs/lfm2-vl/UPSTREAM_SYNC.md).
 Experimental GPT-OSS acceptance remains independently source-bound.
+See the [current support matrix](./docs/lfm2-vl/MAINTAINED_MODELS.md#current-fork-support)
+for verified profiles and remaining qualification gates.
 CPU quantized execution can be scoped to automatic, generic tiled or generic
 row-wise scheduling; see the [API and example options](./docs/lfm2-vl/UPSTREAM_SYNC.md).
 Model weights, caches, runtime evidence, and downloads are

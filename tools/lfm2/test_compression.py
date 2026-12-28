@@ -390,29 +390,48 @@ class CompressionReplayTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "BF16 weights differ"):
                     compression.check_assets(baseline, root)
 
-    def test_scoring_rejects_changed_gold_before_reading_jobs(self):
+    def check_case_admission(self, change, error, message):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "chat_template.jinja").write_text("template", encoding="utf-8")
             for name in ("baseline.json", "parity.json"):
                 compression.write(root / name, {"passed": True})
-            study_path = root / "development.json"
-            prior = [["extract", "extract", "Read 17", "17"]]
-            compression.write(study_path, compression.make_study(ByteTokens(), "template", prior))
+            canonical = {"development": [("extract-shelf", "extract", "Shelf D17", "D17")], "final": []}
             artifacts = {"q8": {"path": str(root / "q8.gguf")}}
+            splits = {}
+            for split, cases in canonical.items():
+                definitions = [list(case) for case in cases]
+                if split == "development" and change in ("prompt", "gold"):
+                    definitions[0][2 if change == "prompt" else 3] += " altered"
+                study = compression.make_study(ByteTokens(), "template", definitions)
+                if split == "development" and change == "tokens":
+                    study["cases"][0]["target_ids"][0] += 1
+                study_path = root / f"{split}.json"
+                compression.write(study_path, study)
+                splits[split] = {"study": compression.identity(study_path), "cases": definitions}
             compression.write(root / "freeze.json", {
-                "baseline": compression.identity(root / "baseline.json"), "artifacts": artifacts,
-                "splits": {"development": {"study": compression.identity(study_path),
-                                           "cases": [["extract", "extract", "Read 17", "99"]]},
-                           "final": {}},
+                "baseline": compression.identity(root / "baseline.json"), "artifacts": artifacts, "splits": splits,
             })
-            dense = {"config.json": {"path": str(root / "config.json")}}
+            dense = {"config.json": {"path": str(root / "config.json")},
+                     "model.safetensors": {"path": str(root / "model.safetensors")}}
             with (patch.object(compression, "check_assets", return_value=(dense, artifacts)),
                   patch.object(compression, "tokenizer", return_value=ByteTokens()),
-                  patch.object(compression, "checked_job") as checked_job):
-                with self.assertRaisesRegex(ValueError, "gold answers differ from frozen study tokens"):
+                  patch.object(compression, "CASES", canonical),
+                  patch.object(compression, "checked_job", side_effect=RuntimeError("reached Job intake")) as checked_job):
+                with self.assertRaisesRegex(error, message):
                     compression.summarize(root, root / "parity.json")
-                checked_job.assert_not_called()
+                self.assertEqual(checked_job.call_count, int(change is None))
+
+    def test_scoring_rejects_resealed_prompt_or_gold_before_reading_jobs(self):
+        for change in ("prompt", "gold"):
+            with self.subTest(change=change):
+                self.check_case_admission(change, ValueError, "case definitions differ from the canonical study")
+
+    def test_scoring_rejects_resealed_tokens_with_canonical_definitions(self):
+        self.check_case_admission("tokens", ValueError, "differ from frozen study tokens")
+
+    def test_scoring_accepts_unchanged_canonical_case_definitions(self):
+        self.check_case_admission(None, RuntimeError, "reached Job intake")
 
     def test_sorting_receipt_keys_preserves_the_frozen_tool_token_order(self):
         cases = [["clock", "tool", "Time in Lima?", {"tool": "time", "city": "Lima"}]]

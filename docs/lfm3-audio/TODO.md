@@ -54,7 +54,7 @@ The raw bundle and unchanged GGUF passed the frozen Windows CPU comparison.
   Candle's [paired export and native replay](TERNARY.md#check-a-recovery-checkpoint-exchange)
   passed with the local fixture. GenUni owns the scale-only fit and checkpoint
   reload. The producer return needs the synthetic parent digest, checkpoint
-  digest, source and configuration identities, reload and terminal receipts,
+  digest, source and configuration identities, a fresh-process reload receipt, terminal receipts,
   and two independently written raw PTQ1_0 payloads.
   Check the submitted bytes with `verify-scale-recovery-fixture` and inspect
   the producer receipt. Done when the receipt shows restored step `1` at

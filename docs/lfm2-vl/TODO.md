@@ -17,6 +17,10 @@ were verified. Completed release proof is in
 ### Separate follow-up — LFM2.5-24B-A2B QAD qualification
 
 1. **Find the first remaining connected CUDA arithmetic divergence.**
+   Verify the exact observer and worker-classifier identities against intake
+   `08d413e7` before admission. That intake binds different Windows helper
+   bytes from the published tree. Preserve the original evidence. If the
+   identities differ, prepare and review a successor before any dispatch.
    [Packet `547e7d5c`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-layer0-connected-cuda-20261203/attempt-02/independent-arithmetic-readback.json)
    passed exact reset but differed from CPU `d9816038` at forced position
    2 and exceeded both logit limits. The position-0 prefill error was
@@ -28,7 +32,7 @@ were verified. Completed release proof is in
    exactly. Its 56 tensors are the bound CPU reference. The bounded CUDA observer
    preserves logits and cache on the
    [tiny native fixture](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-observer-20261203/fixture-terminal.json).
-   After approval and fresh admission for `08d413e7`, run the bounded
+   After approval and fresh admission for the exact plan, run the bounded
    two-layer trace and require its position-0 probes to reproduce the
    retained CUDA result.
    Done when the paired trace reports the first differing tensor, or
@@ -40,8 +44,7 @@ were verified. Completed release proof is in
    and `fa4f3f94` are consumed.
    The [sealed intake `08d413e7`](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-observer-20261203/cuda-prefill-intake.json)
    remains unused. The [R27 observation](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-observer-20261203/trace-admission-observation-20261204T013620588969Z.json)
-   passed the observation gate. The launch still needs exact approval
-   and fresh admission.
+   passed the observation gate. The observation supplies no current launch authority.
    The [admission preparer](D:/Compact_Evidence/candle/runs/lfm25-24b-qad-q2-prefill-observer-20261203/prepare-cuda-trace-admission.py)
    defaults to observation only. Use the exact grant and fresh census
    to prepare an expiring approval under the existing limits.
@@ -137,107 +140,16 @@ additional checkpoints or formats follow separate scope decisions.
 
 ### Separate batch — Qwen4 runtime follow-ups
 
-The [Qwen4 queue](../qwen4/TODO.md) owns the next resident CUDA timing
-batch, KV quality and remaining platform gates. The
-[Qwen4 status](../qwen4/STATUS.md) owns completed proof.
+The [Qwen4 queue](../qwen4/TODO.md) owns independent copy execution timing
+and the three-launch LTS gate. Keep the [shared-desktop diagnostics](../qwen4/STATUS.md#current-boundary)
+separate from formal timing. KV quality and platform checks follow in that queue.
 
-The selected implementation is [LFM2-MoE](../lfm2-moe/TODO.md): native and GGUF
-support, CPU/CUDA fixture proof and an opt-in Edge adapter. Its independent queue
-owns the complete accepted plan and held production/publication steps.
-The first packet consumed its attempt. The paired trace found the first CPU
-drift at layer-0 RMSNorm and five Q8_K half-tie byte differences on common real
-inputs. The CPU diagnostic validated the controls and three variants. The
-combined variant brought the first projection close to the reference, while
-sampled prefill drift increased and position 2 still differed. The paired
-layer-0 trace localized the largest early increase to the dense FFN down
-projection. The replay isolated incoming SwiGLU drift crossing a rounding
-threshold. The SwiGLU replay isolated the FFN up operand, and the matched
-up replay measured both dot-kernel and input-scale effects. The FFN RMSNorm
-replay isolated the latter to the incoming ShortConv residual. The matched
-output replay reproduced the mixer outputs and attributed the peak row-16 gap
-to the input. The crossed replay measured a larger effect from the convolution.
-The shared-input convolution replay attributed the larger channel-306 shift
-to incoming `B × X`. The input-projection replay isolated the dot kernels
-on identical Q8_K operands. The matched-dot trace located the first F32
-differences in block 0. The isolated candidate recovered the reference
-witnesses and matched all 37 projection rows, including the final GEMV row.
-The mixer replay matched `B × X` and found the first remaining difference
-in convolution. The tap replay reproduced both F32 accumulation orders
-and the row-16 gate. The isolated output projection matched every value
-on the reference gate. The composed replay matched through layer-0 FFN
-normalization and recovered all seven row-16 Q8_K scales. The matched-input
-FFN up replay matched the full reference projection. The corrected-input
-SwiGLU replay recovered the rounding witness. Reference SiLU recovered
-all remaining Q8_K scales. The offline FFN down trace matched both native
-witness values and isolated the first difference to block 0's F32
-contribution. The isolated replay matched the full reference projection.
-The offline F32 residual addition matched all 37 rows of the reference
-layer-0 output. The isolated Candle replay matched every checked
-layer-0 stage from the frozen IDs. The full-model CPU prefill matched
-the final-position top token with measured logit drift. Layer-1 packet
-`8060130a` consumed its native attempt at the weighted RMSNorm mismatch.
-One composed offline replay matched every layer-1 checkpoint through
-`l_out-1`. Layer-2 CPU packet `623dc38e` is consumed with zero dispatches.
-Successor `0e236955` consumed its CPU attempt at the first query projection
-mismatch after exact entry and RMSNorm. An offline replay isolated the
-query difference to F32 accumulation. The isolated GEMM/GEMV replays matched
-all 37 query and key rows bit for bit. The offline attention output
-projection matched pre-dot Q8_K and all mixer values. The post-mixer
-residual and weighted FFN RMSNorm replay matched all normalized values.
-The [MoE queue](../lfm2-moe/TODO.md) records the exact expert projections
-and the verified sparse merge. The paired replay explained both raw F32
-Q·K score differences at token 1, head 0. The downstream replay matched
-the channel-0 attention witness with common scores. The connected CPU
-attempt passed through Q/K RoPE and stopped at token 1, head 0, channel 1.
-That value matches with shared scores. The full downstream replay stopped
-at channel 8, where fused and separate accumulation reproduce both output
-bits. The full reduction passed with identical probabilities and frozen V.
-The paired mixer replay reproduced the token-1 difference by changing
-the shared attention input. The paired FFN RMSNorm replay matched all
-37 rows on each shared residual in both engines. The
-connected attempt `e73f4816` passed the bound RMSNorm comparison and
-stopped at the first differing router logit. A shared-input replay
-reproduced both router controls in both engines. The
-connected packet `a21893d2` passed the router controls and stopped at
-the first sigmoid probability mismatch. The paired replay reproduced
-both controls. Connected attempt `05899599` passed the sigmoid stage and
-stopped at the first expert selection-score difference. The paired bias
-replay reproduced both controls. The offline gather matched both controls.
-Connected packet `f7a9f73f` passed through normalized weights and stopped
-at expert 37's gate projection. Both engines reproduced all 35 groups on
-both inputs. Connected packet `f007a0a9` passed the gate and stopped at
-expert 37's up projection. The offline up replay matched both full controls.
-The connected and maintained layer-2 investigations are complete.
-[MoE HISTORY](../lfm2-moe/HISTORY.md) holds the completed diagnostics. The
-[MoE queue](../lfm2-moe/TODO.md#remaining-gates-in-order) owns the retained
-CPU Unicode failure from consumed production packet `88c5952f`. Production
-replays, package builds and consumer adoption require separate authorization.
+### Other consumer gates
 
-The latest upstream sync is published at `9b5d9166`, including merge
-`cf8e9fe6` from Hugging Face Candle `9c1fcffa`.
-[Integration](UPSTREAM_SYNC.md#current-integration--2026-11-29) and the
-[confirmed publication receipt](D:/Compact_Evidence/candle/runs/upstream-sync-publish-20261129-9b5d9166/native-checkout/closeout-publication.json)
-record the delivery. No further upstream implementation or publication
-batch is selected. STATUS retains the earlier owned-cleanup receipt.
-Metal runtime remains unverified on Windows. Model runs, package
-builds, installation, activation and consumer adoption remain separately held.
-
-The separately selected [LFM3-Audio implementation](../lfm3-audio/TODO.md)
-owns native audio scope. The completed D1 milestone stays closed;
-no additional D1 implementation batch is selected. The D1 batch is published
-at `27f24e9f`; [STATUS](STATUS.md#active-files-and-exact-next-task) owns the
-source-bound delivery and the completed October 26 handoff publication.
-Edge's unfinished qualification remains consumer-owned and does not select
-another Candle batch. Audio/WAV source is published through `a213f04f` and the
-WAV finding remains closed. The adapter proposal is superseded by existing
-SymbioVoice source; its portable summary/source/artifact bindings are now
-verified for the recorded Windows CPU scope, and catalog registration/lock
-ownership are now closed. No Candle audio implementation or catalog task
-remains. The separate audio TODO identifies the consumer-owned read-only voice
-gap/source-matrix review and model-free preflight plan. Live consumer status
-stays in its own queue. Preserve its Candle `6a46737c` pin. The documentation
-deliveries select no new Candle implementation, model/package/deployment
-operation or consumer adoption.
+The [MoE queue](../lfm2-moe/TODO.md#remaining-gates-in-order) owns the remaining
+consumer pin and lock checks. [MoE history](../lfm2-moe/HISTORY.md) preserves
+the completed numerical investigations. The [LFM3 queue](../lfm3-audio/TODO.md)
+owns the decision pilot and audio follow-ups.
 
 ### [ ] Portable ZIP repair: remaining Edge consumer qualification
 
@@ -497,13 +409,13 @@ and [the consumer contract](D1_LOADING.md#geneye-consumer-qualification).
 - What: Replace externally reachable `todo!()` branches with the pinned
   implementation when a supported contract exists, or reject the unsupported
   option/model shape with a typed error before dispatch.
-- Why: Valid Rust call paths can currently panic when SNAC relative positions
-  are configured, SAM relative-position tables need resizing, DeBERTa
+- Why: Valid Rust call paths can currently panic when SAM relative-position
+  tables need resizing, DeBERTa
   `z_steps > 1`, or ONNX `Gather` receives higher-rank indices.
 - When: After combined-overlay 0.2.0 publication; take exactly one subsystem
   per change and obtain reference fixtures before implementing numerical math.
-- Where: `candle-transformers/src/models/snac.rs`,
-  `segment_anything/image_encoder.rs`, `debertav2.rs`, and
+- Where: `candle-transformers/src/models/segment_anything/image_encoder.rs`,
+  `candle-transformers/src/models/debertav2.rs` and
   `candle-onnx/src/eval.rs`.
 - How: Add a failing edge-case regression first, distinguish advertised
   support from an unsupported configuration, use checked shapes/indexes, and

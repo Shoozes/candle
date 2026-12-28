@@ -69,6 +69,12 @@ try {
     $env:HF_HUB_DISABLE_TELEMETRY = "1"
     $env:PYO3_NO_PYTHON = "1"
 
+    Invoke-Step "summary bank" {
+        & pwsh -NoProfile -File (Join-Path $repoRoot "scripts\lfm2-vl\verify-summary-bank.ps1")
+    }
+    Invoke-Step "summary bank path controls" {
+        & pwsh -NoProfile -File (Join-Path $repoRoot "scripts\lfm2-vl\test-summary-bank.ps1")
+    }
     Invoke-Step "format" { & cargo fmt --all -- --check }
     Invoke-Step "release receipt contract (PowerShell 7)" {
         & pwsh -NoProfile -File (Join-Path $repoRoot "scripts\release\test-write-candle-overlays-receipt.ps1")
@@ -122,10 +128,6 @@ try {
             & pwsh -NoProfile -File (Join-Path $repoRoot "scripts\gpt-oss\$control.ps1")
         }
     }
-    Invoke-Step "summary bank" {
-        & pwsh -NoProfile -File (Join-Path $repoRoot "scripts\lfm2-vl\verify-summary-bank.ps1")
-    }
-
     $python = Resolve-Python
     Invoke-Step "module layout" {
         if ($python.Count -eq 1) {

@@ -6,11 +6,8 @@
 /// Multi-Scale Neural Audio Codec (SNAC) compresses audio into discrete codes at a low bitrate.
 /// For more information, read the paper: https://arxiv.org/abs/2410.14411
 ///
-use candle::{DType, Device, IndexOp, Module, Result, Tensor, D};
-use candle_nn::{
-    linear_b, Conv1d, Conv1dConfig, ConvTranspose1d, ConvTranspose1dConfig, LayerNorm, Linear,
-    VarBuilder,
-};
+use candle::{IndexOp, Module, Result, Tensor, D};
+use candle_nn::{Conv1d, Conv1dConfig, ConvTranspose1d, ConvTranspose1dConfig, VarBuilder};
 
 #[derive(serde::Deserialize, Debug, Clone)]
 pub struct Config {
@@ -19,6 +16,7 @@ pub struct Config {
     pub encoder_rates: Vec<usize>,
     pub decoder_dim: usize,
     pub decoder_rates: Vec<usize>,
+    /// Checkpoints that specify a rotary attention window are unsupported.
     pub attn_window_size: Option<usize>,
     pub codebook_size: usize,
     pub codebook_dim: usize,
@@ -105,118 +103,6 @@ pub fn conv_transpose1d_weight_norm(
         None
     };
     Ok(ConvTranspose1d::new(weight, bias, config))
-}
-
-// https://github.com/hubertsiuzdak/snac/blob/main/snac/attention.py
-#[allow(unused)]
-#[derive(Debug, Clone)]
-struct SinusoidalEmbeddings {
-    inv_freq: Tensor,
-    scale: Tensor,
-    scale_base: f32,
-    use_xpos: bool,
-}
-
-impl SinusoidalEmbeddings {
-    fn new(dim: usize, scale_base: f32, use_xpos: bool, dev: &Device) -> Result<Self> {
-        let inv_freq: Vec<_> = (0..dim)
-            .step_by(2)
-            .map(|i| 1f32 / 10_000f32.powf(i as f32 / dim as f32))
-            .collect();
-        let len = inv_freq.len();
-        let inv_freq = Tensor::from_vec(inv_freq, len, dev)?.to_dtype(DType::F32)?;
-        let scale: Vec<_> = (0..dim)
-            .step_by(2)
-            .map(|i| (i as f32 + 0.4 * dim as f32) / (1.4 * dim as f32))
-            .collect();
-        let scale = Tensor::from_vec(scale, len, dev)?.to_dtype(DType::F32)?;
-        Ok(Self {
-            inv_freq,
-            scale,
-            scale_base,
-            use_xpos,
-        })
-    }
-}
-
-#[allow(unused)]
-#[derive(Debug, Clone)]
-struct LocalMHA {
-    norm: LayerNorm,
-    to_qkv: Linear,
-    to_out: Linear,
-    num_heads: usize,
-    head_dim: usize,
-    rel_pos: Option<SinusoidalEmbeddings>,
-}
-
-impl LocalMHA {
-    fn new(
-        dim: usize,
-        window_size: usize,
-        dim_head: usize,
-        use_rotary_pos_emb: bool,
-        vb: VarBuilder,
-    ) -> Result<Self> {
-        let norm = candle_nn::layer_norm(dim, 1e-5, vb.pp("norm"))?;
-        let to_qkv = linear_b(dim, dim * 3, false, vb.pp("to_qkv"))?;
-        let to_out = linear_b(dim, dim, false, vb.pp("to_out"))?;
-        let rel_pos = if use_rotary_pos_emb {
-            let rel_pos =
-                SinusoidalEmbeddings::new(dim_head, window_size as f32 / 2.0, false, vb.device())?;
-            Some(rel_pos)
-        } else {
-            None
-        };
-        Ok(Self {
-            norm,
-            to_qkv,
-            to_out,
-            rel_pos,
-            num_heads: dim / dim_head,
-            head_dim: dim_head,
-        })
-    }
-}
-
-impl Module for LocalMHA {
-    fn forward(&self, xs: &Tensor) -> Result<Tensor> {
-        let (b, c, t) = xs.dims3()?;
-        let residual = xs.clone();
-        let xs = xs.transpose(1, 2)?.apply(&self.norm)?;
-        let qkv = xs.apply(&self.to_qkv)?;
-        let q = qkv.narrow(D::Minus1, 0, c)?;
-        let k = qkv.narrow(D::Minus1, c, c)?;
-        let v = qkv.narrow(D::Minus1, 2 * c, c)?;
-        let q = q
-            .reshape((b, t, self.num_heads, self.head_dim))?
-            .transpose(1, 2)?
-            .contiguous()?;
-        let k = k
-            .reshape((b, t, self.num_heads, self.head_dim))?
-            .transpose(1, 2)?
-            .contiguous()?;
-        let v = v
-            .reshape((b, t, self.num_heads, self.head_dim))?
-            .transpose(1, 2)?
-            .contiguous()?;
-        let (q, k) = match self.rel_pos {
-            Some(_) => todo!(),
-            None => (q, k),
-        };
-        let out = {
-            let scale = 1f64 / f64::sqrt(self.head_dim as f64);
-            let attn_weights = (q.matmul(&k.transpose(2, 3)?)? * scale)?;
-            // Non-causal attention
-            let attn_weights = candle_nn::ops::softmax_last_dim(&attn_weights)?;
-            attn_weights.matmul(&v)?
-        };
-        let out = out
-            .transpose(1, 2)?
-            .reshape((b, t, self.num_heads * self.head_dim))?
-            .apply(&self.to_out)?;
-        out.transpose(1, 2)? + residual
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -426,11 +312,19 @@ impl candle::Module for EncoderBlock {
     }
 }
 
+fn reject_attention_window(attn_window_size: Option<usize>) -> Result<()> {
+    if let Some(window) = attn_window_size {
+        candle::bail!(
+            "SNAC rotary attention window {window} is unsupported. Please use a checkpoint without attn_window_size."
+        )
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 pub struct Encoder {
     conv1: Conv1d,
     blocks: Vec<EncoderBlock>,
-    local_mha: Option<LocalMHA>,
     conv2: Conv1d,
 }
 
@@ -452,6 +346,7 @@ impl Encoder {
         attn_window_size: Option<usize>,
         vb: VarBuilder,
     ) -> Result<Self> {
+        reject_attention_window(attn_window_size)?;
         let vb = vb.pp("block");
         let mut idx = 0;
         let cfg1 = Conv1dConfig {
@@ -468,14 +363,6 @@ impl Encoder {
             idx += 1;
             blocks.push(block)
         }
-        let local_mha = match attn_window_size {
-            Some(w) => {
-                let mha = LocalMHA::new(d_model, w, 64, true, vb.pp(idx))?;
-                idx += 1;
-                Some(mha)
-            }
-            None => None,
-        };
         let groups = if depthwise { d_model } else { 1 };
         let cfg2 = Conv1dConfig {
             padding: 3,
@@ -483,11 +370,9 @@ impl Encoder {
             ..Default::default()
         };
         let conv2 = conv1d_weight_norm(d_model, d_model, 7, cfg2, vb.pp(idx))?;
-        idx += 1;
         Ok(Self {
             conv1,
             blocks,
-            local_mha,
             conv2,
         })
     }
@@ -502,7 +387,6 @@ enum ConvInit {
 #[derive(Debug, Clone)]
 pub struct Decoder {
     conv1: ConvInit,
-    local_mha: Option<LocalMHA>,
     blocks: Vec<DecoderBlock>,
     snake1: Snake1d,
     conv2: Conv1d,
@@ -520,6 +404,7 @@ impl Decoder {
         d_out: usize,
         vb: VarBuilder,
     ) -> Result<Self> {
+        reject_attention_window(attn_window_size)?;
         let vb = vb.pp("model");
         let mut idx = 0;
         let pad3 = Conv1dConfig {
@@ -543,14 +428,6 @@ impl Decoder {
             ConvInit::Standard(conv1)
         };
         let mut blocks = Vec::with_capacity(rates.len());
-        let local_mha = match attn_window_size {
-            Some(w) => {
-                let mha = LocalMHA::new(channels, w, 64, true, vb.pp(idx))?;
-                idx += 1;
-                Some(mha)
-            }
-            None => None,
-        };
         for stride in rates.iter() {
             let groups = if depthwise { channels / 2 } else { 1 };
             let block =
@@ -562,10 +439,8 @@ impl Decoder {
         let snake1 = Snake1d::new(channels, vb.pp(idx))?;
         idx += 1;
         let conv2 = conv1d_weight_norm(channels, d_out, 7, pad3, vb.pp(idx))?;
-        idx += 1;
         Ok(Self {
             conv1,
-            local_mha,
             blocks,
             snake1,
             conv2,
@@ -810,5 +685,89 @@ impl Model {
 
     pub fn num_codebooks(&self) -> usize {
         self.quantizer.quantizers.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use candle::{DType, Device};
+    use std::collections::HashMap;
+
+    fn empty_weights() -> VarBuilder<'static> {
+        VarBuilder::from_tensors(HashMap::new(), DType::F32, &Device::Cpu)
+    }
+
+    fn assert_window_error(error: candle::Error) {
+        assert!(
+            error
+                .to_string()
+                .contains("use a checkpoint without attn_window_size"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn encoder_rejects_window_before_loading_weights() {
+        assert_window_error(Encoder::new(64, &[], false, Some(8), empty_weights()).unwrap_err());
+    }
+
+    #[test]
+    fn decoder_rejects_window_before_loading_weights() {
+        assert_window_error(
+            Decoder::new(64, 64, &[], false, false, Some(8), 1, empty_weights()).unwrap_err(),
+        );
+    }
+
+    #[test]
+    fn model_rejects_window_before_loading_weights() {
+        let config = Config {
+            sampling_rate: 16_000,
+            encoder_dim: 64,
+            encoder_rates: vec![],
+            decoder_dim: 64,
+            decoder_rates: vec![],
+            attn_window_size: Some(8),
+            codebook_size: 4,
+            codebook_dim: 2,
+            vq_strides: vec![1],
+            noise: false,
+            depthwise: false,
+        };
+        assert_window_error(Model::new(&config, empty_weights()).unwrap_err());
+    }
+
+    #[test]
+    fn encoder_and_decoder_keep_the_no_window_path() -> Result<()> {
+        let device = &Device::Cpu;
+        let gain = Tensor::ones((1, 1, 1), DType::F32, device)?;
+        let bias = Tensor::zeros(1, DType::F32, device)?;
+        let identity = Tensor::new(&[0f32, 0., 0., 1., 0., 0., 0.], device)?.reshape((1, 1, 7))?;
+        let mut weights = HashMap::new();
+        for prefix in ["block.0", "block.1", "model.0", "model.2"] {
+            weights.insert(
+                format!("{prefix}.parametrizations.weight.original0"),
+                gain.clone(),
+            );
+            weights.insert(
+                format!("{prefix}.parametrizations.weight.original1"),
+                identity.clone(),
+            );
+            weights.insert(format!("{prefix}.bias"), bias.clone());
+        }
+        weights.insert("model.1.alpha".into(), gain);
+        let vb = VarBuilder::from_tensors(weights, DType::F32, device);
+        let encoder = Encoder::new(1, &[], false, None, vb.clone())?;
+        let decoder = Decoder::new(1, 1, &[], false, false, None, 1, vb)?;
+        let signal = [0f32, 1., -1., 0.];
+        let input = Tensor::new(&signal, device)?.reshape((1, 1, signal.len()))?;
+        let encoded = encoder.forward(&input)?;
+        assert_eq!(encoded.flatten_all()?.to_vec1::<f32>()?, signal);
+        let decoded = decoder.forward(&encoded)?.flatten_all()?.to_vec1::<f32>()?;
+        assert_eq!(decoded.len(), signal.len());
+        for (actual, value) in decoded.into_iter().zip(signal) {
+            assert!((actual - (value + value.sin().powi(2))).abs() < 1e-6);
+        }
+        Ok(())
     }
 }

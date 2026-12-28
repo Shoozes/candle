@@ -29,6 +29,9 @@ The ViT embeddings API reports a Candle error when positional interpolation is
 requested. The fixed-size path used by ViT classification and TrOCR still uses
 the checkpoint's learned position table.
 
+SNAC rejects checkpoints that specify a rotary attention window before loading
+weights. Checkpoints without `attn_window_size` retain the convolutional path.
+
 The generic [Bonsai CPU formats](BONSAI_CPU.md) share the quantized matmul and
 GGUF paths. Accelerator changes in this batch are dtype admission only.
 The same format record owns the original Qwen3 packed embedding and tied-head
@@ -36,7 +39,7 @@ path, its miniature tests and the local CPU example entry point.
 
 ## Owned paths
 
-Current inventory: 39 paths, with 24 fork-origin modifications and 15 additions
+Current inventory: 40 paths, with 25 fork-origin modifications and 15 additions
 relative to the pinned upstream base. Shared paths retain their registered owners.
 
 - `candle-core/src/quantized/cpu_matmul_mode.rs`
@@ -75,6 +78,7 @@ relative to the pinned upstream base. Shared paths retain their registered owner
 - `candle-core/src/metal_backend/device.rs`
 - `candle-core/tests/custom_op_tests.rs`
 - `candle-examples/Cargo.toml`
+- `candle-transformers/src/models/snac.rs`
 - `candle-transformers/src/models/vit.rs`
 - `candle-ug/Cargo.toml`
 - `candle-ug/src/lib.rs`

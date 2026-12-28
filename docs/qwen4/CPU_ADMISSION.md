@@ -474,7 +474,27 @@ with a separately frozen miss-control pool.
 
 ### Expert 103 sealed CPU quality
 
-[Frozen Windows CPU grade](STATUS.md#expert-103-sealed-cpu-quality).
+The first entry in the separate frozen repair and short-answer pool,
+`mend-koi`, reached eight cached decode steps with zero expert-103
+selections in the parent. The two holdouts, `swallows` and `trout`, kept
+their original prompts, labels, tokenizer IDs, and designated decisions.
+BF16 and GSQ-RCO references were sealed before loading the 229,376-byte
+PTQ1_0 sidecar. The runtime receipt binds the exact working tree,
+executable, and asset pins to base `11ab09fa`.
+
+| Case | Expert-103 packed decode calls | Designated calls on shared history | Parent versus sidecar max logit difference |
+| --- | ---: | ---: | ---: |
+| `mend-koi` | 0 | 0 | 0.0000 |
+| `swallows` | 6 | 4 of 4 | 0.3223 |
+| `trout` | 5 | 3 of 3 | 0.2897 |
+
+BF16, GSQ-RCO, and PTQ1_0 each passed both holdout labels. All three
+missed the exact calibration label, so that case qualifies as a routing
+control. It had three packed prefill calls and zero packed decode calls
+with PTQ1_0. The logit comparisons use shared token histories. The Windows CPU
+runs used a 48-position limit and five-token prefill chunks, peaked at
+3.053 GiB under the 5 GiB Job cap, and verified cleanup.
+[Qualification receipt](D:/Compact_Evidence/candle/runs/qwen4-expert103-control-11ab09fa-20261211/verification.json).
 
 ### PTQ1 grading and replay
 

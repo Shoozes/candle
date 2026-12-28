@@ -52,6 +52,11 @@ in the release layout. The [paired Windows CPU study](LFM2_230M.md#paired-window
 is complete. Both lanes passed the same two of four cases. QAD reduced peak
 Job memory from 1,367 to 509 MiB and raised mean target NLL by 0.09686.
 The offline scorer rejects duplicate fields and noninteger token IDs.
+The 230M compression scorer also checks case order, prompts and expected
+answers against both canonical splits before accepting any Job result.
+
+The Summary Bank verifier resolves equivalent paths before checking exclusions,
+fanout and byte limits. The publication gate runs its path controls before formatting.
 
 The [context delivery replay](HISTORY.md#2026-12-01---startup-and-publication-context-replay)
 passed at published `9b0cfe17`. The scripted startup and publication packets
@@ -99,160 +104,10 @@ CUDA device-admission regression. The
 [Bonsai queue](TODO.md#bonsai-packed-text-follow-ups) holds consumer
 qualification. The 27B proof covers header admission.
 
-The accepted November 10 [LFM2-MoE implementation](../lfm2-moe/STATUS.md) is the
-active capability batch. It is independent from completed D1 and earlier audio
-maintenance. Its own [TODO](../lfm2-moe/TODO.md) owns native/GGUF, CPU/CUDA and
-opt-in Edge acceptance. Candle source progress was published at `95df99a0`.
-Packet `00ab6c5e` consumed its attempt and stopped at the first CPU comparison.
-After the comparator repair, retained logs show sampled logits already differ
-at prefill and top-1 differs at zero-based position 2. The paired CPU trace
-found exact embeddings, first drift at layer-0 RMSNorm and five Q8_K half-tie
-byte differences on common normalized inputs. Offline replay isolated their
-layer-0 effects. The isolated CPU diagnostic validated both controls and all
-three arithmetic variants in two bounded attempts. Only the RMSNorm-only
-variant restored position 2. With both switches the first projection nearly
-matched while later sampled prefill drift grew. The complete layer-0 CPU pair
-measured its largest increase at the dense FFN down projection. The matched
-replay attributed that increase to incoming SwiGLU drift crossing a Q8_K
-rounding threshold. The SwiGLU replay isolated the retained up operand as the
-factor that changes the rounded byte. The matched FFN up replay measured
-both dot-kernel and input-scale effects. Matched-residual FFN RMSNorm tied
-the seven row-16 scale changes to the ShortConv mixer output. The matched
-output replay reproduced both mixer tensors and isolated the peak row-16
-difference to the projection input. Dot differences also affected downstream
-scales. The crossed replay measured a larger channel-557 shift from the
-convolution on either C background. The shared-input convolution replay
-reproduced both controls and traced the larger row-16 channel-306 shift to
-the incoming `B × X` product. The completed input-projection replay matched
-all Q8_K operands and attributed that product drift to the dot kernels.
-The completed dot trace reproduced the six B/X values and localized the
-first differences to the F32 schedules in block 0. The arithmetic replay
-matched the reference witnesses with combined integer scale/min folding and
-separate F32 accumulation. The isolated candidate now matches all 36 GEMM
-rows and the final GEMV row bit for bit. The full mixer replay matched
-`B × X` and found the first remaining difference in convolution. The tap
-replay reproduced both F32 accumulation orders and the row-16 gate. The
-isolated output projection matched all 37 rows on the reference gate. The
-composed replay matched all 37 rows through FFN RMSNorm and recovered all
-seven row-16 Q8_K scales. The FFN up trace localized the remaining witness
-differences to F32 accumulation. The full FFN up projection matched all
-435,712 reference values with the corrected schedule. The SwiGLU replay
-recovered the original down-projection rounding witness. Reference SiLU
-recovered all 470 remaining Q8_K scales. The offline FFN down trace
-matched both native values at row 16, channel `1649`, and found the first
-F32 contribution difference in block 0. The isolated Q6_K replay
-matched all 75,776 reference projection outputs, including the final
-row, and reproduced the stock Candle control. The offline final residual
-addition matched all 37 rows of the reference layer-0 output. After
-fixing four Q4_K packing widths, one isolated Candle run from the
-frozen IDs matched all checked layer-0 stages and the full final output.
-A fresh full-model CPU prefill reproduced the verified layer-0 output
-and matched llama.cpp's final-position top token `207`. The nine
-sampled logits had a maximum absolute delta of `1.313808`. The review
-rechecked the retained logits. Packet `8060130a` at published Candle
-`72a53981` consumed its native attempt after matching the layer-0
-entry and finding the first mismatch in layer-1 weighted RMSNorm.
-One composed offline replay at `60ce38d4` matched all ten layer-1
-checkpoints, including the full `l_out-1`. Layer-2 packet `623dc38e`
-recorded its attempt and then stopped at reference admission before either
-probe launched. Successor `0e236955` passed admission and ran once on CPU.
-Both engines matched the entry and weighted RMSNorm bit for bit. Candle
-stopped at the first query projection value. The offline replay reproduced
-both outputs with matched Q8_K operands and found the first F32 difference
-in block 0. The isolated schedule probe built successfully, then stopped
-at replay admission. A later replay-only packet reused that executable
-and matched all 37 query rows bit for bit. The key projection replay also
-matched all 37 rows. The corrected Q6_K value probe matched all 37 rows
-bit for bit. The weighted RMSNorm replay also matched all query and key
-values before RoPE. After a quiet window opened, one offline RoPE replay
-matched all query and key values bit for bit. Offline replays matched
-the causal attention values and the Q4_K attention output projection on
-all 37 rows, including pre-dot Q8_K and the row-36 mixer output. Adding
-the layer-1 output and mixer in F32 and replaying weighted FFN RMSNorm
-matched all 37 normalized rows. Offline packet `47f523cd` matched all
-2,368 layer-2 F32 router logits before sigmoid, including all 64 in row 36.
-Offline packets `996fe7b0` and `17d27ea3` also matched all 2,368 sigmoid
-probabilities and all 2,368 expert selection scores bit for bit. Both
-attempts released their Jobs. Offline packet `91a27e18` also matched
-all 148 ordered expert IDs, including row 36 `[54, 37, 30, 20]`.
-Packet `62ab7c06` then matched all 148 unbiased gathered weights, including
-row 36. Raw-sum packet `6db2c79c` reproduced all 37 pinned GGML controls
-and stopped at Candle's first difference in row 1. The
-[MoE status](../lfm2-moe/STATUS.md) records exact raw sums and all 148
-normalized weights verified against each engine's denominator formula.
-The offline expert replay matched all layer-2 gate and up values before
-weighting, all 227,328 split SwiGLU values and all 303,104 Q6_K expert down
-values. The isolated sparse expert merge now matches both accumulation
-controls. The maintained candidate starts with Candle causal attention on
-the matched Q/K/V and positions before connected layer 2.
-The first admitted Candle replay stopped at token 1, head 0, channel 0
-after matching all 2,048 values at token 0. The completed paired trace
-reproduced both output controls and located the first difference in the
-two visible raw F32 Q·K scores. A follow-up reproduced all four score bits
-and explained the difference by the native dot accumulation order. With
-common scores, both engines matched scaling, probabilities and the final
-attention value at the witness. Connected CPU packet `93cc154a` binds the
-isolated candidate to the hash-bound layer-1 output and the 27 retained
-comparison tensors. Model-free preparation and the whole-file hash passed.
-The admitted connected attempt matched all nine stages through Q/K RoPE
-and stopped at the first unexplained attention value at token 1, head 0,
-channel 1. The packet is consumed and the Job released its process. The
-channel-1 replay matched through value reduction on common scores. The
-full shared-score replay then matched 2,056 outputs and stopped at token 1,
-head 0, channel 8 with equal probabilities and rounded products. A
-follow-up reproduced both output bits with fused and separate accumulation.
-The replay-only successor closed isolated value reduction on identical
-probabilities and V. Both engines matched 75,776 values against their own
-orders and released their Jobs. The connected successor passed the ten
-stages through attention and stopped at the mixer. The paired replay
-reproduced both retained mixers in both engines on shared inputs. The
-next connected attempt passed the mixer and stopped at FFN RMSNorm.
-The paired offline replay reproduced both normalized tensors bit for bit
-using their corresponding shared F32 residuals. The
-connected attempt `e73f4816` passed that checkpoint and stopped at the
-first router logit difference. Both engines reproduced both router controls
-on shared inputs. Connected packet `a21893d2` passed those router
-controls and stopped at the first sigmoid probability mismatch. Both
-engines reproduced both probability controls on shared inputs. The
-connected attempt `05899599` passed the sigmoid controls and stopped at
-the first expert selection-score difference. Both engines reproduced both
-score controls on shared inputs. Both engines then matched all 148 gather
-weights per frozen input. Connected packet `f7a9f73f` passed through
-normalized weights and stopped at expert 37's gate projection. The
-full shared-input replay matched all gate outputs on both inputs in both
-engines. Connected packet `f007a0a9` matched its whole-gate control and
-stopped at expert 37's up projection. Both engines then matched the full
-up projection on both FFN norms. Inert successor `2a47477d` binds the
-verified SwiGLU and Q6_K down controls and passed inert review. Successor
-`cc7662ea` retains those controls and passed local review with the exact
-LFM3 test additions bound and the full GGUF SHA-256 verified. The
-[MoE queue](../lfm2-moe/TODO.md) records the connected pass of rebound packet
-`9c8006a5` through all 27 comparisons. Production packet `d91a095a`
-stopped on the arithmetic CPU top token at position 2. The maintained
-ShortConv input projection and B × X matched on all 37 rows. The connected
-CPU replay stopped at ShortConv convolution. The maintained tap-order port
-then matched convolution bitwise. With tiled F32 dense Q6_K down, the
-source-bound replay matched all 37 rows through layer-0 `layer_out`. The
-maintained layer-1 replay also passed through `layer_out`. Maintained
-layer-2 packet `2aa2ed81` passed all 27 offline checks. Production packet
-`88c5952f` passed CPU arithmetic and stopped at CPU Unicode position 2.
-Unicode CPU packet `aa71f36b` matched through layer-2 Q/K RoPE. The maintained
-MoE CPU attention kernel matched the frozen score, softmax and value controls.
-Connected CPU packet `f7ef7c65` passed all 27 checks through `layer_out` on
-32 Unicode rows, including the two independent routing formulas. Production
-packet `18e27010` passed both CPU cases and stopped on RTX 4090 arithmetic
-at position 2. The [MoE queue](../lfm2-moe/TODO.md) owns the bound paired
-trace for the first CUDA arithmetic divergence.
-The square ShortConv repair and CPU/RTX 4090 fixture coverage were
-published at `60ce38d4`.
-The production qualification inventory now binds the example
-package's build script and its local inputs.
-[MoE status](../lfm2-moe/STATUS.md).
-The local qualification comparator requires both engines to
-report the frozen continuation. The later production qualification packet
-needs a reference binary from the updated probe source.
-Builds, further production model execution, deployment and consumer adoption
-remain held.
+Candle published the frozen [LFM2-MoE supplier](../lfm2-moe/STATUS.md) at
+`d510ec92`. The [MoE history](../lfm2-moe/HISTORY.md) retains the connected
+diagnostics. The [MoE queue](../lfm2-moe/TODO.md#remaining-gates-in-order)
+owns consumer acceptance and the separate QAD-Q2 qualification.
 
 The separate 24B QAD-Q2 candidate header has 428 tensors and a tied output
 table. Q2_K appears in 95 routed expert banks. Nineteen expert banks use
@@ -694,19 +549,19 @@ The [Candle prompt and one-image example](../qwen35/VISION.md#prompt-and-image-f
 passed on CPU and hybrid RTX 4090. The [practical profile](../qwen35/VISION.md#practical-context-and-image-profile)
 also passed on both backends at 512 positions and 256 image rows.
 
+SNAC rejects unsupported rotary windows before loading weights. Both
+constructors retain the convolutional path for configurations without a
+window. [SNAC checks](HISTORY.md#2026-11-29---snac-rotary-window-admission).
+
 The Candle ViT embeddings API now returns an actionable error for unsupported
 positional interpolation. Native regression tests confirmed the old panic and
 verified both the error and the fixed-size control on the repaired source.
 [ViT maintenance proof](HISTORY.md#2026-11-29---vit-positional-interpolation-error).
 
-The active implementation is the separate [LFM2-MoE capability](../lfm2-moe/STATUS.md).
-Its model modules, shared crate-private mixers, tiny fixtures, local example and
-owning records are under active work. Its STATUS/TODO bind current proof and the
-exact next gate. The prior owned-residue cleanup remains complete. Use cached
-dependencies, `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=2` and locked/offline checks.
-The current Candle source publication is bound to the MoE STATUS and its guarded
-receipt. Production runs, package assembly, installation, activation and final
-Edge pin adoption remain held; consumer-owned planning below grants no execution.
+The [QAD-Q2 queue](TODO.md#separate-follow-up--lfm25-24b-a2b-qad-qualification)
+tracks the pending CUDA comparison. Revalidate the exact worker and observer
+pins first. The [Qwen4 queue](../qwen4/TODO.md) tracks independent copy timing.
+A clean source check does not qualify either model for a new runtime profile.
 The finite LFM3-Audio implementation
 and portable catalog handoff are
 closed, as recorded in [its STATUS](../lfm3-audio/STATUS.md) and

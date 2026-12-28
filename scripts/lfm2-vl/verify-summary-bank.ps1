@@ -95,7 +95,8 @@ foreach ($requiredSkip in $requiredSkips) {
 $forbiddenPrefixes = @(".git", ".tools/.secrets", ".venv", "artifacts", "downloads", "models", "target", "__pycache__")
 $memberships = @{}
 $groupBytes = @{}
-$groupFiles = @{}
+$groupPaths = @{}
+$fileBytes = [Collections.Generic.Dictionary[string, int64]]::new([StringComparer]::Ordinal)
 
 foreach ($groupName in @($bank.groups.Keys | Sort-Object)) {
     $group = $bank.groups[$groupName]
@@ -129,12 +130,12 @@ foreach ($groupName in @($bank.groups.Keys | Sort-Object)) {
         if ($relative.IndexOfAny([char[]]"*?[") -ge 0) {
             Fail-SummaryBank "group '$groupName' uses an unbounded wildcard path: '$relative'"
         }
-        $normalized = if ($relative.StartsWith("./", [StringComparison]::Ordinal)) {
-            $relative.Substring(2)
+        $nativeRelative = $relative.Replace('/', [IO.Path]::DirectorySeparatorChar)
+        $fullPath = [IO.Path]::GetFullPath((Join-Path -Path $repoRoot -ChildPath $nativeRelative))
+        if (-not $fullPath.StartsWith($repoPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+            Fail-SummaryBank "group '$groupName' escapes the repository: '$relative'"
         }
-        else {
-            $relative
-        }
+        $normalized = $fullPath.Substring($repoPrefix.Length).Replace('\', '/')
         foreach ($forbidden in $forbiddenPrefixes) {
             if ($normalized -eq $forbidden -or $normalized.StartsWith("$forbidden/", [StringComparison]::OrdinalIgnoreCase)) {
                 Fail-SummaryBank "group '$groupName' routes excluded path '$relative'"
@@ -144,15 +145,13 @@ foreach ($groupName in @($bank.groups.Keys | Sort-Object)) {
             Fail-SummaryBank "group '$groupName' repeats '$normalized'"
         }
 
-        $nativeRelative = $normalized.Replace('/', [IO.Path]::DirectorySeparatorChar)
-        $fullPath = [IO.Path]::GetFullPath((Join-Path -Path $repoRoot -ChildPath $nativeRelative))
-        if (-not $fullPath.StartsWith($repoPrefix, [StringComparison]::OrdinalIgnoreCase)) {
-            Fail-SummaryBank "group '$groupName' escapes the repository: '$relative'"
+        if (-not $fileBytes.ContainsKey($normalized)) {
+            if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf)) {
+                Fail-SummaryBank "group '$groupName' path is missing or not a file: '$relative'"
+            }
+            $fileBytes[$normalized] = (Get-Item -LiteralPath $fullPath).Length
         }
-        if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf)) {
-            Fail-SummaryBank "group '$groupName' path is missing or not a file: '$relative'"
-        }
-        $bytes += (Get-Item -LiteralPath $fullPath).Length
+        $bytes += $fileBytes[$normalized]
         if (-not $memberships.ContainsKey($normalized)) {
             $memberships[$normalized] = [Collections.Generic.List[string]]::new()
         }
@@ -162,7 +161,7 @@ foreach ($groupName in @($bank.groups.Keys | Sort-Object)) {
         Fail-SummaryBank "group '$groupName' is $([Math]::Ceiling($bytes / 1KB)) KiB, above the $maxKilobytes KiB ceiling"
     }
     $groupBytes[$groupName] = $bytes
-    $groupFiles[$groupName] = $seen.Count
+    $groupPaths[$groupName] = $seen
 }
 
 $defaultNames = @($bank.defaults.groups)
@@ -177,24 +176,15 @@ foreach ($groupName in $defaultNames) {
     if ($bank.groups[[string]$groupName].status -ne "active") {
         Fail-SummaryBank "default group '$groupName' is not active"
     }
-    foreach ($entry in @($bank.groups[[string]$groupName].paths)) {
-        $defaultPath = ([string]$entry).Replace('\', '/')
-        if ($defaultPath.StartsWith("./", [StringComparison]::Ordinal)) {
-            $defaultPath = $defaultPath.Substring(2)
-        }
-        [void]$defaultPaths.Add($defaultPath)
-    }
+    $defaultPaths.UnionWith($groupPaths[[string]$groupName])
 }
 
 [int64]$defaultBytes = 0
-$lfm2VlPrefix = [IO.Path]::GetFullPath((Join-Path $repoRoot 'docs/lfm2-vl')) + [IO.Path]::DirectorySeparatorChar
 foreach ($relative in $defaultPaths) {
-    $nativeRelative = $relative.Trim().Replace('/', [IO.Path]::DirectorySeparatorChar)
-    $fullPath = [IO.Path]::GetFullPath((Join-Path -Path $repoRoot -ChildPath $nativeRelative))
-    if ($fullPath.StartsWith($lfm2VlPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+    if ($relative.StartsWith('docs/lfm2-vl/', [StringComparison]::OrdinalIgnoreCase)) {
         Fail-SummaryBank "LFM2.5-VL document '$relative' must use an on-demand route"
     }
-    $defaultBytes += (Get-Item -LiteralPath $fullPath).Length
+    $defaultBytes += $fileBytes[$relative]
 }
 if ($defaultBytes -gt $maxBytes) {
     Fail-SummaryBank "default union is $([Math]::Ceiling($defaultBytes / 1KB)) KiB, above the $maxKilobytes KiB ceiling"
@@ -207,7 +197,7 @@ foreach ($entry in $memberships.GetEnumerator()) {
 }
 
 foreach ($groupName in @($groupBytes.Keys | Sort-Object)) {
-    "summary-bank group={0} files={1} kib={2:N1}" -f $groupName, $groupFiles[$groupName], ($groupBytes[$groupName] / 1KB)
+    "summary-bank group={0} files={1} kib={2:N1}" -f $groupName, $groupPaths[$groupName].Count, ($groupBytes[$groupName] / 1KB)
 }
 "summary-bank defaults files={0} kib={1:N1} max_kib={2}" -f $defaultPaths.Count, ($defaultBytes / 1KB), $maxKilobytes
 "summary-bank: passed"

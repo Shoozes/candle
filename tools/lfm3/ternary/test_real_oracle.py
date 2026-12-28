@@ -81,7 +81,8 @@ class RealOracleTest(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("{}", encoding="utf-8")
             sources = (Path(reference_probe.__file__).resolve(), Path(real_oracle.__file__).resolve())
-            files = {str(path): identity(path) for path in [*inputs, *sources, Path(sys.executable)]}
+            interpreter = Path(sys.executable).resolve(strict=True)
+            files = {str(path): identity(path) for path in [*inputs, *sources, interpreter]}
             argv = ["reference_probe", "--verify-only", "--check-cache"]
             for name, path in paths.items():
                 argv.extend((f"--{name}", str(path)))
