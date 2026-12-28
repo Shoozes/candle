@@ -138,15 +138,33 @@ class CopyTiming(unittest.TestCase):
             ["end", 200, 17100, 17200, 17200, *([0]*10), 10, 10, 7, 1],
         ]
 
-        def observe(packets):
+        def observe(packets, runs=None):
             return w.execution(iter(events), header, ready, dict(qpc=18000, utc=18000),
-                               ["copy"], 1000, 17000, 71, clocks=clocks, copy_packets=packets)
+                               ["copy"], 1000, 17000, 71, clocks=clocks, copy_packets=packets, copy_runs=runs)
 
-        packets = []
-        report = observe(packets)
+        packets, runs = [], []
+        report = observe(packets, runs)
         self.assertEqual(report, observe(None))
+        self.assertEqual(runs, [])
         self.assertIn("hardware execution not time-bound", report["reasons"])
         self.assertEqual([], report["execution"])
         self.assertEqual(c.packet_for(self.read()[0], packets)["parent"], 61)
         with self.assertRaisesRegex(ValueError, "unbound copy observer"):
             observe(packets)
+
+        # A real scheduler pair exports raw ticks for this retired lifetime.
+        # Resolving a queue notification must never manufacture this pair.
+        clocks = w.ClockSeries(1, w.TICKS)
+        for t in (300, 10100, 12400, 20000):
+            clocks.add([[0, t, t, t*100, w.TICKS*100, t]], t-1, t+1)
+        events.insert(5, [433, 8100, 21, 0, 0, 99])
+        events[-1:-1] = [[432, 16000, 20, 0, 0, 10100, 1010000, 12400, 1240000, 2],
+                         [0, 1010000, 99, 1], [0, 1240000, 99, 0]]
+        events[-1][15:17] = [12, 14]
+        packets = []
+        report = observe(packets, runs)
+        self.assertEqual(report, observe(None))
+        self.assertEqual(report["reasons"], [])
+        self.assertEqual(runs, [dict(node=0, lifetime=packets[0]["lifetime"],
+                                    start_qpc=[10100]*2, end_qpc=[12400]*2,
+                                    gpu_ticks=[1010000, 1240000], gpu_hz=10**9)])

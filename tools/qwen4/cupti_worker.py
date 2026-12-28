@@ -12,6 +12,8 @@ from uuid import UUID
 
 from eval_packet import json_value
 from intake import require
+from resident_experts import work
+from verify_hybrid import nonnegative
 import wddm_timing as w
 
 
@@ -74,6 +76,15 @@ def _intervals(intervals):
 def _group(rows):
     times = [(r[10], r[11]) for r in rows]
     return dict(count=len(rows), bytes=sum(r[5] for r in rows), **_intervals(times))
+
+
+def _request_channels(rows):
+    channels = defaultdict(list)
+    for row in rows:
+        channels[row[13], row[12], row[4], DIRECTION[row[6]]].append(row)
+    return [dict(engine=engine, channel=channel, stream=stream, direction=direction,
+                 first_ns=min(r[10] for r in items), last_ns=max(r[11] for r in items), **_group(items))
+            for (engine, channel, stream, direction), items in sorted(channels.items())]
 
 
 def _parse(records, runtime):
@@ -141,7 +152,8 @@ def _retirement(ctrl, opened, cleanup, runtime):
     return retained, retiring, counts
 
 
-def coverage(records, *, plan_sha, pid, birth, gpu, launch, windows, cleanup, copy_queues=(), runtime=True):
+def coverage(records, *, plan_sha, pid, birth, gpu, launch, windows, cleanup, copy_queues=(), runtime=True,
+             worker_reports=None, windows_evidence=None):
     """Reconcile complete activity by correlation ID, independent of delivery order.
 
     Windows are the original outer dispatch/validation QPC markers, including
@@ -189,16 +201,104 @@ def coverage(records, *, plan_sha, pid, birth, gpu, launch, windows, cleanup, co
         by_request[index].append(row)
         by_channel[engine, channel, stream].append(row)
         if engine == 2:
-            matches.add(start, stop, begin, end)
+            matches.add(start, stop, begin, end, index)
     parts = []
-    for rows in by_request:
+    for index, rows in enumerate(by_request):
         require({1, 2} <= {r[6] for r in rows}, "missing request transfer direction")
-        parts.append(dict(_group(rows), directions={name: _group([r for r in rows if r[6] == kind])
-                                                   for kind, name in DIRECTION.items()}))
+        parts.append(dict(_group(rows), index=index, window_qpc=list(windows[index]),
+                          channels=_request_channels(rows),
+                          directions={name: _group([r for r in rows if r[6] == kind])
+                                      for kind, name in DIRECTION.items()}))
+    if worker_reports is not None:
+        _account_worker(parts, by_request, worker_reports)
+    if windows_evidence is not None:
+        matches.bind(parts, pid, *windows_evidence)
     return dict(control=ctrl, executions=_group(device.values()), requests=parts,
+                owner=dict(pid=pid, birth=birth, gpu=gpu, context=context, plan=plan_sha, qpc_hz=hz),
                 streams=[dict(engine=engine, channel=channel, stream=stream, **_group(rows))
                          for (engine, channel, stream), rows in sorted(by_channel.items())],
                 notifications=matches.report(), after_last_reply=0, missing_calls=0, timing_valid=False)
+
+
+def _gdn_layout_uploads(copies, batches, gate, norm, hidden):
+    """Match the resident GDN sequence in device order, independent of the byte discrepancy."""
+    # gdn.rs narrows V from [tokens, Q+K+V]. For multiple rows reshape
+    # uses copy_strided_src, whose params_from_layout sends dims + strides.
+    # Single-row views are contiguous. The observed Windows ABI is x64.
+    descriptor = 2 * 2 * 8
+    controls = 2 * (gate // norm) * 4  # beta and decay per F32 head
+    ordered = sorted(copies, key=lambda r: r[10])
+    require(len({r[4] for r in ordered}) == 1 and
+            all(a[11] <= b[10] for a, b in zip(ordered, ordered[1:])), "ambiguous worker copy order")
+    stream = [(r[6], r[5]) for r in ordered]
+    # gguf_dense_cuda stages beta/alpha DtoD, then reads gate + controls.
+    starts = {((8, n * controls), (2, n * (gate + controls))): n for n in set(batches)}
+    scans = [(i, starts[pair]) for i, pair in enumerate(zip(stream, stream[1:])) if pair in starts]
+    require([n for _, n in scans] == batches, "missing, duplicate or reordered GDN scan")
+    count = 0
+    for i, n in scans:
+        # scan_device stages controls. forward_gdn_context uploads the gate
+        # and norm, then reads the projected rows and one F32 status word.
+        expected = [(1, descriptor)] if n > 1 else []
+        expected.extend([(1, n * controls), (1, n * gate), (1, norm), (2, n * hidden + 4)])
+        require(stream[i+2:i+2+len(expected)] == expected, "unexpected GDN value layout or projection copies")
+        count += n > 1
+    return dict(gdn_scans=len(scans), layout_uploads=count, layout_bytes=count * descriptor)
+
+
+def _account_worker(parts, by_request, reports):
+    """Keep raw model payload deltas distinct from CUDA layout traffic and DtoD work."""
+    previous = None
+    for index, (row, copies, (case, report)) in enumerate(zip(parts, by_request, reports, strict=True)):
+        prompt = case["tokens"]
+        generated = len(report["generated_token_ids"])
+        profile = report["gguf_profile"]
+        chunk = profile["memory_plan"]["max_chunk_tokens"]
+        require(report["request_index"] == index and report["reset_verified"] is True
+                and len(report["prompt_token_ids"]) == prompt and generated + 1 == case["decisions"],
+                "wrong request or missing reset replay")
+        stats = report["cuda"]
+        before, first, total = (stats[k] for k in ("before", "first", "total"))
+        placed = 0
+        if previous is None:
+            weights = [before[k] for k in ("resident_packed_bytes", "resident_scalar_bytes", "resident_grid_bytes")]
+            require(all(map(nonnegative, weights)), "invalid placement counters")
+            placed = sum(weights)
+            require(before["upload_bytes"] == placed and before["download_bytes"] == 0, "wrong placement bytes")
+        else:
+            require(before == previous, "discontinuous CUDA counters")
+
+        def per_pass(key):
+            a, b, c = before[key], first[key], total[key]
+            require(all(map(nonnegative, (a, b, c))) and 0 < b - a == c - b, f"inconsistent replay {key}")
+            return b - a
+
+        counts = work(prompt, generated, chunk)
+        scans = counts["recurrent_scans"]
+        layers = scans // counts["convolutions"]
+        require(per_pass("recurrent_scans") == per_pass("gdn_resident_output_batches") == scans,
+                "incomplete resident GDN route")
+        norm, rem = divmod(per_pass("gdn_norm_upload_bytes"), scans)
+        gate, extra = divmod(per_pass("gdn_scan_readback_avoided_bytes"), layers * (prompt + generated))
+        head = profile["output_projection"]
+        hidden, tail = divmod(head["input_bytes"], generated + 1)
+        require(not (rem or extra or tail) and norm > 0 and gate > 0 and gate % norm == 0
+                and hidden > 0 and head["rows"] == generated + 1, "invalid GDN transfer geometry")
+        sizes = [min(chunk, prompt - i) for i in range(0, prompt, chunk)] + [1] * generated
+        batches = [n for n in sizes for _ in range(layers)] * 2  # first pass and exact reset
+        accounting = _gdn_layout_uploads(copies, batches, gate, norm, hidden)
+        # Only the first request owns placement. Every later snapshot is cumulative.
+        sent = 2 * per_pass("upload_bytes") + placed
+        received = 2 * per_pass("download_bytes")
+        row.update(case=case["name"], request_sha256=case["wire"], logical_upload=sent, logical_download=received,
+                   upload_delta=row["directions"]["HtoD"]["bytes"] - sent,
+                   download_delta=row["directions"]["DtoH"]["bytes"] - received, accounting=accounting)
+        accounting.update(accounted_upload=sent + accounting["layout_bytes"],
+                          unexplained_upload=row["upload_delta"] - accounting["layout_bytes"],
+                          unexplained_download=row["download_delta"])
+        require(accounting["unexplained_upload"] == accounting["unexplained_download"] == 0,
+                f"unreconciled worker transfers for {case['name']}")
+        previous = total
 
 
 class _QueueIndex:
@@ -207,16 +307,21 @@ class _QueueIndex:
     def __init__(self, queues):
         self.items = []
         self.by_packet = defaultdict(int)
+        self.unique = {}
+        self.lifetimes = {}
         self.none = self.multiple = 0
         for q in queues:
+            require(q["parent"] not in self.lifetimes, "recycled copy queue")
+            self.lifetimes[q["parent"]] = (q["created"], q["retired"])
             for serial, issued, done in q["packets"]:
                 if q["retired"] and 0 < q["created"] <= issued < done <= q["retired"]:
                     key = q["node"], q["context"], q["lifetime"], q["parent"], serial
                     self.items.append((issued*NS, done*NS, key))
         self.items.sort()
         self.starts = [i[0] for i in self.items]
+        self.ends = sorted(i[1] for i in self.items)
 
-    def add(self, start, stop, begin, end):
+    def add(self, start, stop, begin, end, index):
         first = bisect_left(self.starts, start)
         last = bisect_right(self.starts, min(begin, stop))
         candidates = [key for _, done, key in self.items[first:last] if done >= end]
@@ -226,6 +331,47 @@ class _QueueIndex:
             self.multiple += 1
         else:
             self.by_packet[candidates[0]] += 1
+            self.unique[candidates[0]] = (index, begin, end)
+
+    def bind(self, parts, pid, counters, execution, runs):
+        """Count independently bracketed worker copies. Never grant LTS timing here."""
+        active = {n for p, n in counters["active"] if p == pid}
+        scheduled = {n for p, n in execution["execution"] if p == pid}
+        # Same context can own sibling queues. Require an unambiguous packet
+        # and the guaranteed interior of a running interval on its lifetime.
+        intervals = defaultdict(list)
+        for row in runs:
+            node, lifetime = row["node"], row["lifetime"]
+            lo, latest = row["start_qpc"]
+            earliest, hi = row["end_qpc"]
+            first, last = row["gpu_ticks"]
+            if (node in active & scheduled and 0 < lo <= latest < earliest <= hi
+                    and 0 < first < last and row["gpu_hz"] > 0):
+                intervals[node, lifetime].append((latest*NS, earliest*NS, lo, hi))
+        for values in intervals.values():
+            values.sort()
+        used = defaultdict(list)
+        if (not execution["reasons"] and not counters["reasons"]
+                and all(retired for _, retired in self.lifetimes.values())):
+            for key, (index, begin, end) in self.unique.items():
+                node, _, lifetime, queue, _ = key
+                created, retired = self.lifetimes[queue]
+                # A sibling may have been queued before this API call.
+                overlapping = bisect_left(self.starts, end) - bisect_right(self.ends, begin)
+                if self.by_packet[key] != 1 or overlapping != 1:
+                    continue
+                candidates = [row for row in intervals[node, lifetime]
+                              if row[0] <= begin < end <= row[1] and created <= row[2] <= row[3] <= retired]
+                if len(candidates) == 1:
+                    used[node, lifetime, candidates[0]].append(index)
+        counts = [0] * len(parts)
+        for indices in used.values():
+            if len(indices) == 1:
+                counts[indices[0]] += 1
+        for part, matched in zip(parts, counts, strict=True):
+            expected = sum(x["count"] for x in part["channels"] if x["engine"] == 2)
+            part["windows_copy"] = dict(async_copies=expected, independently_bound=matched,
+                                        complete=0 < expected == matched)
 
     def report(self):
         counts = self.by_packet.values()
@@ -255,9 +401,10 @@ def verify(directory, plan, job, windows, before_mib):
             and header["hz"] == w.TICKS and header["gpu"] == plan["gpu"] == job["env"]["CUDA_VISIBLE_DEVICES"]
             and launch["plan"] == job["plan"] and end["trace"] == windows["etw"]
             and stats == windows["pdh"], "changed copy owner or observation")
-    queues = []
+    queues, runs = [], []
     execution = w.execution(w._records(etw), header, ready, end, plan["wddm"]["engines"],
-                            gate["report"]["first"], release["qpc"], pid, clocks=clocks, copy_packets=queues)
+                            gate["report"]["first"], release["qpc"], pid, clocks=clocks,
+                            copy_packets=queues, copy_runs=runs)
     require(execution == windows["dxg"], "queue export changed execution evidence")
     intervals = [(a["qpc"], b["qpc"]) for a, b in zip(marks[5:-3:2], marks[6:-3:2], strict=True)]
     digest = sha256()
@@ -269,25 +416,24 @@ def verify(directory, plan, job, windows, before_mib):
                 digest.update(line)
                 yield json_value(line)
 
+    worker_reports = []
+    with (directory / "reports.jsonl").open("rb") as reports:
+        for slot, trace_row in zip(w.SLOTS, job["traces"], strict=True):
+            raw = reports.readline()
+            case = plan["cases"][slot]
+            require(sha256(raw).hexdigest() == trace_row["output_sha256"]
+                    and case["wire"] == trace_row["request_sha256"], "changed CUDA report")
+            worker_reports.append((case, json_value(raw)))
+        require(not reports.read(1), "extra CUDA report")
     result = coverage(records(), plan_sha=job["plan"], pid=pid, birth=birth, gpu=plan["gpu"],
-                      launch=launch["qpc"], windows=intervals, cleanup=cleanup["qpc"], copy_queues=queues)
+                      launch=launch["qpc"], windows=intervals, cleanup=cleanup["qpc"], copy_queues=queues,
+                      worker_reports=worker_reports, windows_evidence=(stats, execution, runs))
+    for part, slot, row in zip(result["requests"], w.SLOTS, job["traces"], strict=True):
+        part.update(slot=slot, request_sha256=row["request_sha256"], output_sha256=row["output_sha256"])
     require(digest.hexdigest() == job["cupti_sha256"] and len(intervals) == len(w.SLOTS)
             and result["control"]["open"][-1] >= assigned["qpc"], "changed capture or early CUDA start")
-    # The model counts logical traffic, including resident placement on
-    # the first request. DtoD copies are outside these two counters.
-    sent = received = 0
-    with (directory / "reports.jsonl").open("rb") as reports:
-        for slot, row, trace_row in zip(w.SLOTS, result["requests"], job["traces"], strict=True):
-            raw = reports.readline()
-            require(sha256(raw).hexdigest() == trace_row["output_sha256"], "changed CUDA report")
-            total = json_value(raw)["cuda"]["total"]
-            row.update(case=plan["cases"][slot]["name"], request_sha256=trace_row["request_sha256"],
-                       logical_upload=total["upload_bytes"] - sent, logical_download=total["download_bytes"] - received)
-            sent, received = total["upload_bytes"], total["download_bytes"]
-            row["upload_delta"] = row["directions"]["HtoD"]["bytes"] - row["logical_upload"]
-            row["download_delta"] = row["directions"]["DtoH"]["bytes"] - row["logical_download"]
-        require(not reports.read(1), "extra CUDA report")
-    result.update(device_execution_covered=True, trace_sha256=job["cupti_sha256"],
+    result.update(device_execution_covered=True, device_bytes_reconciled=True, trace_sha256=job["cupti_sha256"],
+                  worker_copy_runs=len(runs),
                   job_sha256=cleanup["job"], windows_reasons=windows["reasons"],
                   logical_bytes_match=all(not r["upload_delta"] and not r["download_delta"]
                                           for r in result["requests"]))

@@ -90,6 +90,7 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 - `candle-transformers/src/models/qwen4/gguf_q8_cuda.rs`
 - `candle-transformers/src/models/qwen4/gguf_residual_cuda.rs`
 - `candle-transformers/src/models/qwen4/gguf_routed_cuda.rs`
+- `candle-transformers/src/models/qwen4/gguf_expert_graph.rs`
 - `candle-transformers/src/models/qwen4/gguf_routed_cuda_tests.rs`
 - `candle-transformers/src/models/qwen4/gguf_scan_cuda.rs`
 - `docs/qwen4/RESIDENT_CUDA.md`
@@ -284,3 +285,6 @@ AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=register the sessi
 AI-edited: 2026-12-11 | agent=Codex/root | task=work | change=register the Qwen4 GGUF CPU generation path
 AI-edited: 2026-12-13 | agent=Codex/root | task=work | change=register the long-context CPU sources and replay guide
 AI-edited: 2026-12-26T23:41:26-05:00 | agent=Codex/root | task=docs | change=register the model-free CUPTI retirement control
+
+---
+AI-edited: 2026-12-27T10:20:41-05:00 | agent=Codex/root | task=docs | change=register the optional one-row CUDA expert graph

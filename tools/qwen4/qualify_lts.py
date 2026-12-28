@@ -23,6 +23,7 @@ from eval_packet import json_value
 from intake import require, sha256
 from lts_worker import NativeWorker
 from single_worker import Busy, job_runner
+from wddm_sensor import DedicatedMemory, nvml_sampler, pair_identity
 
 
 PHASES = ("cancel", "recovery", "suite1", "suite2", "suite3", wddm_timing.DIAGNOSTIC)
@@ -53,72 +54,214 @@ def gpu_info(uuid):
     return driver, int(utilization)
 
 
-def admit(plan, directory):
+def _observed_processes(ids, before, reviewed, bound, *, pair=None, history=None, accepted=None,
+                        windows=None):
+    """Bracket the NVIDIA sample and image lookups with native creation times."""
+    observed = wddm_timing.process_times()
+    specific = {Path(row["path"]) for row in bound}
+    pinned_pids = {row["pid"] for row in bound}
+    candidates = {}
+    for pid in sorted(ids):
+        row = dict(pid=pid, before=before.get(pid), born=observed.get(pid))
+        candidates[pid] = row
+        try:
+            proc = psutil.Process(pid)
+            path = Path(proc.exe())
+            row.update(path=str(path), created=proc.create_time())
+            if pair and path == Path(pair):
+                row.update(pair_identity(proc, str(path), observed))
+                row["parent_before"] = before.get(row["parent"])
+                continue
+            if pair and pid in history:
+                row["error"] = "Playwright PID changed image"
+                continue
+            if path in reviewed and path not in specific and pid not in pinned_pids:
+                continue
+            parent = proc.ppid()
+            row.update(parent=parent, parent_before=before.get(parent), parent_born=observed.get(parent))
+            row["parent_path"] = psutil.Process(parent).exe()
+            if not path.is_absolute() or not Path(row["parent_path"]).is_absolute():
+                row["error"] = "missing image"
+        except (psutil.Error, OSError) as exc:
+            row["error"] = type(exc).__name__
+
+    # Snapshot all identities before hashing any unreviewed image.
+    after = wddm_timing.process_times()
+    desktop, refused = {}, []
+    for pid, row in candidates.items():
+        row["after"] = after.get(pid)
+        stable = bool(row["born"]) and row["before"] == row["born"] == row["after"]
+        approved = False
+        if "parent" in row:
+            row["parent_after"] = after.get(row["parent"])
+            stable = (stable and bool(row["parent_born"]) and row["parent_born"] < row["born"]
+                      and row["parent_before"] == row["parent_born"] == row["parent_after"])
+            if pair and Path(row["path"]) == Path(pair):
+                approved = (stable and "error" not in row and pid not in pinned_pids
+                            and wddm_timing.match_pair(row, pair, history))
+                if approved:
+                    accepted.append(row)
+            else:
+                approved = "error" not in row and stable and any(
+                    all(row[key] == item[key] for key in ("pid", "born", "parent", "parent_born"))
+                    and all(Path(row[key]) == Path(item[key]) for key in ("path", "parent_path"))
+                    for item in bound)
+                if approved and windows is not None:
+                    windows.append(row)
+        elif "error" not in row:
+            approved = stable and Path(row["path"]) in reviewed
+        if approved:
+            desktop[pid] = [row["path"], row["created"]]
+        else:
+            row["stable"] = stable and "error" not in row
+            refused.append(row)
+    return desktop, refused
+
+
+def _save_refusal(directory, samples, rows, sampler):
+    """File hashes are for subsequent review only. They cannot admit a PID."""
+    for row in rows:
+        if not row["stable"]:
+            continue
+        for key in ("path", "parent_path"):
+            try:
+                row[key + "_sha256"] = digest(row[key])
+            except OSError as exc:
+                row[key + "_error"] = type(exc).__name__
+    final = wddm_timing.process_times()
+    for row in rows:
+        if row["stable"]:
+            row.update(final=final.get(row["pid"]), parent_final=final.get(row["parent"]))
+            row["stable"] = (row["final"] == row["born"] and row["parent_final"] == row["parent_born"]
+                             and "path_sha256" in row and "parent_path_sha256" in row)
+    save(directory / "admission-processes.json",
+         dict(owner=digest(directory / "owner.json"), sample_index=len(samples) - 1,
+              refusal=digest(directory / "admission-refused.json"), processes=rows, sampler=sampler.binding))
+
+
+def admit(plan, directory, sampler):
     """Recheck the exact desktop executables and freeze current identities per launch."""
     reviewed = {Path(row["path"]): row["sha"] for row in plan["desktop"]}
     for path, expected in reviewed.items():
         require(digest(path) == expected, f"desktop identity changed {path}")
     shared = wddm_timing.diagnostic(plan, directory.name)
-    bound = plan["wddm"].get("instances", []) if shared else []
+    clients = wddm_timing.windows_clients(plan, shared)
+    bound = plan["wddm"].get("instances", []) if shared else clients
     for row in bound:
         for key in ("path", "parent_path"):
             path = row[key]
             require(Path(path).is_absolute() and digest(path) == plan["pins"].get(path),
-                    "unbound diagnostic process")
+                    "unbound desktop process")
     start = time.monotonic()
     marker = None
     samples = []
+    capture = shared != wddm_timing.SHARED_V2
+    pair = plan["wddm"].get("playwright_pair") if shared == wddm_timing.SHARED else None
+    if pair:
+        require(digest(pair) == wddm_timing.PLAYWRIGHT_SHA256, "changed Playwright image")
+    pair_samples, history, observations = [], {}, []
+    refused = []
     while time.monotonic() - start < 240:
-        driver, utilization = gpu_info(plan["gpu"])
+        driver, utilization = sampler.info()
         require(driver == plan["driver"], "NVIDIA driver changed")
-        free, ids = check.gpu_sample(plan["gpu"])
-        desktop = {}
-        births = wddm_timing.process_times() if bound else {}
-        for pid in ids:
-            try:
-                proc = psutil.Process(pid)
-                path = Path(proc.exe())
-                if path in reviewed or any(
-                    row["pid"] == pid and Path(row["path"]) == path and births.get(pid) == row["born"]
-                    and proc.ppid() == row["parent"] and births.get(row["parent"]) == row["parent_born"]
-                    and Path(psutil.Process(row["parent"]).exe()) == Path(row["parent_path"]) for row in bound
-                ):
-                    desktop[pid] = [str(path), proc.create_time()]
-            except psutil.Error:
-                pass
+        before = wddm_timing.process_times() if capture else None
+        free, ids = sampler.sample()
+        if capture:
+            accepted, windows = [], []
+            desktop, refused = _observed_processes(ids, before, reviewed, bound, pair=pair,
+                                                   history=history, accepted=accepted,
+                                                   windows=windows if clients else None)
+            pair_samples.append(accepted)
+            if clients:
+                observations.append(windows)
+        else:
+            desktop = {}
+            births = wddm_timing.process_times() if bound else {}
+            for pid in ids:
+                try:
+                    proc = psutil.Process(pid)
+                    path = Path(proc.exe())
+                    if path in reviewed or any(
+                        row["pid"] == pid and Path(row["path"]) == path and births.get(pid) == row["born"]
+                        and proc.ppid() == row["parent"] and births.get(row["parent"]) == row["parent_born"]
+                        and Path(psutil.Process(row["parent"]).exe()) == Path(row["parent_path"]) for row in bound
+                    ):
+                        desktop[pid] = [str(path), proc.create_time()]
+                except psutil.Error:
+                    pass
         ram = psutil.virtual_memory().available
         now = time.monotonic()
         unknown = sorted(ids - desktop.keys())
         samples.append([now - start, free, utilization, ram, unknown])
         if not wddm_timing.admitted_sample(free, utilization, ram, unknown, shared):
-            if plan.get("wddm"):
-                break  # One continuous observation, never search for a quieter interval.
-            marker = None
-        elif marker is None:
+            break  # One continuous observation, never search for a quieter interval.
+        if clients:
+            if len(windows) != len(clients):
+                break
+            wddm_timing.check_windows_sample(clients, windows)
+        if marker is None:
             marker = now
         elif now - marker >= 15:
-            report = dict(samples=samples, driver=driver, desktop=desktop)
+            report = dict(samples=samples, driver=driver, desktop=desktop, sampler=sampler.binding)
+            if clients:
+                report["windows_clients"] = observations
+            if pair:
+                report["pairs"] = pair_samples
             report["observation_s" if shared else "quiet_s"] = now - marker
             save(directory / "admission.json", report)
             return free, desktop
         time.sleep(1)
     save(directory / "admission-refused.json", samples)
+    if clients:
+        save(directory / "admission-windows.json",
+             dict(windows_clients=observations, refusal=digest(directory / "admission-refused.json")))
+    if refused:
+        _save_refusal(directory, samples, refused, sampler)
     raise RuntimeError("RTX 4090 admission refused" if shared else "no clean 15-second RTX 4090 admission")
 
 
 class Monitor:
-    def __init__(self, worker, before, desktop):
+    def __init__(self, worker, before, desktop, memory=None, *, sampler=None, clients=None):
         self.worker = worker
         self.before = before
         self.desktop = desktop
+        self.memory = memory
+        self.sampler = sampler
+        self.clients = clients
+        self.observations = []
+        if memory:
+            self.charge = dict(pid=worker.process.pid, luid=memory.luid, physical=memory.physical, readings=[])
         self.samples = []
         self.errors = set()
         self.done = threading.Event()
         self.last = time.monotonic()
 
     def sample(self):
-        free, pids = check.gpu_sample(self.worker.slot)
+        if self.clients:
+            before = wddm_timing.process_times()
+        free, pids = (self.sampler.sample() if self.sampler is not None
+                      else check.gpu_sample(self.worker.slot))
+        if self.clients:
+            windows = []
+            _observed_processes(pids.intersection(row["pid"] for row in self.clients),
+                                before, {}, self.clients, windows=windows)
+            self.observations.append(windows)
+            try:
+                wddm_timing.check_windows_sample(self.clients, windows)
+            except ValueError:
+                self.errors.add("Windows client identity changed")
+        if self.memory:
+            reading = []
+            if "error" not in self.charge:
+                try:
+                    reading = self.memory.sample(self.worker.process.pid)
+                except (OSError, TypeError, ValueError) as exc:
+                    # Keep the independent reserve monitor running on sensor failure.
+                    self.charge["error"] = str(exc)
+                    self.errors.add("missing worker memory telemetry")
         now = time.monotonic()
+        if self.memory:
+            self.charge["readings"].append([now, *reading])
         if now - self.last > 5:
             self.errors.add("GPU sampling gap")
         self.last = now
@@ -153,7 +296,7 @@ class Monitor:
             self.done.set()
             thread.join()
 
-    def postflight(self):
+    def postflight(self, job=None, spec=None):
         worker = self.worker
         pid = worker.process.pid
         count = len(self.samples)
@@ -170,10 +313,27 @@ class Monitor:
                     and free > self.before - 1024)
         if not released:
             self.errors.add("GPU release unverified")
-        return dict(before_mib=self.before, after_mib=free, owned_release=released,
-                    samples=self.samples, count=count,
-                    minimum_free_mib=min(s[1] for s in self.samples), release_ms=1000*elapsed,
-                    timing_valid=not self.errors, reasons=sorted(self.errors))
+        # owned_release is the historical combined gate, including board headroom.
+        timing = dict(before_mib=self.before, after_mib=free, owned_release=released,
+                      samples=self.samples, count=count,
+                      minimum_free_mib=min(s[1] for s in self.samples), release_ms=1000*elapsed,
+                      timing_valid=not self.errors, reasons=sorted(self.errors))
+        if self.sampler is not None:
+            timing["sampler"] = self.sampler.binding
+        if self.clients:
+            timing["windows_clients"] = self.observations
+        if self.memory:
+            timing["worker_memory"] = self.charge
+            if count and job and job.get("cleanup"):
+                try:
+                    timing["release"] = wddm_timing.release_evidence(job, timing, spec)
+                except (KeyError, TypeError, ValueError) as exc:
+                    # Preserve the raw observations even when the binding fails.
+                    timing["release_error"] = str(exc)
+            if not timing.get("release", {}).get("worker_vram", {}).get("verified"):
+                self.errors.add("worker VRAM release unverified")
+                timing.update(timing_valid=False, reasons=sorted(self.errors))
+        return timing
 
 
 def checked_inputs(folder, plan):
@@ -194,7 +354,34 @@ def checked_inputs(folder, plan):
     return refs
 
 
-def operation(worker, packet, refs, cancel, recording=None, *, slots=None, after_reply=None):
+def check_expert_graph(row, previous):
+    """The frozen prompts have no one-row prefill tails. Count only decode."""
+    fields = {"primers", "captures", "launches", "replays", "setup_us"}
+    graph = row.get("expert_graph")
+    require(isinstance(graph, dict) and set(graph) == {"before", "first", "total"},
+            "missing expert graph snapshots")
+    for stats in graph.values():
+        require(isinstance(stats, dict) and set(stats) == fields
+                and all(type(v) is int and v >= 0 for v in stats.values()), "invalid graph counters")
+    before = graph["before"]
+    require(before == (previous if previous is not None else dict.fromkeys(fields, 0)),
+            "discontinuous graph counters")
+    steps = len(row["generated_token_ids"])
+    require(steps >= 3, "insufficient graph coverage")
+    for stage in ("first", "total"):
+        end = graph[stage]
+        layers = 40 if previous is None and stage == "first" else 0
+        launches = 40 * steps - layers
+        require(end["primers"] - before["primers"] == end["captures"] - before["captures"] == layers
+                and end["launches"] - before["launches"] == launches
+                and end["replays"] - before["replays"] == launches - layers
+                and (end["setup_us"] > 0 if layers else end["setup_us"] == before["setup_us"]),
+                f"expert graph work differs at {stage}")
+        before = end
+    return graph["total"]
+
+
+def operation(worker, packet, refs, cancel, recording=None, *, slots=None, after_reply=None, graph=False):
     previous = None
     rows = []
     for index, (name, case, cpu, _) in enumerate(refs):
@@ -233,6 +420,10 @@ def operation(worker, packet, refs, cancel, recording=None, *, slots=None, after
             nonlocal previous
             counts = check.check_request(case, cpu, row, flags=FLAGS)
             previous = check.check_dispatch(row, previous, counts)
+            if graph:
+                check_expert_graph(row, rows[-1]["expert_graph"]["total"] if rows else None)
+            else:
+                require("expert_graph" not in row, "unrequested expert graph")
             return (row["shard_authentication_ms"] > 0) == (index == 0)
 
         row = worker.finish(ticket, len(expected), validate)
@@ -260,7 +451,12 @@ def score(rows, traces):
 
 
 def command(plan):
-    return [plan["exe"], *FLAGS, "--inputs", str(Path(plan["config"]).parent.parent),
+    graph = []
+    if "expert_graph" in plan:
+        require(plan["expert_graph"] is True and plan.get("diagnostic") == wddm_timing.SHARED
+                and "cupti_copy" not in plan, "expert graph requires an unprofiled shared diagnostic")
+        graph = ["--gguf-expert-graph"]
+    return [plan["exe"], *FLAGS, *graph, "--inputs", str(Path(plan["config"]).parent.parent),
             "--vocab", plan["vocab"], "--requests-jsonl", "-", "--gguf-dir", plan["weights"],
             "--gguf-gsq-rco", "--gguf-context", "6144", "--gguf-long", "--max-new-tokens", "32",
             "--verify-reset", "--trace-request-context", "--trace-request-events"]
@@ -308,13 +504,14 @@ def run(folder, plan_sha, phase):
     job = dict(owner_pid=os.getpid(), owner_created=psutil.Process().create_time(),
                owner_executable=psutil.Process().exe(), command=cli, env=overrides, plan=plan_sha,
                phase=phase, output=str(directory), endpoints=[], started=runner.utc_now(),
-               timeout_seconds=WALL_LIMIT, shutdown="stdin EOF, bounded owned Job termination")
+               timeout_seconds=WALL_LIMIT, shutdown="stdin EOF, bounded owned Job termination",
+               track_worker_memory=True)
     save(directory / "owner.json", job)
-    if measured:
-        require(plan.get("wddm"), "a bound WDDM observer is required for measured launches")
+    require(plan.get("wddm"), "a bound WDDM adapter is required for worker memory")
     capture = wddm_timing.recorder(directory, plan) if measured else nullcontext()
-    with capture as recording:
-        rows, timing = launch_job(plan, job, worker, refs, cancel, recording)
+    with DedicatedMemory(plan["gpu"], plan["wddm"]) as memory, capture as recording, \
+            nvml_sampler(plan, recording) as sampler:
+        rows, timing = launch_job(plan, job, worker, refs, cancel, recording, sampler, memory)
     if measured:
         try:
             proof = wddm_timing.verify(directory, plan, job, timing)
@@ -335,7 +532,7 @@ def run(folder, plan_sha, phase):
     finish_phase(folder, plan, plan_sha, phase, previous, worker, job, rows, refs, timing)
 
 
-def launch_job(plan, job, worker, refs, cancel, recording):
+def launch_job(plan, job, worker, refs, cancel, recording, sampler, memory=None):
     directory = worker.directory
     runner = worker.runner
     cli, overrides = job["command"], job["env"]
@@ -355,7 +552,7 @@ def launch_job(plan, job, worker, refs, cancel, recording):
     monitor = None
     try:
         with worker:
-            before, desktop = admit(plan, directory)
+            before, desktop = admit(plan, directory, sampler)
             require(digest(plan["exe"]) == plan["exe_sha256"], "binary changed during admission")
             limits = runner.query_job_limits(worker.api, worker.job)
             require(limits.JobMemoryLimit == 20 << 30 and limits.BasicLimitInformation.ActiveProcessLimit == 1
@@ -383,12 +580,13 @@ def launch_job(plan, job, worker, refs, cancel, recording):
                 recording.mark("assigned", member=worker.members[0], launch=digest(directory / "launch.json"),
                                born=wddm_timing.worker_birth(worker.process.pid))
             print(job["phase"], "assigned", worker.process.pid, "free MiB", before, flush=True)
-            monitor = Monitor(worker, before, desktop)
+            clients = wddm_timing.windows_clients(plan, wddm_timing.diagnostic(plan, directory.name))
+            monitor = Monitor(worker, before, desktop, memory, sampler=sampler, clients=clients)
             try:
                 with monitor.observe():
                     slots = wddm_timing.SLOTS if job["phase"] == wddm_timing.DIAGNOSTIC else None
                     rows = operation(worker, directory.parent / "requests.jsonl", refs, cancel, recording,
-                                     slots=slots, after_reply=after_reply)
+                                     slots=slots, after_reply=after_reply, graph=plan.get("expert_graph", False))
             finally:
                 peak = runner.query_job_limits(worker.api, worker.job)
                 job.update(peak_job_bytes=peak.PeakJobMemoryUsed, peak_process_bytes=peak.PeakProcessMemoryUsed)
@@ -400,7 +598,7 @@ def launch_job(plan, job, worker, refs, cancel, recording):
         save(directory / "job.json", job)
         if monitor:
             if worker.closing is not None:
-                timing = monitor.postflight()
+                timing = monitor.postflight(job, plan.get("wddm"))
             else:
                 timing = dict(samples=monitor.samples, timing_valid=False, reasons=["missing closure"])
             if recording:
@@ -414,6 +612,9 @@ def launch_job(plan, job, worker, refs, cancel, recording):
 def finish_phase(folder, plan, plan_sha, phase, previous, worker, job, rows, refs, timing):
     directory = worker.directory
     cancel = phase == "cancel"
+    if plan.get("wddm"):
+        require(timing.get("release") == wddm_timing.release_evidence(job, timing, plan["wddm"])
+                and timing["release"]["worker_vram"]["verified"], "unverified worker VRAM release")
     require(worker.job is None and not worker.cleanup["active_after_wait"]
             and worker.cleanup["pipes_closed"] and worker.cleanup["process_handle_closed"]
             and job["available_after"] >= HOST_MIN and 0 < job["peak_job_bytes"] <= worker.memory_bytes
@@ -428,6 +629,8 @@ def finish_phase(folder, plan, plan_sha, phase, previous, worker, job, rows, ref
                   accepted=len(rows), peak_job_bytes=job["peak_job_bytes"], release_ms=timing["release_ms"],
                   minimum_free_mib=timing["minimum_free_mib"], timing_valid=timing["timing_valid"],
                   timing_reasons=timing["reasons"], decisions=sum(len(row["logits_sha256"]) for row in rows))
+    if "release" in timing:
+        result["release"] = timing["release"]
     if cancel:
         require(worker.cancelled and not rows and worker.index == 0
                 and "late_delivery_rejected" in worker.events and "busy_rejected" in worker.events

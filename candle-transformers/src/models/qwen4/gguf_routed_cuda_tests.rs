@@ -283,6 +283,7 @@ fn routed_chain_preserves_order_and_rejects_invalid_routes() -> Result<()> {
     gpu.routed
         .lock()
         .map_err(|_| Error::msg("expert workspace poisoned"))?
+        .buffers
         .status = Some(dev.clone_htod(&[1u32])?);
     let short = e.forward(&larger.narrow(0, 1, 1)?, &ids, &weights)?;
     assert_eq!(short.to_vec2::<f32>()?, actual.to_vec2::<f32>()?);
@@ -293,8 +294,18 @@ fn routed_chain_preserves_order_and_rejects_invalid_routes() -> Result<()> {
 #[test]
 #[ignore = "requires a CUDA device"]
 fn joined_shared_experts_match_separate_branches_and_save_transfers() -> Result<()> {
+    joined_fixture(false)
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn one_row_graph_replays_fresh_routes_and_rejects_rebinding() -> Result<()> {
+    joined_fixture(true)
+}
+
+fn joined_fixture(graph: bool) -> Result<()> {
     use crate::models::qwen4::{bf16_projection::Projection, gguf_hybrid::ResidentOptions};
-    let gpu = Hybrid::with_options(
+    let mut gpu = Hybrid::with_options(
         &Device::new_cuda(0)?,
         ResidentOptions {
             gpu_routing: true,
@@ -302,6 +313,9 @@ fn joined_shared_experts_match_separate_branches_and_save_transfers() -> Result<
             ..Default::default()
         },
     )?;
+    if graph {
+        Hybrid::enable_expert_graph(&mut gpu)?;
+    }
     let mut grids = Grids::new();
     let mut create = |dtype: GgmlDType, block: &[u8]| -> Result<_> {
         let rows = block.repeat(128);
@@ -412,6 +426,99 @@ fn joined_shared_experts_match_separate_branches_and_save_transfers() -> Result<
         );
         assert_eq!(after.shared_projections - separate.shared_projections, 3);
         let dev = gpu.device.as_cuda_device()?;
+        if graph && rows == 1 {
+            // The first row primed the private allocations. Alternate the
+            // route, scale and batch size around capture and subsequent replays.
+            let mut first = None;
+            let mut ids = Vec::new();
+            for (offset, count, scale) in [(0, 1, 0.5f32), (2, 1, 0.25), (0, 9, 0.75), (0, 1, 0.5)]
+            {
+                let input = inputs.narrow(0, offset, count)?;
+                let scales = Tensor::full(scale, (count, 1), &Device::Cpu)?;
+                let mut eager = Vec::new();
+                let (routed, _) = experts
+                    .route_on_device(&input, &router, 2, &mut |_, t| eager.push(t.clone()))?;
+                let shared = gpu
+                    .shared(&gate, &up, &down, &input)?
+                    .broadcast_mul(&scales)?;
+                let expected = (&routed + &shared)?;
+                if count == 1 {
+                    let mut row = experts.graph.as_ref().unwrap().lock().unwrap();
+                    let status = row.routed.status.as_mut().unwrap();
+                    dev.memcpy_htod(&[1u32], status)?;
+                }
+                let mut seen = Vec::new();
+                let (actual, sent) = experts.route_joined(
+                    &input,
+                    &router,
+                    2,
+                    SharedBranch {
+                        gpu: &gpu,
+                        weights,
+                        scales: &scales,
+                        mixed: None,
+                    },
+                    &mut |_, t| seen.push(t.clone()),
+                )?;
+                assert_eq!(sent, 0);
+                assert_eq!(seen.len(), 4);
+                assert_eq!(seen[0].to_vec2::<u32>()?, eager[0].to_vec2::<u32>()?);
+                assert_eq!(bits(&seen[1])?, bits(&eager[1])?);
+                assert_eq!(bits(&seen[2])?, bits(&routed)?);
+                assert_eq!(bits(&seen[3])?, bits(&shared)?);
+                assert_eq!(bits(&actual)?, bits(&expected)?);
+                if count == 1 {
+                    ids.push(seen[0].to_vec2::<u32>()?);
+                    if offset == 0 {
+                        assert_eq!(first.get_or_insert(bits(&actual)?), &bits(&actual)?);
+                    }
+                }
+            }
+            assert_ne!(ids[0], ids[1]);
+            let stats = *gpu.graph_stats.as_ref().unwrap().lock().unwrap();
+            assert_eq!(
+                (stats.primers, stats.captures, stats.launches, stats.replays),
+                (1, 1, 3, 2)
+            );
+            let changed = weight((64, 256), 43)?;
+            let err = experts
+                .route_joined(
+                    &input,
+                    &router,
+                    2,
+                    SharedBranch {
+                        gpu: &gpu,
+                        weights: [&changed, &up, &down],
+                        scales: &scales,
+                        mixed: None,
+                    },
+                    &mut |_, _| {},
+                )
+                .unwrap_err();
+            assert!(err.to_string().contains("graph binding changed"));
+            assert_eq!(*gpu.graph_stats.as_ref().unwrap().lock().unwrap(), stats);
+            // A poisoned binding cannot run again within this session.
+            let run = || {
+                experts.route_joined(
+                    &input,
+                    &router,
+                    2,
+                    SharedBranch {
+                        gpu: &gpu,
+                        weights,
+                        scales: &scales,
+                        mixed: None,
+                    },
+                    &mut |_, _| {},
+                )
+            };
+            assert!(run().unwrap_err().to_string().contains("cannot be reused"));
+            gpu.start_graph_session()?;
+            assert_eq!(bits(&run()?.0)?, bits(&expected)?);
+            let fresh = *gpu.graph_stats.as_ref().unwrap().lock().unwrap();
+            assert_eq!((fresh.primers, fresh.captures, fresh.launches), (1, 0, 0));
+            continue;
+        }
         let resident = dev.clone_htod(&input.flatten_all()?.to_vec1::<f32>()?)?;
         let (reused, _) = experts.route_joined(
             &input,

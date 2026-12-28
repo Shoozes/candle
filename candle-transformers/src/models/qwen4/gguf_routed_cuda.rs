@@ -11,6 +11,9 @@ use candle::quantized::QTensor;
 use candle::{bail, CudaDevice, Device, Error, Result, Tensor};
 use std::collections::HashMap;
 
+#[path = "gguf_expert_graph.rs"]
+mod graph;
+
 #[cfg(test)]
 #[path = "gguf_routed_cuda_tests.rs"]
 mod tests;
@@ -25,13 +28,18 @@ pub(crate) struct SharedBranch<'a> {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct Buffers {
+pub(super) struct Workspace {
+    input: Option<CudaSlice<f32>>,
+    buffers: Buffers,
+}
+
+#[derive(Debug, Default)]
+struct Buffers {
     stream: Option<CudaSlice<u8>>,
     logits: Option<CudaSlice<f32>>,
     tiles: Option<CudaSlice<u32>>,
     ids: Option<CudaSlice<u32>>,
     weights: Option<CudaSlice<f32>>,
-    input: Option<CudaSlice<f32>>,
     encoded: Option<CudaSlice<u8>>,
     gate: Option<CudaSlice<f32>>,
     up: Option<CudaSlice<f32>>,
@@ -111,10 +119,10 @@ pub(crate) fn reserve_stream(gpu: &Hybrid, size: usize) -> Result<()> {
         .routed
         .lock()
         .map_err(|_| Error::msg("qwen4 CUDA: unavailable expert workspace"))?;
-    if work.stream.is_some() || size == 0 {
+    if work.buffers.stream.is_some() || size == 0 {
         bail!("qwen4 CUDA: invalid expert staging request")
     }
-    work.stream = Some(gpu.device.as_cuda_device()?.alloc_zeros::<u8>(size)?);
+    work.buffers.stream = Some(gpu.device.as_cuda_device()?.alloc_zeros::<u8>(size)?);
     Ok(())
 }
 
@@ -386,6 +394,7 @@ pub(super) fn encode<'a>(
     Ok(data.slice(..size))
 }
 
+#[derive(Clone, Copy)]
 enum Routes<'a> {
     Host(&'a [Vec<u32>], &'a [Vec<f32>]),
     Device(&'a super::dense::Dense, usize),
@@ -395,6 +404,8 @@ enum Routes<'a> {
 type ObserveRoute<'a> = &'a mut dyn FnMut(&'static str, &Tensor);
 
 pub(crate) struct Experts {
+    // Release the executable before the immutable matrices it references.
+    graph: Option<Box<std::sync::Mutex<graph::Row>>>,
     gpu: Arc<Hybrid>,
     gate: Matrix,
     up: Matrix,
@@ -436,6 +447,7 @@ impl Experts {
             bail!("qwen4 CUDA: incompatible routed gate, up and down matrices")
         }
         Ok(Self {
+            graph: gpu.graph_stats.as_ref().map(|_| Box::default()),
             gpu,
             gate,
             up,
@@ -527,7 +539,7 @@ impl Experts {
         routes: Routes<'_>,
         source: Option<Split<'_>>,
         shared: Option<SharedBranch<'_>>,
-        #[cfg(test)] mut observe: Option<ObserveRoute<'_>>,
+        #[cfg(test)] observe: Option<ObserveRoute<'_>>,
     ) -> Result<(Tensor, usize)> {
         let (tokens, width) = xs.dims2()?;
         let k = match routes {
@@ -560,40 +572,122 @@ impl Experts {
             bail!("qwen4 CUDA: invalid routed input or expert count")
         }
         let dev = self.gpu.device.as_cuda_device()?;
-        let mut workspace = self
-            .gpu
-            .routed
-            .lock()
-            .map_err(|_| Error::msg("qwen4 CUDA: unavailable expert workspace"))?;
+        let resident = shared.as_ref().and_then(|s| s.mixed);
+        let (values, sent) = if let (Some(row), 1, Routes::Device(router, _), Some(branch)) =
+            (&self.graph, tokens, routes, &shared)
+        {
+            if resident.is_some() || source.is_some() {
+                bail!("qwen4 CUDA: graph requires resident weights and a staged input")
+            }
+            let mut row = row
+                .lock()
+                .map_err(|_| Error::msg("qwen4 CUDA: poisoned expert graph"))?;
+            (
+                row.run(
+                    self,
+                    router,
+                    k,
+                    xs,
+                    branch,
+                    #[cfg(test)]
+                    observe,
+                )?,
+                0,
+            )
+        } else {
+            let mut workspace = self
+                .gpu
+                .routed
+                .lock()
+                .map_err(|_| Error::msg("qwen4 CUDA: unavailable expert workspace"))?;
+            let Workspace { input, buffers } = &mut *workspace;
+            let x = if let Some(mixed) = resident {
+                if mixed.len() < xs.elem_count() || !Arc::ptr_eq(mixed.stream(), &dev.cuda_stream())
+                {
+                    bail!("qwen4 CUDA: incompatible resident mixed input");
+                }
+                mixed.slice(..xs.elem_count())
+            } else {
+                stage_input(input, dev, xs)?
+            };
+            let sent = self.enqueue(dev, &x, routes, source, tokens, k, buffers)?;
+            let values = self.readback(
+                xs,
+                &x,
+                buffers,
+                shared.as_ref(),
+                None,
+                k,
+                #[cfg(test)]
+                observe,
+            )?;
+            (values, sent)
+        };
+        if values.iter().any(|v| !v.is_finite()) {
+            bail!("qwen4 CUDA: nonfinite routed expert result")
+        }
+        self.gpu.update(|s| {
+            s.streamed_batches += u64::from(sent != 0);
+            s.streamed_weight_bytes += sent as u64;
+            s.upload_bytes += sent as u64;
+            s.routed_batches += 1;
+            s.routed_selections += count as u64;
+            if self.gpu.options.batched_iq && tokens >= 8 {
+                s.batched_iq_projections += 3;
+            }
+            if matches!(routes, Routes::Device(..)) {
+                s.dense_projections += 1;
+                s.gpu_routing_batches += 1;
+            } else {
+                s.upload_bytes += 2 * count as u64 * 4;
+            }
+            let bytes = xs.elem_count() as u64 * 4;
+            if resident.is_some() {
+                s.mixed_reuse_batches += 1;
+                s.mixed_reuse_bytes += bytes;
+            } else {
+                s.upload_bytes += bytes;
+            }
+            s.download_bytes += values.len() as u64 * 4;
+        });
+        Ok((
+            Tensor::from_vec(values, (tokens, width), &Device::Cpu)?,
+            sent,
+        ))
+    }
+
+    // Only the resident device route is captured. It has no host transfers.
+    #[allow(clippy::too_many_arguments)]
+    fn enqueue(
+        &self,
+        dev: &CudaDevice,
+        x: &CudaView<'_, f32>,
+        routes: Routes<'_>,
+        source: Option<Split<'_>>,
+        tokens: usize,
+        k: usize,
+        buffers: &mut Buffers,
+    ) -> Result<usize> {
+        let count = product(tokens, k)?;
         let Buffers {
             stream,
             logits,
             tiles,
             ids: indices,
             weights: mixture,
-            input,
             encoded,
             gate,
             up,
             down,
             status,
             output,
-        } = &mut *workspace;
-        let resident = shared.as_ref().and_then(|s| s.mixed);
-        let x = if let Some(mixed) = resident {
-            if mixed.len() < xs.elem_count() || !Arc::ptr_eq(mixed.stream(), &dev.cuda_stream()) {
-                bail!("qwen4 CUDA: incompatible resident mixed input");
-            }
-            mixed.slice(..xs.elem_count())
-        } else {
-            stage_input(input, dev, xs)?
-        };
+        } = buffers;
         let (mut transfer, ids, weights) = match routes {
             Routes::Device(router, _) => {
                 let ids = ensure(indices, dev, count)?;
                 let weights = ensure(mixture, dev, count)?;
                 router.select(
-                    &x,
+                    x,
                     (tokens, self.gate.experts, k),
                     logits,
                     &mut ids.slice_mut(..count),
@@ -625,20 +719,6 @@ impl Experts {
                 (transfer, ids, weights)
             }
         };
-        // Trace only the active views in test builds. Production never
-        // downloads routing intermediates or re-evaluates the router.
-        #[cfg(test)]
-        if let Some(observe) = observe.as_deref_mut() {
-            let shape = (tokens, k);
-            observe(
-                "expert_ids",
-                &Tensor::from_vec(dev.clone_dtoh(&ids)?, shape, &Device::Cpu)?,
-            );
-            observe(
-                "weights",
-                &Tensor::from_vec(dev.clone_dtoh(&weights)?, shape, &Device::Cpu)?,
-            );
-        }
         let schedule = Schedule::new(
             dev,
             ids,
@@ -646,7 +726,7 @@ impl Experts {
             (self.gpu.options.batched_iq && tokens >= 8).then_some(tiles),
         )?;
         let k = u32::try_from(k)?;
-        let packed = encode(dev, &x, encoded)?;
+        let packed = encode(dev, x, encoded)?;
         let mut gate = self.gate.project(
             dev,
             &schedule,
@@ -717,52 +797,74 @@ impl Experts {
                 })
                 .map_err(Error::wrap)?;
         }
-        let values = if let Some(shared) = shared {
-            self.gpu.joined_shared(
+        Ok(transfer.as_ref().map_or(0, |t| t.sent))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn readback(
+        &self,
+        xs: &Tensor,
+        x: &CudaView<'_, f32>,
+        buffers: &Buffers,
+        shared: Option<&SharedBranch<'_>>,
+        projected: Option<&mut super::q8::Buffers>,
+        _k: usize,
+        #[cfg(test)] mut observe: Option<ObserveRoute<'_>>,
+    ) -> Result<Vec<f32>> {
+        let dev = self.gpu.device.as_cuda_device()?;
+        let missing = || Error::msg("qwen4 CUDA: missing expert result");
+        let out = buffers
+            .output
+            .as_ref()
+            .ok_or_else(missing)?
+            .slice(..x.len());
+        // Observe only after capture has ended and all device work was submitted.
+        #[cfg(test)]
+        if let Some(observe) = observe.as_deref_mut() {
+            let tokens = xs.dim(0)?;
+            let k = _k;
+            let ids = buffers
+                .ids
+                .as_ref()
+                .ok_or_else(missing)?
+                .slice(..tokens * k);
+            let weights = buffers
+                .weights
+                .as_ref()
+                .ok_or_else(missing)?
+                .slice(..tokens * k);
+            let shape = (tokens, k);
+            observe(
+                "expert_ids",
+                &Tensor::from_vec(dev.clone_dtoh(&ids)?, shape, &Device::Cpu)?,
+            );
+            observe(
+                "weights",
+                &Tensor::from_vec(dev.clone_dtoh(&weights)?, shape, &Device::Cpu)?,
+            );
+        }
+        match (shared, projected) {
+            (Some(shared), Some(projected)) => self.gpu.finish_joined(
+                xs,
+                &out,
+                shared.scales,
+                projected,
+                #[cfg(test)]
+                observe,
+            ),
+            (Some(shared), None) => self.gpu.joined_shared(
                 shared.weights,
                 xs,
                 super::q8::Join {
-                    input: &x,
-                    routed: &out.as_view(),
+                    input: x,
+                    routed: &out,
                     scales: shared.scales,
                 },
                 #[cfg(test)]
                 observe,
-            )?
-        } else {
-            dev.clone_dtoh(&out.as_view())?
-        };
-        if values.iter().any(|v| !v.is_finite()) {
-            bail!("qwen4 CUDA: nonfinite routed expert result")
+            ),
+            (None, None) => dev.clone_dtoh(&out),
+            (None, Some(_)) => bail!("qwen4 CUDA: missing shared branch"),
         }
-        let sent = transfer.as_ref().map_or(0, |t| t.sent);
-        self.gpu.update(|s| {
-            s.streamed_batches += u64::from(sent != 0);
-            s.streamed_weight_bytes += sent as u64;
-            s.upload_bytes += sent as u64;
-            s.routed_batches += 1;
-            s.routed_selections += schedule.ids.len() as u64;
-            if schedule.tiles.is_some() {
-                s.batched_iq_projections += 3;
-            }
-            if matches!(routes, Routes::Device(..)) {
-                s.dense_projections += 1;
-                s.gpu_routing_batches += 1;
-            } else {
-                s.upload_bytes += 2 * schedule.ids.len() as u64 * 4;
-            }
-            let bytes = x.len() as u64 * 4;
-            if resident.is_some() {
-                s.mixed_reuse_batches += 1;
-                s.mixed_reuse_bytes += bytes;
-            } else {
-                s.upload_bytes += bytes;
-            }
-            s.download_bytes += values.len() as u64 * 4;
-        });
-        Ok((
-            Tensor::from_vec(values, (tokens, width), &Device::Cpu)?,
-            sent,
-        ))
     }
 }

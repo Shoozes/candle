@@ -64,6 +64,33 @@ class FailureReport(unittest.TestCase):
         self.record_stop()
         self.assertEqual(diagnose(self.phase, self.pin)["reason"], "deadline")
 
+    def test_worker_departure_is_separate_from_device_headroom(self):
+        self.launch["members"][0].update(status="identified", created_at_utc="2026-12-27T07:00:55.1091235Z")
+        self.cleanup.update(exit_code=0, forced=False, release_ms=459)
+        self.timing.update(before_mib=23098, after_mib=21673, minimum_free_mib=6399, count=3,
+                           samples=[[1, 6399, [33, 42]], [2, 7001, [33, 42]], [3, 21435, [42]],
+                                    [3.1, 21791, [42]], [7, 21989, [42]], [11, 21673, [42]],
+                                    [15, 21673, [42]], [17.68, 21673, [42]]],
+                           release_ms=15147,
+                           reasons=["GPU release unverified", "VRAM pressure", "concurrent GPU process"])
+        self.record_stop()
+        report = diagnose(self.phase, self.pin)
+        self.assertEqual(report["reason"], "device_memory_recovery")
+        self.assertFalse(report["gpu_release_verified"])
+        release = report["release"]
+        self.assertTrue(release["worker_departure_verified"])
+        self.assertAlmostEqual(release["first_postflight_upper_ms"], 567)
+        self.assertEqual(release["worker_vram"], dict(status="not_recorded", verified=False))
+        self.assertEqual(release["device_change_at_pid_exit_mib"], 14434)
+        self.assertEqual(release["device_peak_drop_mib"], 16699)
+        self.assertEqual(release["device_required_above_mib"], 22074)
+        self.assertEqual(release["device_best_postflight_mib"], 21989)
+        self.assertEqual(release["other_gpu_pids"], [42])
+        self.assertFalse(release["device_postflight_recovered"])
+        self.write("timing", self.timing | dict(release=release | dict(device_postflight_recovered=True)))
+        with self.assertRaisesRegex(ValueError, "missing worker memory"):
+            diagnose(self.phase, self.pin)
+
     def test_low_sample_alone_does_not_establish_guard_termination(self):
         self.cleanup.update(exit_code=1, active_after_wait=[33])
         self.record_stop()

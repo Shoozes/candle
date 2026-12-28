@@ -7,8 +7,97 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+import cupti_control as control
 import cupti_worker as c
 import qualify_lts as q
+
+
+class WorkerAccounting(unittest.TestCase):
+    def setUp(self):
+        # Two heads, 32 F32 values each. One full chunk, a single-row tail,
+        # one decode step and the same work after reset.
+        prefill = [(8, 1024), (2, 17408), (1, 32), (1, 1024), (1, 16384), (1, 128), (2, 4100)]
+        single = [(8, 16), (2, 272), (1, 16), (1, 256), (1, 128), (2, 68)]
+        span = prefill * 30 + single * 60
+        per_pass = dict(upload_bytes=30 * (1024 + 16384 + 128) + 60 * (16 + 256 + 128),
+                        download_bytes=30 * (17408 + 4100) + 60 * (272 + 68),
+                        recurrent_scans=90, gdn_resident_output_batches=90,
+                        gdn_norm_upload_bytes=90 * 128, gdn_scan_readback_avoided_bytes=30 * 66 * 256)
+        before = dict.fromkeys(per_pass, 0)
+        before.update(resident_scalar_bytes=32, resident_grid_bytes=0, resident_packed_bytes=0, upload_bytes=32)
+        self.reports, self.rows, self.parts = [], [], []
+        for index in range(2):
+            stats = {name: {k: v + runs * per_pass.get(k, 0) for k, v in before.items()}
+                     for runs, name in enumerate(("before", "first", "total"))}
+            before = stats["total"]
+            case = dict(tokens=65, decisions=2, wire=str(index), name=str(index))
+            profile = dict(memory_plan=dict(max_chunk_tokens=64), output_projection=dict(input_bytes=128, rows=2))
+            self.reports.append((case, dict(request_index=index, reset_verified=True, prompt_token_ids=[1]*65,
+                                           generated_token_ids=[2], gguf_profile=profile, cuda=stats)))
+            # Unrelated placement has the exact same length as the descriptor.
+            sequence = ([(1, 32)] if index == 0 else []) + span * 2
+            self.rows.append([[None]*4 + [13, size, kind, 0, 0, 0, t, t+1]
+                              for t, (kind, size) in enumerate(sequence)])
+            self.parts.append(dict(directions={name: dict(bytes=sum(size for d, size in sequence if d == kind))
+                                               for kind, name in c.DIRECTION.items()}))
+
+    def test_layout_per_multitoken_scan_and_placement_once(self):
+        self.rows[1].reverse()  # delivery order is independent of device timestamps
+        c._account_worker(self.parts, self.rows, self.reports)
+        cold, warm = self.parts
+        self.assertEqual(cold["logical_upload"] - warm["logical_upload"], 32)
+        for row in self.parts:
+            self.assertEqual(row["accounting"], dict(gdn_scans=180, layout_uploads=60, layout_bytes=1920,
+                                                     accounted_upload=row["directions"]["HtoD"]["bytes"],
+                                                     unexplained_upload=0, unexplained_download=0))
+            self.assertEqual((row["upload_delta"], row["download_delta"]), (1920, 0))
+
+    def test_misplaced_or_ambiguous_descriptor(self):
+        for change in ("missing", "duplicate", "moved", "stream", "overlap", "wrong_direction"):
+            rows = deepcopy(self.rows)
+            warm = rows[1]
+            if change == "missing":
+                del warm[2]
+            elif change == "duplicate":
+                warm.insert(2, warm[2].copy())
+                for t, record in enumerate(warm):
+                    record[10:] = [t, t+1]
+            elif change == "moved":
+                # Same bytes in each direction, but the descriptor moved to decode.
+                warm[2][5], warm[-4][5] = warm[-4][5], warm[2][5]
+            elif change == "stream":
+                warm[2][4] += 1
+            elif change == "overlap":
+                warm[2][11] += 1
+            else:
+                warm[2][6] = 2
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                c._account_worker(self.parts, rows, self.reports)
+
+    def test_no_offsetting_missing_or_double_charges(self):
+        for direction, error in (("HtoD", -32), ("HtoD", 32), ("DtoH", 4)):
+            parts = deepcopy(self.parts)
+            parts[1]["directions"][direction]["bytes"] += error
+            with self.subTest(direction=direction, error=error), self.assertRaisesRegex(ValueError, "unreconciled"):
+                c._account_worker(parts, self.rows, self.reports)
+        for error in (-32, 32, 960):
+            reports = deepcopy(self.reports)
+            stats = reports[1][1]["cuda"]
+            stats["first"]["upload_bytes"] += error
+            stats["total"]["upload_bytes"] += 2 * error
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, "unreconciled"):
+                c._account_worker(self.parts, self.rows, reports)
+
+    def test_stale_counter_or_missing_replay(self):
+        for phase, key in (("before", "upload_bytes"), ("first", "download_bytes"),
+                           ("total", "recurrent_scans"), ("first", "gdn_norm_upload_bytes")):
+            reports = deepcopy(self.reports)
+            reports[1][1]["cuda"][phase][key] += 1
+            with self.subTest(phase=phase, key=key), self.assertRaises(ValueError):
+                c._account_worker(self.parts, self.rows, reports)
+        self.reports[1][1]["reset_verified"] = False
+        with self.assertRaisesRegex(ValueError, "missing reset"):
+            c._account_worker(self.parts, self.rows, self.reports)
 
 
 class WorkerCopies(unittest.TestCase):
@@ -47,6 +136,68 @@ class WorkerCopies(unittest.TestCase):
         self.assertEqual(result["notifications"]["unassigned"], 4)
         self.assertFalse(result["timing_valid"])
         self.assertEqual(c._intervals([(30, 50), (10, 35), (11, 12)]), dict(sum_ns=46, union_ns=40))
+
+    def test_actual_execution_needs_worker_counter_scheduler_and_unique_packet(self):
+        at = [200, 300, 600, 700]
+        parent = dict(created=180, retired=820, node=4, lifetime=19, context=10, parent=11,
+                      packets=[[i, t+2, t+20] for i, t in enumerate(at)])
+        active = dict(active=[(71, 4)], reasons=[])
+        dxg = dict(execution=[[71, 4]], reasons=[])
+        runs = [dict(node=4, lifetime=19, gpu_ticks=[t*100+300, t*100+1700], gpu_hz=10**9,
+                     start_qpc=[t+2, t+4], end_qpc=[t+15, t+19]) for t in at]
+
+        def measure(queues=(parent,), pdh=active, execution=dxg, events=runs):
+            report = self.read(copy_queues=queues, windows_evidence=(pdh, execution, events))
+            self.assertFalse(report["timing_valid"])
+            self.assertEqual(report["owner"]["birth"], 999)
+            self.assertEqual(report["requests"][0]["channels"][0]["stream"], 13)
+            return [row["windows_copy"] for row in report["requests"]]
+
+        self.assertEqual(measure(), [dict(async_copies=2, independently_bound=2, complete=True)]*2)
+        cases = [
+            dict(queues=[]), dict(events=[]), dict(pdh=dict(active, active=[(72, 4)])),
+            dict(execution=dict(dxg, execution=[[71, 3]])), dict(queues=[dict(parent, retired=None)]),
+            dict(execution=dict(dxg, reasons=["unmatched GPU completion"])),
+            dict(pdh=dict(active, reasons=["foreign engine execution"])),
+            dict(events=[dict(runs[0], lifetime=18), *runs[1:]]), dict(events=[*runs, runs[0]]),
+            dict(events=[dict(runs[0], start_qpc=[201, 206]), *runs[1:]]),
+            dict(events=[dict(runs[0], end_qpc=[212, 220]), *runs[1:]]),
+            dict(queues=[parent, dict(parent, parent=12, packets=[[21, 191, 210]])]),
+            dict(events=[dict(runs[0], end_qpc=[315, 325]), *runs[2:]]),
+        ]
+        for case in cases:
+            with self.subTest(case=case):
+                self.assertFalse(measure(**case)[0]["complete"])
+        with self.assertRaisesRegex(ValueError, "recycled copy queue"):
+            measure([parent, parent])
+
+    def test_ordered_device_markers_and_identity(self):
+        _, calls, _, gpu = c._parse(self.rows, True)
+        ordered = list(calls.values())[:2]
+        identity = [self.pin, 71, 999]
+        rows = [[0, 1, 195, 199, 211, 220, .0012], [0, 2, 295, 299, 311, 320, .0012]]
+
+        def verify(header, markers):
+            raw = (json.dumps([*header, markers]) + "\r\n").encode()
+            parsed = control._markers(raw, tuple(identity), 0, (150, 400), 4096, 1)
+            return control._compare(parsed, ordered, gpu, 4096)
+
+        head = [*identity, 0, 4096]
+        self.assertEqual(verify(head, rows)["matched"], 2)
+        for i, value in enumerate(["cd"*32, 72, 998, 1, 2048]):
+            bad = head.copy()
+            bad[i] = value
+            with self.subTest(field=i), self.assertRaises(ValueError):
+                verify(bad, rows)
+        for i, value in [(0, 1), (1, 2), (2, 130), (3, 201), (4, 209), (5, 212),
+                         (5, 310), (6, 0), (6, .0007), (6, .01)]:
+            bad = deepcopy(rows)
+            bad[0][i] = value
+            with self.subTest(field=i, value=value), self.assertRaises(ValueError):
+                verify(head, bad)
+        for bad in (rows[:1], rows[::-1], rows*2):
+            with self.assertRaises(ValueError):
+                verify(head, bad)
 
     def test_windows_notifications_never_change_copy_duration(self):
         queue = dict(created=180, retired=820, node=4, lifetime=19, context=10, parent=11,

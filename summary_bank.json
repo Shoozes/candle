@@ -1318,10 +1318,9 @@
       ]
     },
     "workflow__qwen4_wddm": {
-      "description": "Qwen4 Windows scheduler clocks, GPU activity, diagnostic and LTS admission. See workflow__qwen4_worker_copy for worker transfers, workflow__qwen4_cuda_copy for the SDK control and workflow__qwen4_lts for qualification.",
+      "description": "Qwen4 Windows scheduler clocks, GPU activity, diagnostic and LTS admission. See workflow__qwen4_worker_copy for worker transfers, workflow__qwen4_cuda_copy for the SDK control and workflow__qwen4_lts for qualification. The queue, Windows procedure and evidence are in feature__qwen4.",
       "status": "active",
       "paths": [
-        "docs/qwen4/STATUS.md",
         "tools/qwen4/qualify_lts.py",
         "tools/qwen4/wddm_trace.cpp",
         "tools/qwen4/wddm_sensor.py",
@@ -1333,10 +1332,9 @@
       ]
     },
     "workflow__qwen4_cuda_copy": {
-      "description": "Model-free Qwen4 CUDA transfer timing on Windows, offline replay and submission attribution. Formal admission stays in workflow__qwen4_wddm.",
+      "description": "Model-free Qwen4 CUDA transfer timing on Windows, offline replay and submission attribution. Formal admission stays in workflow__qwen4_wddm. The queue, Windows procedure and evidence are in feature__qwen4.",
       "status": "active",
       "paths": [
-        "docs/qwen4/STATUS.md",
         "tools/qwen4/cuda_copy_probe.cpp",
         "tools/qwen4/cuda_copy.py",
         "tools/qwen4/test_cuda_copy.py",
@@ -1705,7 +1703,7 @@
       ]
     },
     "workflow__qwen4_cuda_experts": {
-      "description": "Qwen4 GPU routing, ordered mixture weights, packed IQ tiles and natural route comparison with ggml. See workflow__qwen4_cuda_prefill for timing, workflow__qwen4_resident_cuda for placement and workflow__qwen4_gguf_mixed_cpu for CPU fixtures. Open feature__qwen4_moe for generic MoE.",
+      "description": "Qwen4 GPU routing, optional one-row CUDA graph replay, ordered mixture weights, packed IQ tiles and natural route comparison with ggml. See workflow__qwen4_cuda_prefill for timing, workflow__qwen4_resident_cuda for placement and workflow__qwen4_gguf_mixed_cpu for CPU fixtures. See workflow__qwen4_hybrid for the Q8 pair and hybrid tests and feature__qwen4_moe for generic MoE.",
       "status": "active",
       "paths": [
         "candle-transformers/src/models/qwen4/gguf_hybrid.rs",
@@ -1714,7 +1712,7 @@
         "candle-transformers/src/models/qwen4/gguf_dense_cuda.rs",
         "candle-transformers/src/models/qwen4/gguf_routed_cuda.rs",
         "candle-transformers/src/models/qwen4/gguf_routed_cuda_tests.rs",
-        "candle-transformers/src/models/qwen4/gguf_hybrid_tests.rs",
+        "candle-transformers/src/models/qwen4/gguf_expert_graph.rs",
         "candle-transformers/src/models/qwen4/gguf_gsq_rco_parity.rs",
         "candle-kernels/src/qwen4.cu",
         "candle-kernels/src/qwen4_dense.cuh",
@@ -1723,11 +1721,10 @@
       ]
     },
     "workflow__qwen4_resident_cuda": {
-      "description": "Qwen4 CUDA placement, memory budgets, streamed GSQ-RCO experts and exact CPU comparison. Open workflow__qwen4_cuda_experts for device routing and IQ kernels, workflow__qwen4_cuda_prefill for GDN and residuals, workflow__qwen4_gguf_text for the CLI and workflow__qwen4_long_context for KV. The checker fixtures are in workflow__qwen4_cuda_experts.",
+      "description": "Qwen4 CUDA placement, memory budgets, streamed GSQ-RCO experts and exact CPU comparison. Open workflow__qwen4_cuda_experts for device routing and IQ kernels, workflow__qwen4_cuda_prefill for GDN and residuals, workflow__qwen4_gguf_text for CLI and request parsing and workflow__qwen4_long_context for KV. The checker fixtures are in workflow__qwen4_cuda_experts.",
       "status": "active",
       "paths": [
         "docs/qwen4/RESIDENT_CUDA.md",
-        "candle-examples/examples/qwen4/requests.rs",
         "candle-transformers/src/models/qwen4/gguf_hybrid.rs",
         "candle-transformers/src/models/qwen4/gguf_placement.rs",
         "candle-kernels/src/qwen4.cu",

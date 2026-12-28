@@ -2,46 +2,71 @@
 
 See [status](STATUS.md) for completed work. Keep F32 as the default.
 
-## Next LTS gate. Verify the repaired observer on Qwen4
+## Next LTS gate. Qualify worker copy timing on Windows
 
-Use `workflow__qwen4_worker_copy` and the [Windows procedure](STATUS.md#reproduce-the-windows-check).
-With fresh approval, admit one shared `dev-blocks` capture at 21,504 MiB
-free or more. Pin the new profiler and reader. Require 23 matching CPU
-hashes, exact answers, citations and both resets. Match calls, API and
-device copies through drain and both release returns. Refuse late work,
-drops, open lifetimes or forced cleanup. Verify independent Windows
-coverage, normal EOF within 12 s and release within 15 s. Recheck formal
-admission separately. No quiet windows, retries or shared timing credit.
+**0/3 formal launches qualified.** Keep the [previous attempts](STATUS.md#windows-timing-evidence)
+closed. The [paired control](RESIDENT_CUDA.md#windows-copy-queue-control)
+timed Direct3D copies, but Windows supplied no execution intervals for
+the CUDA worker. The [offline analysis](STATUS.md#copy-queue-timing-on-the-4090)
+rules out a missing trace tail as the sole cause.
 
-Only use a valid profile to decide whether to enqueue GDN convolution
-earlier. Measure scratch growth and tile use before changing expert storage.
-Keep the [previous launches](STATUS.md#resident-prefill-on-the-4090) closed.
+1. Obtain a supported source of GPU execution timestamps for the CUDA
+   worker's async copy queue on the RTX 4090 (driver 621.47, WDDM 3.2).
+   Require running and exit events, positive per-process copy counters
+   and a unique match by PID, creation time, adapter, engine, queue
+   lifetime, packet and calibrated clock. Verify compute/3D and copy
+   coverage through drain. Use `workflow__qwen4_wddm` and run
+   `test_cuda_copy`, `test_cupti_worker` and `test_wddm_timing` before a
+   new model-free control. Queue submissions alone cannot pass.
+2. After independent coverage and execution approval, bind a fresh
+   eager plan to the adapter, assets, verifier, NVML image and current
+   Windows process and parent identities. Verify signatures, hashes and
+   creation times. Require 15 seconds at or below 15% GPU utilization,
+   at least 21,504 MiB free and no foreign execution. Keep the
+   [Playwright pair](STATUS.md#reproduce-the-windows-check) and lower
+   admission floor exclusive to shared v3 diagnostics.
+3. Follow `workflow__qwen4_lts` for the [single-worker checks](RESIDENT_CUDA.md#windows-single-worker-lts-check)
+   and three fresh launches. Verify acknowledged cancellation and exact
+   recovery first. Use the 40-block GSQ-RCO profile, F32 KV, resident
+   CUDA experts, 6,144 positions, 1,024-row chunks, 32 decisions and
+   prefix reuse off. Recheck input and CPU digests for every launch.
 
-Use `workflow__qwen4_lts` for the [three-launch qualification](RESIDENT_CUDA.md#windows-single-worker-lts-check)
-with new evidence directories. Never pool results across batches.
+Each launch must match all 12 answers, citations, 91 CPU decision hashes
+and exact resets. Require median warm TTFT at most 20 s, median native
+decode at least 30 tokens/s, peak Job at most 20 GiB, at least 2 GiB
+free VRAM throughout and [worker release](STATUS.md#worker-memory-release)
+within 15 s. Require device free memory above the prelaunch level minus
+1,024 MiB within the same deadline. Report cold TTFT separately. A new
+GPU process or unrelated engine activity excludes timing. Stop on the
+first failure. Never retry, coordinate a quiet window or pool results.
 
-Keep the same 40-block GSQ-RCO profile, F32 KV, resident CUDA experts, 6,144
-positions, 1,024-row chunks, 32 decisions and prefix reuse off. Recheck
-source, binary, driver, inputs, desktop identities and CPU digests. Require
-verified cancellation and exact fresh recovery for the tested build.
-Each of three fresh launches must match all 12 answers, citations, 91 CPU
-decision hashes and exact resets. Require clean GPU telemetry, median warm
-TTFT at most 20 s, median native decode at least 30 tokens/s, peak Job at
-most 20 GiB, free VRAM at least 2 GiB and release within 15 s. Report cold
-TTFT separately. If clean runs miss the thresholds, profile before changing
-the candidate. Hold the freeze on any failure.
+Profile a clean miss before changing the candidate. Measure scratch
+growth and tile use before changing expert storage. Keep the sub-10 s
+promotion target and ternary research separate.
+
+After runtime and provider qualification, test one disposable task with
+a real tool result, an independently verified patch and a missing-evidence
+control that leaves inputs unchanged. Measure time to acceptance.
 
 ## 1. Qualify resident timing and reduce remaining host transfers
 
-Use `workflow__qwen4_cuda_prefill` with the
+Keep [one-row graph replay](STATUS.md#one-row-expert-graph) opt-in.
+Use `workflow__qwen4_cuda_experts` for the implementation and
+`workflow__qwen4_lts` for worker checks. On a separately approved
+comparison, measure the same first-decision-to-EOS interval for eager
+and graph execution. Resolve the gap between the per-step millisecond
+timers and the event clock by measuring logit hashing and request events
+separately. Keep the first step, setup, reset and total latency visible.
+Require exact CPU decisions, routing, citations, reset, cancellation,
+fresh recovery and release before considering a default change.
+Reject regressions in correctness or total latency.
+
+Measure PLE row overlap separately for new and repeated rows. For prefill, use
+`workflow__qwen4_cuda_prefill` with the
 [resident BF16 profile](RESIDENT_CUDA.md#resident-bf16-ple-and-sparse-row-reads).
-Test whether overlapping reads of known PLE rows with independent
-layer work reduces the first-step stall. Measure new and repeated rows
-separately, retain the first step in the rate and keep storage settings
-unchanged. For prefill, split residual
-combination and normalization from the wait after the expert join,
-then separate QSA host staging from scoring. Screen one measured change
-with ordered rounding, finite checks, traces and transactional rollback.
+Separate residual combination and normalization from expert join waits,
+then QSA host staging from scoring. Preserve ordered rounding, trace
+coverage, transactional rollback and storage settings.
 
 Require three clean alternating wins before promoting a repeatable speed
 claim. Verify exact CPU decisions, answers, citations and reset across
@@ -130,3 +155,42 @@ AI-edited: 2026-12-20T01:18:56-05:00 | agent=Codex/root | task=resident-cuda-pub
 AI-edited: 2026-12-20T18:16:49Z | agent=Codex/root | task=manim-decision-live | change=record verified one-shot positive holdout and remaining gates
 AI-edited: 2026-12-20T18:53:25Z | agent=Codex/root | task=steel-browser-hold-live | change=retain original citation failure and verify zero tool dispatch/reset
 AI-edited: 2026-12-26T23:41:26-05:00 | agent=Codex/root | task=docs | change=require a pinned worker capture after the model-free repair
+
+---
+AI-edited: 2026-12-27T00:07:37-05:00 | agent=Codex/root | task=docs | change=keep worker proof open after admission refusal
+
+---
+AI-edited: 2026-12-27T00:27:13-05:00 | agent=Codex/root | task=docs | change=require live verification of shared checkpoint reader
+
+---
+AI-edited: 2026-12-27T00:34:13-05:00 | agent=Codex/root | task=docs | change=move desktop identity review next to plan sealing
+
+---
+AI-edited: 2026-12-27T00:39:01-05:00 | agent=Codex/root | task=docs | change=track transient process identification at refusal
+
+---
+AI-edited: 2026-12-27T00:49:04-05:00 | agent=Codex/root | task=docs | change=queue review of transient Chromium pairs for shared diagnostics only
+
+---
+AI-edited: 2026-12-27T01:04:31-05:00 | agent=Codex/root | task=docs | change=queue offline upload reconciliation and preserve formal admission
+
+---
+AI-edited: 2026-12-27T01:51:11-05:00 | agent=Codex/root | task=docs | change=close offline accounting and retain the formal timing gate
+
+---
+AI-edited: 2026-12-27T02:04:59-05:00 | agent=Codex/root | task=docs | change=keep the incomplete formal attempt closed and require fresh qualification
+
+---
+AI-edited: 2026-12-27T08:00:05-05:00 | agent=Codex/root | task=docs | change=require separate worker and device evidence for fresh LTS launches
+
+---
+AI-edited: 2026-12-27T08:36:37-05:00 | agent=Codex/root | task=docs | change=prioritize a one-row expert graph screen with unchanged LTS rules
+
+---
+AI-edited: 2026-12-27T10:35:10-05:00 | agent=Codex/root | task=docs | change=queue a separate timing comparison without changing the LTS gate
+
+---
+AI-edited: 2026-12-27T19:28:05-05:00 | agent=Codex/root | task=docs | change=require observed copy execution for the frozen eager timing plan
+
+---
+AI-edited: 2026-12-28T00:22:22-05:00 | agent=Codex/root | task=docs | change=require new evidence for worker copy execution before further runs

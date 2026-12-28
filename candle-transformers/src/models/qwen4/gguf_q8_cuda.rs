@@ -127,17 +127,16 @@ impl Hybrid {
         Ok(())
     }
 
-    fn q8_pair(
+    fn enqueue_pair(
         &self,
         first: &QMatMul,
         parallel: Option<&QMatMul>,
         last: &QMatMul,
         xs: &Tensor,
         extra: usize,
-        join: Option<Join<'_, '_>>,
-        resident_output: Option<&mut Option<CudaSlice<f32>>>,
-        #[cfg(test)] observe: Option<&mut dyn FnMut(&'static str, &Tensor)>,
-    ) -> Result<Vec<f32>> {
+        joined: Option<&CudaView<'_, f32>>,
+        buffers: &mut Buffers,
+    ) -> Result<u32> {
         let a = Self::projection_weight(first, xs)?;
         let b = parallel
             .map(|w| Self::projection_weight(w, xs))
@@ -168,20 +167,7 @@ impl Hybrid {
         let hidden = elements(rank)?;
         let intermediate = elements(stride)?;
         let count = n.checked_add(elements(extra)?).ok_or_else(overflow)?;
-        if let Some(join) = &join {
-            if extra != 0
-                || join.input.len() != n as usize
-                || join.routed.len() != n as usize
-                || join.scales.dims() != [batch, 1]
-            {
-                bail!("qwen4 CUDA: incompatible joined expert geometry")
-            }
-        }
         let dev = self.device.as_cuda_device()?;
-        let mut buffers = self
-            .pairs
-            .lock()
-            .map_err(|_| Error::msg("qwen4 CUDA: unavailable pair workspace"))?;
         let Buffers {
             input,
             encoded,
@@ -189,12 +175,11 @@ impl Hybrid {
             up,
             activated,
             output,
-            mixed,
-            scales,
-        } = &mut *buffers;
+            ..
+        } = buffers;
         let staged;
-        let x = if let Some(join) = &join {
-            join.input
+        let x = if let Some(input) = joined {
+            input
         } else {
             let x = ensure(input, dev, n as usize)?;
             let input = Self::compact_cpu_input(xs)?;
@@ -253,43 +238,62 @@ impl Hybrid {
                 .map_err(Error::wrap)?;
         }
         self.q8_project(c, activation, batch, out)?;
-        if let Some(join) = join {
-            let values = join.scales.flatten_all()?.to_vec1::<f32>()?;
-            if values.len() != batch as usize || values.iter().any(|v| !v.is_finite()) {
-                bail!("qwen4 CUDA: invalid joined expert scales")
-            }
-            #[cfg(test)]
-            if let Some(observe) = observe {
-                let routed =
-                    Tensor::from_vec(dev.clone_dtoh(join.routed)?, xs.shape(), &Device::Cpu)?;
-                let shared = Tensor::from_vec(
-                    dev.clone_dtoh(&out.slice(..n as usize))?,
-                    xs.shape(),
-                    &Device::Cpu,
-                )?;
-                observe("routed", &routed);
-                observe("shared", &shared.broadcast_mul(join.scales)?);
-            }
-            let scales = super::stage(scales, dev, &values)?;
-            let merge = dev.get_or_load_func("qwen4_join_experts", &kernels::QWEN4)?;
-            let width = u32::try_from(width)?;
-            unsafe {
-                merge
-                    .builder()
-                    .arg(&mut out.slice_mut(..n as usize))
-                    .arg(join.routed)
-                    .arg(&scales)
-                    .arg(&width)
-                    .arg(&n)
-                    .launch(LaunchConfig::for_num_elems(n))
-                    .map_err(Error::wrap)?;
-            }
-            return dev.clone_dtoh(&out.slice(..n as usize));
+        Ok(count)
+    }
+
+    pub(super) fn enqueue_shared(
+        &self,
+        weights: [&QMatMul; 3],
+        xs: &Tensor,
+        x: &CudaView<'_, f32>,
+        buffers: &mut Buffers,
+    ) -> Result<()> {
+        if x.len() != xs.elem_count() {
+            bail!("qwen4 CUDA: incompatible joined input")
         }
+        self.enqueue_pair(
+            weights[0],
+            Some(weights[1]),
+            weights[2],
+            xs,
+            0,
+            Some(x),
+            buffers,
+        )?;
+        Ok(())
+    }
+
+    fn q8_pair(
+        &self,
+        first: &QMatMul,
+        parallel: Option<&QMatMul>,
+        last: &QMatMul,
+        xs: &Tensor,
+        extra: usize,
+        resident_output: Option<&mut Option<CudaSlice<f32>>>,
+    ) -> Result<Vec<f32>> {
+        let mut buffers = self
+            .pairs
+            .lock()
+            .map_err(|_| Error::msg("qwen4 CUDA: unavailable pair workspace"))?;
+        let count = self.enqueue_pair(first, parallel, last, xs, extra, None, &mut buffers)?;
+        let dev = self.device.as_cuda_device()?;
+        let (batch, _) = xs.dims2()?;
+        let Buffers {
+            input,
+            output,
+            mixed,
+            ..
+        } = &mut *buffers;
+        let out = output.as_mut().ok_or_else(overflow)?;
         if extra <= 1 || !self.options.fused_residual || batch <= 4 {
             return dev.clone_dtoh(&out.slice(..count as usize));
         }
-        self.mix_readback(xs, extra, x, out, mixed, resident_output)
+        let x = input
+            .as_ref()
+            .ok_or_else(overflow)?
+            .slice(..xs.elem_count());
+        self.mix_readback(xs, extra, &x, out, mixed, resident_output)
     }
 
     fn mix_readback(
@@ -421,17 +425,7 @@ impl Hybrid {
         down: &QMatMul,
         xs: &Tensor,
     ) -> Result<Tensor> {
-        let output = self.q8_pair(
-            gate,
-            Some(up),
-            down,
-            xs,
-            0,
-            None,
-            None,
-            #[cfg(test)]
-            None,
-        )?;
+        let output = self.q8_pair(gate, Some(up), down, xs, 0, None)?;
         self.update(|s| {
             s.shared_gate_up_uploads += 1;
             s.shared_projections += 3;
@@ -448,25 +442,74 @@ impl Hybrid {
         join: Join<'_, '_>,
         #[cfg(test)] observe: Option<&mut dyn FnMut(&'static str, &Tensor)>,
     ) -> Result<Vec<f32>> {
-        let scale_bytes = join.scales.elem_count() as u64 * 4;
-        let values = self.q8_pair(
-            weights[0],
-            Some(weights[1]),
-            weights[2],
+        let mut buffers = self
+            .pairs
+            .lock()
+            .map_err(|_| Error::msg("qwen4 CUDA: unavailable pair workspace"))?;
+        self.enqueue_shared(weights, xs, join.input, &mut buffers)?;
+        self.finish_joined(
             xs,
-            0,
-            Some(join),
-            None,
+            join.routed,
+            join.scales,
+            &mut buffers,
             #[cfg(test)]
             observe,
-        )?;
+        )
+    }
+
+    pub(super) fn finish_joined(
+        &self,
+        xs: &Tensor,
+        routed: &CudaView<'_, f32>,
+        factors: &Tensor,
+        buffers: &mut Buffers,
+        #[cfg(test)] observe: Option<&mut dyn FnMut(&'static str, &Tensor)>,
+    ) -> Result<Vec<f32>> {
+        let dev = self.device.as_cuda_device()?;
+        let (batch, width) = xs.dims2()?;
+        let n = u32::try_from(xs.elem_count())?;
+        let Buffers { output, scales, .. } = buffers;
+        let out = output.as_mut().ok_or_else(overflow)?;
+        if routed.len() != n as usize || out.len() < n as usize || factors.dims() != [batch, 1] {
+            bail!("qwen4 CUDA: incompatible joined expert geometry")
+        }
+        let values = factors.flatten_all()?.to_vec1::<f32>()?;
+        if values.len() != batch || values.iter().any(|v| !v.is_finite()) {
+            bail!("qwen4 CUDA: invalid joined expert scales")
+        }
+        #[cfg(test)]
+        if let Some(observe) = observe {
+            let routed = Tensor::from_vec(dev.clone_dtoh(routed)?, xs.shape(), &Device::Cpu)?;
+            let shared = Tensor::from_vec(
+                dev.clone_dtoh(&out.slice(..n as usize))?,
+                xs.shape(),
+                &Device::Cpu,
+            )?;
+            observe("routed", &routed);
+            observe("shared", &shared.broadcast_mul(factors)?);
+        }
+        let scales = super::stage(scales, dev, &values)?;
+        let merge = dev.get_or_load_func("qwen4_join_experts", &kernels::QWEN4)?;
+        let width = u32::try_from(width)?;
+        unsafe {
+            merge
+                .builder()
+                .arg(&mut out.slice_mut(..n as usize))
+                .arg(routed)
+                .arg(&scales)
+                .arg(&width)
+                .arg(&n)
+                .launch(LaunchConfig::for_num_elems(n))
+                .map_err(Error::wrap)?;
+        }
+        let values = dev.clone_dtoh(&out.slice(..n as usize))?;
         if values.iter().any(|v| !v.is_finite()) {
             bail!("qwen4 CUDA: nonfinite joined expert result")
         }
         self.update(|s| {
             s.shared_projections += 3;
             s.joined_expert_batches += 1;
-            s.upload_bytes += scale_bytes;
+            s.upload_bytes += factors.elem_count() as u64 * 4;
         });
         Ok(values)
     }
@@ -509,10 +552,7 @@ impl Hybrid {
             up,
             xs,
             streams,
-            None,
             keep_mixed.then_some(&mut resident_output),
-            #[cfg(test)]
-            None,
         )?;
         let width =
             if self.options.fused_residual && output.len() != xs.elem_count() + rows * streams {

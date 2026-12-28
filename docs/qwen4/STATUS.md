@@ -2,11 +2,14 @@
 
 ## Current boundary
 
-**LTS on hold.** [Three launches](#resident-prefill-on-the-4090)
+**Formal LTS on hold (0/3 eligible launches).** [Three launches](#resident-prefill-on-the-4090)
 matched 36/36 answers, citations and resets. Concurrent work excluded
-timing despite passing medians. [CUPTI shutdown](#windows-timing-evidence)
-passed both model-free controls. The [queue](TODO.md) still requires
-a fresh worker capture before using transfer timings.
+timing despite passing medians. The [shared CUPTI capture](#windows-timing-evidence)
+matched 23 CPU decisions and both resets through normal shutdown. All
+41,913 device copies reconciled offline, including 9,600 bytes of layout
+metadata per request. The [opt-in graph diagnostic](#one-row-expert-graph)
+matched both resets and 23 CPU decisions with 31.06 native tokens/s on
+warm dev-blocks. [Formal timing](TODO.md) remains unqualified.
 [Q8_0 KV](RESIDENT_CUDA.md#experimental-q8_0-kv) remains separate.
 The [IQ read-buffer reuse](RESIDENT_CUDA.md#iq-read-buffer-reuse) is published
 at `0fe5d267`; its retained proof established copy elimination and parity.
@@ -202,7 +205,199 @@ steps with zero packed decode calls. [Sealed CPU results](#expert-103-sealed-cpu
 BF16, persisted Q8 and PTQ1_0 sidecars retain their CPU scope. The
 separate Metal encoder compile check needs an Apple SDK host. [Local proof](D:/Compact_Evidence/candle/runs/qwen4-proof-repair-075eae8c-20261211/verification.json)
 
+## Dev-blocks decode diagnosis
+
+Offline replay
+matched all 16 CPU decisions, citations and exact reset in seven retained
+captures of the same worker, prompt and flags. The shared worker took
+736 ms for 15 native steps (20.38 tokens/s). At 30 tokens/s the budget is
+500 ms. Even omitting the entire 64 ms first step leaves 672 ms. Reset
+replay took 626 ms. The separate first-decision-to-EOS clock read 755.241 ms.
+
+Windows scheduled other processes on the worker's engine for 42.3 ms in
+a 498 ms interval inside decode and 83.6 ms in a 997 ms interval enclosing
+it. These measurements establish overlap. They cannot price preemption,
+host contention or the cost of a clean run. All timing exclusions stand.
+
+The matched traces
+agree on 9,195 copies per decode. Device copies took 16.4 ms in CUPTI and
+15.5 ms in Nsight. The faster Nsight trace spent 162.0 ms in device work,
+172.5 ms inside CUDA calls without concurrent traced device work and
+150.2 ms outside both. Those intervals belong to the profiled request.
+The 20.38 tokens/s run had no kernel profiler.
+
+The largest launch cost without concurrent GPU work was in the joined
+experts. Each of 600 visits issued 14 kernels and a status clear before
+uploading the scale and launching the final join. This repeated prefix
+accounted for 30.5 ms in launch calls without concurrent traced GPU work
+and 33.4 ms on reset. The [graph diagnostic](#one-row-expert-graph)
+tests this boundary.
+
+## One-row expert graph
+
+One shared-desktop diagnostic
+on the 4090 used build `eca8662e` at `1aa0c378` plus the recorded source
+delta. Add `--gguf-expert-graph` to the resident GSQ-RCO CUDA command
+with device routing and batched IQ, F32 KV, at most 6,144 positions and
+prefix reuse off. The default stays eager. The launcher restricts the
+option to the unprofiled shared dev-blocks diagnostic. LTS is unchanged.
+
+Each layer primes private, fixed-size scratch on its first row, captures
+on the second, then replays on the same thread and stream. The graph
+includes routing, ordered IQ work, the status clear and shared Q8 down.
+Input and scale uploads, final join and readback stay outside. Wider
+batches use separate scratch. A new session invalidates the binding.
+Reset within a session retains only reusable execution state. Failed
+graph work stops the request without an eager fallback.
+
+Independent readback
+matched all 7 + 16 CPU logit hashes, answers, citations and exact reset
+replays. Both requests started at position zero. The dev-layout primer
+included 40 captures (4.628 ms total setup) and first launches. Each warm
+dev-blocks pass used 600 graph replays. The logical CUDA counters matched
+eager execution. The two shared runs
+include the first step and measure different desktop activity.
+
+| Dev-blocks metric | Retained eager | Graph |
+|---|---:|---:|
+| Warm first token | 17.99 s | 16.13 s |
+| First step + remaining 14 | 64 + 672 ms | 46 + 437 ms |
+| Native decode | 20.38 tokens/s | 31.06 tokens/s |
+| First decision to EOS | 755.241 ms | 500.856 ms |
+| Event rate | 19.86 tokens/s | 29.95 tokens/s |
+| Reset decode | 626 ms | 473 ms |
+| Worker peak dedicated memory | 14,812 MiB | 14,944 MiB |
+| Launch record to Job end, both requests and resets | 101.856 s | 93.319 s |
+
+Native step timers truncate to milliseconds and pause for logit hashing.
+The event interval includes hashing and exceeded the 500 ms budget by
+0.856 ms. No step was dropped. Peak Job use was 15.64 GiB, minimum free
+VRAM 7,577 MiB. The worker exited normally and its dedicated allocation
+disappeared within 386 ms. The device returned to 22,521 MiB free.
+Foreign work ran on the same engine, with unresolved scheduler intervals.
+No clean timing or repeatable speedup claim. Cancellation was exercised
+with an inert worker and capture abort with synthetic CUDA work. Live
+cancellation of this build remains unqualified.
+
 ## Windows timing evidence
+
+### Copy queue timing on the 4090
+
+The [paired control](RESIDENT_CUDA.md#windows-copy-queue-control) recorded
+8,194 timestamp pairs on the Direct3D queue. The CUDA worker's 8,194
+CUPTI copy intervals had no independent Windows execution matches.
+Of those, 6,848 fell between observed Direct3D runs, including 6,836
+inside gaps in the same scheduler record. A missing trace tail cannot
+explain that gap. A fence can bound waiting but cannot time a transfer.
+
+Admission identified the reviewed Windows clients and stopped at 26%
+GPU utilization against a 15% ceiling. The next [qualification](TODO.md)
+requires a calibrated execution source for the actual CUDA queue.
+A successful probe on another context cannot qualify it.
+
+### Worker and device observations
+
+Shared v3 worker memory check
+ran once without CUPTI. Both `dev-layout` and `dev-blocks` matched the CPU
+answers, citations and all 23 decision hashes, including EOS. Both started
+at position zero with prefix reuse off and passed exact reset. Warm
+`dev-blocks` took 17.99 s to first token and decoded at 20.38 tokens/s.
+
+Process-level replay
+bound 73 positive Windows dedicated-memory readings to the worker's PID,
+creation time and adapter. The charge peaked at 15,531,786,240 bytes.
+It was absent by the first postflight sample, 461 ms after stdin closed,
+with 24 other adapter entries still visible. The Job closed normally in
+353 ms. Free VRAM rose from 22,264 MiB before launch to 22,411 MiB after
+cleanup and stayed at or above 6,789 MiB. The observer and ETW session closed.
+
+Another application remained on the GPU at postflight. The strict monitor retained
+`GPU release unverified` because it requires an empty list of new GPU PIDs.
+The worker's dedicated memory and the device recovery checks both passed.
+Shared results earn no LTS timing credit. No quiet window or retry.
+
+Formal LTS attempt
+stopped before suite 1. Cancellation passed after acknowledgement, including
+busy rejection and refusal of late delivery. A fresh worker matched the same
+`dev-layout` answer, citation, seven CPU decision hashes and exact reset.
+It exited normally and the Job closed in 459 ms. Four other GPU PIDs
+appeared after admission. The 2 GiB reserve held, but total free VRAM
+fell by 16,699 MiB, above the 16,384 MiB timing limit. With 23,098 MiB
+free before launch, release required more than 22,074 MiB within 15 s.
+The worker was absent from all 70 postflight samples. Free VRAM peaked
+at 21,989 MiB and ended at 21,673 MiB. No suite timing credit or retry.
+
+Offline release replay
+confirmed the recovery PID had left the GPU by the first postflight sample,
+within 569 ms of closing stdin. Free VRAM rose by 14,434 MiB between the
+adjacent samples as that PID disappeared. The old trace lacks a dedicated
+memory counter for the worker, so its exact byte contribution is unknown.
+Replaying a simulated worker release still failed the device recovery gate.
+
+A separate passive observation failed timing because other applications
+used the adapter during all 61 intervals. No model ran.
+
+Shared v3 worker capture
+admitted once with 21,743 MiB free before launch. The optional Chromium
+pair did not appear live. Offline replay
+used the prior parent observation to reconstruct the pair. Seven mutations
+failed closed. An unrelated process exit still excludes the full prior trace.
+
+Both answers, citations, resets and 23 CPU decision hashes matched with
+prefix reuse off. Warm `dev-blocks` measured 18.11 s TTFT and 20.41 native
+tokens/s. CUPTI matched 41,913 calls, API records and device copies with
+no drops or late copies through both release returns. The warm request
+including reset used 26,284 copies and 6.035 s of device copy time.
+The offline reconciliation
+reproduced the original payload counters and matched both directions.
+
+| Request | Logical upload | Layout metadata | CUPTI upload | Logical and CUPTI download |
+| --- | ---: | ---: | ---: | ---: |
+| `dev-layout` | 44,163,959,168 | 9,600 | 44,163,968,768 | 20,223,532,272 |
+| `dev-blocks` | 36,086,061,704 | 9,600 | 36,086,071,304 | 24,204,758,976 |
+
+All quantities are bytes. Placement counts once on the first request.
+Device-to-device copies are separate. The GDN [value slice](../../candle-transformers/src/models/qwen4/gdn.rs)
+has 4,096 columns and row stride 8,192. For multiple rows,
+[`Tensor::reshape`](../../candle-core/src/tensor.rs) calls `copy_strided_src`.
+The [CUDA backend](../../candle-core/src/cuda_backend/mod.rs) sends two dimensions
+and two strides via `params_from_layout`, four 64-bit words. Each request
+has five multirow chunks × 30 GDN layers × two passes including reset.
+That produces 300 uploads of 32 bytes. A single row is contiguous.
+
+CUPTI recorded no call stacks. Attribution uses the pinned source and
+device order. Each descriptor follows the gate and beta/alpha readback
+and precedes scan controls, gate, norm and projected output. All 600
+multirow scans followed this sequence. The 1,260 one-row scans skipped
+the descriptor. The model payload counters and historical grade stand.
+
+The Job peaked at 16,685,752,320 bytes. NVIDIA reported at least 6,239 MiB
+free. Normal EOF took 403 ms and owned release took 496 ms with 22,382 MiB
+free. The worker and observer exited and ETW closed. A separate process
+remained on the GPU and WDDM recorded overlapping activity. The strict
+timing guard excluded the run. No retry or LTS credit.
+
+Earlier v2 and v3 attempts stopped during admission on free memory,
+stale samples or unrecognized processes. Those refusals remain closed.
+The v3 batched reader matched all 139,442 records and exclusions on
+replay, including a 527.54 ms checkpoint delay above the 500 ms limit.
+
+#### Retained evidence
+
+The following SHA-256 digests identify the local receipts for these
+diagnostics. Only aggregate measurements are included here.
+
+| Check | Receipt SHA-256 |
+|---|---|
+| Graph replay | `2441abeb43f589400772da36c167055828332f3db69396086b0b599adcec23c3` |
+| Worker memory | `c34fa5591c900bfbdab2b0b662947c4ce3cb94d31f71a8af32ed3bfaeb5e8869` |
+| Cancellation and recovery | `1d1d10726d6c0523e9af94986a4648f863ebb91439aa11e26cc31b5afeffe86b` |
+| Shared worker capture | `045215009f98ae666e127e9ae98d09637ab235303c631adda4169cc203a3d878` |
+| Transfer accounting | `f586f06d1f2211fcf278eec5ed79f7a06a09a3a5ddca1bd79b7a4cc2ea934b57` |
+| Direct3D and CUDA control | `22fe843a5f34485e1012c70e9f732cb297fda554ff9db4660021cb7e3b9c9123` |
+| Scheduler gap analysis | `3b5e5b25323118667e68701c29e073d8a9c8ee1b67e5a1e4990a24f25f6c41d1` |
+
+#### Earlier controls
 
 The [Windows shutdown control](D:/Compact_Evidence/candle/runs/qwen4-cupti-retirement-15844b2b-20261227-01/controls.json)
 reproduced the 12 s timeout without weights. With cuBLAS holding a second
@@ -283,12 +478,35 @@ engine names. Keep each `cases` entry's request-line `wire` hash,
 prompt `ids` hash and `decisions` bound to the frozen CPU reference.
 
 For a separately authorized shared observation, use a new plan and phase
-`dev-blocks`. Set `diagnostic` to `shared-desktop-dev-blocks-v2` and keep
-the original twelve-case packet. The worker receives only slots 0 and 2
+`dev-blocks`. Set `diagnostic` to `shared-desktop-dev-blocks-v3` and keep
+the original twelve-case packet. This profile requires 20,480 MiB free
+throughout admission on both NVIDIA and WDDM readings. Historical v2
+plans and formal LTS still require 21,504 MiB. Keep the 500 ms freshness
+limit and 2 GiB running reserve. The worker receives only slots 0 and 2
 with stream indexes 0 and 1. Bind exact image paths in `wddm.background`
 and the System creation time in `wddm.system_birth`. Extra process instances
 require pinned image and parent paths, PIDs and creation times in
 `wddm.instances`. A shared result always has `timing_valid=false`.
+
+Shared v3 alone may set `wddm.playwright_pair` to the expanded absolute
+path `%LOCALAPPDATA%\ms-playwright\chromium-1208\chrome-win64\chrome.exe`.
+Pin that path to SHA-256
+`ff0c99fc5bb2301cad77930aa76e5354cf2a5fefb7efdcf3b3bc10ba0550c015`.
+Keep it out of the desktop, background and instance lists. Both child
+and direct parent must use that same image. Check distinct PIDs, stable
+creation times, older parent and consistent roles across NVIDIA and
+Windows observations. Replay the per-sample `pairs` from `admission.json`
+and `counters.jsonl`. Missing evidence or disagreement blocks admission.
+
+On formal or v3 NVML process refusal, keep `admission-processes.json` with
+`owner.json` and `admission-refused.json`. Check both file digests and
+the zero-based sample index. The launcher brackets the sample and image
+lookups with Windows creation times. It checks the child and parent again
+after hashing their images. Exit, PID reuse, missing identity or image
+read errors make the observation unstable. An unlisted pair remains
+refused even if stable. The [inert controls](../../tools/qwen4/test_wddm_timing.py)
+exercise both roles and a real child exit. Never copy old process IDs
+into a new plan.
 
 For optional `dev-blocks` profiling only, build `tools/qwen4/cupti_worker.cpp`
 with x64 MSVC C++17, `/MD /LD`, CUDA 13.3 headers and CUPTI's `cupti.lib`.
@@ -298,8 +516,8 @@ Pin that source, `cupti_worker.py` and both DLLs. Set `cupti_copy.dll` and
 For the weight-free control, build `tools/qwen4/cupti_control.cpp` with
 the same compiler, `/MT`, `cuda.lib` and `cublas.lib`. Use a fresh directory
 per mode and a reviewed `control.json` with absolute paths for `exe`, `dll`,
-`cupti`, `blas`, `lt` and `runner`, plus `gpu` UUID, `driver`, `mode` (`driver`
-or `runtime`) and a `pins` map of absolute paths to SHA-256 digests for
+`cupti`, `blas`, `lt` and `runner`, plus `gpu` UUID, `driver`, `mode` (`driver`,
+`runtime` or [`timed`](RESIDENT_CUDA.md#worker-copy-timing-on-the-4090)) and a `pins` map of absolute paths to SHA-256 digests for
 the images, sources and checker dependencies. The [mixed control plan](D:/Compact_Evidence/candle/runs/qwen4-cupti-retirement-15844b2b-20261227-01/mixedfixed/control.json)
 shows the exact inputs. Run
 `python tools/qwen4/cupti_control.py <directory> --sha256 <control-hash>`.
@@ -310,12 +528,39 @@ on failure. Never reuse a consumed directory.
 Replay a complete worker capture with
 `python tools/qwen4/cupti_worker.py <arm>/dev-blocks --sha256 <plan-hash>`.
 Keep `cupti.jsonl` and `cupti.json` with Job and Windows evidence.
+Compare the replay separately, leaving the original capture intact.
+`logical_bytes_match` compares model payload directly with device traffic.
+It remains false when CUDA sends layout metadata. For the resident
+single-stream profile, require `device_bytes_reconciled=true` and zero
+`unexplained_upload` and `unexplained_download` under each request's
+`accounting`. The verifier rejects missing, duplicated or misplaced
+layout transfers. Reconciliation cannot grant timing credit.
 
 Run unittest discovery in `tools/qwen4` for `test_wddm*.py` and
 `test_cupti_worker.py`. Keep `smi.json`, `counters.jsonl`, `dxg.jsonl` and
 `wddm.json`. Check 250 ms samples and DxgKrnl through cleanup. Reject
 gaps over 500 ms, stale bindings, unknown activity, counter errors and
 incomplete drain. Foreign GPU work excludes timing even for reviewed apps.
+
+#### Worker memory release
+
+Pin the `wddm` adapter for every new phase, including cancellation and
+recovery. Interpret the `release` fields independently.
+
+* `worker_departure_verified` requires Job cleanup, GPU visibility and
+  subsequent PID absence within 15 seconds. The first postflight sample
+  bounds the time of departure.
+* `worker_vram.verified` also requires a positive Windows GPU Process Memory
+  dedicated charge on the same adapter and process creation time. The
+  charge must be zero or absent throughout postflight. Missing telemetry,
+  stale samples or PID reuse block verification. Legacy `not_recorded`
+  leaves the worker's byte count unknown.
+* `device_postflight_recovered` requires free VRAM above the prelaunch
+  value minus 1,024 MiB within 15 seconds. Changes in device totals include
+  other applications. The original `owned_release` and the diagnostic
+  `gpu_release_verified` retain the combined PID and device test.
+
+A verified worker release cannot waive the device, reserve or timing gates.
 
 ## Resident prefill on the 4090
 
@@ -1940,3 +2185,45 @@ AI-edited: 2026-12-20T01:18:56-05:00 | agent=Codex/root | task=resident-cuda-pub
 AI-edited: 2026-12-20T18:16:49Z | agent=Codex/root | task=manim-decision-live | change=record verified one-shot positive holdout and remaining gates
 AI-edited: 2026-12-20T18:53:25Z | agent=Codex/root | task=steel-browser-hold-live | change=retain original citation failure and verify zero tool dispatch/reset
 AI-edited: 2026-12-26T23:41:26-05:00 | agent=Codex/root | task=docs | change=distinguish model-free dual release from worker coverage
+
+---
+AI-edited: 2026-12-27T00:07:37-05:00 | agent=Codex/root | task=docs | change=record prelaunch VRAM refusal and passive LTS check
+
+---
+AI-edited: 2026-12-27T00:14:44-05:00 | agent=Codex/root | task=docs | change=record second prelaunch VRAM refusal and LTS admission
+
+---
+AI-edited: 2026-12-27T00:27:13-05:00 | agent=Codex/root | task=docs | change=record v3 shared admission and retained checkpoint replay
+
+---
+AI-edited: 2026-12-27T00:34:13-05:00 | agent=Codex/root | task=docs | change=record shared process refusal and observer cleanup
+
+---
+AI-edited: 2026-12-27T00:39:01-05:00 | agent=Codex/root | task=docs | change=record post-hash process arrival and verified teardown
+
+---
+AI-edited: 2026-12-27T00:49:04-05:00 | agent=Codex/root | task=docs | change=document transient process evidence and single-use refusal
+
+---
+AI-edited: 2026-12-27T01:04:31-05:00 | agent=Codex/root | task=docs | change=record scoped Chromium admission and verified shared worker copy drain
+
+---
+AI-edited: 2026-12-27T01:51:11-05:00 | agent=Codex/root | task=docs | change=reconcile retained GDN layout traffic separately from payload
+
+---
+AI-edited: 2026-12-27T02:04:59-05:00 | agent=Codex/root | task=docs | change=record the formal recovery postflight and zero timed launches
+
+---
+AI-edited: 2026-12-27T08:00:05-05:00 | agent=Codex/root | task=docs | change=document worker memory checks, retained departure and WDDM refusal
+
+---
+AI-edited: 2026-12-27T08:12:42-05:00 | agent=Codex/root | task=docs | change=record live shared worker memory release and strict timing exclusion
+
+---
+AI-edited: 2026-12-27T08:36:37-05:00 | agent=Codex/root | task=docs | change=separate shared desktop scheduling from profiled decode costs
+
+---
+AI-edited: 2026-12-27T10:35:10-05:00 | agent=Codex/root | task=docs | change=record optional graph dispatch, both timing clocks and exact shared result
+
+---
+AI-edited: 2026-12-28T00:22:22-05:00 | agent=Codex/root | task=docs | change=record the per-queue timestamp check and separate passive refusal

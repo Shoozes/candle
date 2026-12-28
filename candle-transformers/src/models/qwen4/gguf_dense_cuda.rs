@@ -28,7 +28,7 @@ enum Format {
 #[derive(Debug)]
 pub(crate) struct Dense {
     pub(crate) gpu: Arc<Hybrid>,
-    data: CudaSlice<u8>,
+    pub(super) data: Arc<CudaSlice<u8>>,
     format: Format,
     rows: u32,
     width: u32,
@@ -71,7 +71,7 @@ impl Dense {
         });
         Ok(Self {
             gpu: gpu.clone(),
-            data,
+            data: Arc::new(data),
             format,
             rows,
             width,
@@ -161,7 +161,7 @@ impl Dense {
         };
         let kernel = dev.get_or_load_func(name, &kernels::QWEN4)?;
         let mut builder = kernel.builder();
-        builder.arg(&self.data);
+        builder.arg(&*self.data);
         if matches!(self.format, Format::Packed(..)) {
             builder
                 .arg(encoded.ok_or_else(|| Error::msg("qwen4 CUDA: missing packed activation"))?);

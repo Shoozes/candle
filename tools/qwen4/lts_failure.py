@@ -8,6 +8,7 @@ from pathlib import Path
 from eval_packet import json_value
 from intake import read_bounded, require, sha256
 from qualify_lts import PHASES, command
+from wddm_timing import release_evidence
 
 
 def read(path):
@@ -74,23 +75,28 @@ def diagnose(directory, plan_sha):
     require(type(timing["owned_release"]) is bool and timing["after_mib"] == samples[-1][1]
             and timing["minimum_free_mib"] == min(s[1] for s in samples), "inconsistent telemetry")
     cleanup = job["cleanup"]
-    closed = (job["events"][-1:] == ["released"] and cleanup["active_after_wait"] == []
-              and cleanup["process_handle_closed"] is True and cleanup["pipes_closed"] is True)
     limits = plan["thresholds"]
     limit = limits["min_free_mib"]
     require(limit == 2048 and limits["max_cleanup_s"] == 15 and isinstance(timing["reasons"], list),
             "unrecognized guard")
-    recovered = (pid not in samples[-1][-1] and timing["after_mib"] > timing["before_mib"] - 1024
-                 and 0 <= timing["release_ms"] <= 1000 * limits["max_cleanup_s"])
-    require(timing["owned_release"] == recovered, "inconsistent release evidence")
+    release = release_evidence(job, timing, plan.get("wddm"))
+    if job.get("track_worker_memory") or "worker_memory" in timing or "release" in timing:
+        require("worker_memory" in timing, "missing worker memory")
+        require(release == timing.get("release"), "inconsistent worker memory evidence")
     running = samples[:count]
     require(all(s[1] >= limit for s in running[:-1]), "samples after reserve violation")
     reason = "incomplete_worker"
     if "running reserve or deadline violated" in timing["reasons"] and cleanup["exit_code"] == 124:
         # Monitor.watch stops on the triggering sample. Later lows cannot explain its stop.
         reason = "vram_reserve" if running[-1][1] < limit else "deadline"
+    elif cleanup["exit_code"] == 0 and release["worker_departure_verified"]:
+        if not release["device_postflight_recovered"]:
+            reason = "device_memory_recovery"
+        elif "worker_memory" in timing and not release["worker_vram"]["verified"]:
+            reason = "worker_memory_unverified"
     return dict(report, reason=reason, launched=True, pid=pid, exit_code=cleanup["exit_code"],
-                job_released=closed, final_gpu_pid_absent=pid not in samples[-1][-1],
+                job_released=release["job_released"], final_gpu_pid_absent=pid not in samples[-1][-1],
+                release=release,
                 reserve_mib=limit, running_low_mib=min(s[1] for s in running),
                 last_running_mib=running[-1][1], other_gpu_pids=sorted(set(running[-1][-1]) - {pid}),
                 first_postflight_mib=samples[count][1], last_postflight_mib=timing["after_mib"],

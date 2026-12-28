@@ -460,18 +460,22 @@ fn aggregate_budget_rejects_before_decoding_weights() -> Result<()> {
         println!("positions={positions} storage={storage:?} {plan:?} exact_budget=admitted short_budget=refused");
     }
 
-    let invalid_width = message(try_load(
-        split(65, 33, Some(KvStorage::Q8_0))?,
-        Limits {
-            max_tokens: 65,
-            ..limits
-        },
-        usize::MAX,
-    ));
-    assert!(
-        invalid_width.contains("Q8_0 KV needs whole 32-channel blocks per head"),
-        "{invalid_width}"
-    );
+    for width in [31, 33] {
+        let reads = read_attempts::snapshot();
+        let invalid_width = message(try_load(
+            split(65, width, Some(KvStorage::Q8_0))?,
+            Limits {
+                max_tokens: 65,
+                ..limits
+            },
+            usize::MAX,
+        ));
+        assert!(
+            invalid_width.contains("Q8_0 KV needs whole 32-channel blocks per head"),
+            "width {width}: {invalid_width}"
+        );
+        assert_eq!(read_attempts::snapshot(), reads);
+    }
     Ok(())
 }
 

@@ -1588,6 +1588,83 @@ The [PowerShell console check](D:/Compact_Evidence/candle/runs/qwen4-gpu-experts
 reproduced all five answers exactly in the launcher's default text view.
 Submitting a blank line ended the session and released the model.
 
+## Worker copy timing on the 4090
+
+The one-shot model-free control
+used the same injected CUPTI collector as the retained Qwen4 diagnostic.
+Use the timed plan
+only as a format reference. It adds the adapter, Windows observer and
+NVML pins to the [weight-free control](STATUS.md#reproduce-the-windows-check).
+Each reply binds plan, worker PID and birth, request, size, sequence and
+direction. Match the driver callback, API record and device activity
+by correlation ID. Check all bytes after each round trip. CUDA events
+bound each copy on the same stream. Their elapsed time also includes
+waiting and must never substitute for the device interval.
+
+| Request | Copies | Bytes | CUPTI device time | CUDA event total |
+|---|---:|---:|---:|---:|
+| Single round trip | 2 | 16,777,224 | 0.632 ms | 1.079 ms |
+| 4,096 round trips | 8,192 | 2,147,516,416 | 88.512 ms | 215.413 ms |
+
+All 8,194 copies on stream 13, channel 8 were inside their markers.
+The collector drained with zero dropped records. Windows saw 24,624
+closed worker copy packets, zero scheduler entries and no increase on
+any of the six worker copy nodes. Other processes used copy nodes.
+The retained worker replay
+likewise found no independent Windows match for the 6,961 copy-engine
+operations on warm `dev-blocks`. Their 6.004 s includes both generation
+and reset. It cannot be subtracted from first-token latency.
+
+The control worker left the Job and NVML process list. The Job closed
+in 152 ms and board memory recovered within 154 ms. The strict monitor
+still saw other clients at exit, so the clean timing check failed.
+The passive admission
+started no sampler child and recorded zero device opens or closes.
+Its first sample had 23,240 MiB free and 1% GPU utilization. The NVML
+process list included two clients missing from the CLI comparison.
+`WUDFHost.exe` and `dwm.exe` and their parents had stable creation times
+and valid Windows signatures. Neither client was on the frozen list.
+The short observation through drain also saw desktop graphics and copy
+work. No model ran and the 15-second admission did not complete.
+
+## Windows copy queue control
+
+The paired control
+alternated two processes on the same RTX 4090 and copy node 4.
+The parent recorded [Direct3D 12 timestamps](https://learn.microsoft.com/en-us/windows/win32/direct3d12/timing)
+around each copy in its own queue. All 4,097 round trips passed byte
+checks. Its 8,194 queue intervals summed to 80.817 ms. Windows scheduler
+intervals on that context enclosed the first 6,850 transfers on the
+device clock. The last 1,344 lacked matches, and host clock uncertainty
+precludes precise per-packet timing.
+
+The CUDA child used a different context and queue. CUPTI timed 8,194
+copies inside CUDA markers (96.645 ms). Windows saw 24,624 closed
+packets, zero copy execution intervals for that context and zero
+increases across its six copy counters. Matching by node alone would
+misattribute the parent's work. The two workloads had different sizes.
+Their times cannot establish a speedup.
+
+The worker exited 0 and the Job closed empty in 101 ms. Other GPU
+clients remained active. The test wrapper failed writing its summary
+after the trace drained. The [receipt digests](STATUS.md#retained-evidence)
+identify the original checks. No timing credit.
+
+The passive check
+pinned the signed System32 pairs `WUDFHost.exe` with `services.exe`
+and `dwm.exe` with `winlogon.exe`. Formal NVML plans listing either
+client must pin both images and supply the exact client and parent
+PIDs, creation times and parent path in the desktop entry's `identity`.
+Recheck lifetimes around each sample through release. Another driver
+host stays excluded. Module inspection was denied, so the hosted
+driver remains unidentified.
+
+The first sample saw no unknown clients, 23,163 MiB free and 26%
+utilization. Admission stopped above 15%. Through drain, Windows
+showed graphics activity for the compositor and no engine time for
+the reviewed driver host. Several processes were active. Recognizing
+an image never excuses competing work. No Qwen4 process started.
+
 ## Windows single-worker LTS check
 
 Use the [qualification launcher](../../tools/qwen4/qualify_lts.py) only on
@@ -1601,13 +1678,26 @@ Record their current PIDs and creation times again for each launch. A new
 GPU process or a sampling gap over five seconds invalidates timing.
 Keep at least 2 GiB of VRAM free throughout.
 
-New timed suites also require the [Windows engine observation](STATUS.md#windows-timing-evidence)
+Pin the absolute system `nvml.dll` path in `wddm.nvml` and its SHA-256
+in `pins` for every new phase. The launcher uses NVML in process from
+admission through cleanup, sharing the Windows recorder's device handle
+when present. Check the loaded image, UUID, driver and sampler PID and
+creation time in `admission.json`, `smi.json` and the recorder header.
+Retained CLI traces keep their original bindings. New formal suites
+also require matching positive worker activity on compute/3D and copy
+nodes. A silent copy counter, missing scheduler interval, open queue
+or ambiguous join excludes timing.
+
+Timed suites require the [Windows engine observation](STATUS.md#windows-timing-evidence)
 and a pinned `wddm` plan. An active engine, missing coverage or unverified
 release excludes timing even when the original GPU monitor passes.
 A failed admission ends the attempt. Never search for a quieter window.
 The separate [shared desktop diagnostic](STATUS.md#reproduce-the-windows-check)
-records utilization without applying the clean timing threshold. It keeps
-the process, clock, memory and cleanup checks. It cannot count as a suite.
+records utilization without applying the clean timing threshold. Only the
+v3 shared diagnostic admits at 20 GiB (20,480 MiB) free. Formal launches
+and v2 replay keep 21 GiB. Both shared versions retain process and clock
+checks, the 22 GiB host floor, the running reserve and cleanup limits.
+Neither can count as a suite.
 
 Use the pinned GSQ-RCO weights, F32 KV, resident CUDA experts and
 `combined1024` flags from the [comparison](#reproduce-the-comparison).
@@ -1658,12 +1748,14 @@ foreach ($phase in 'cancel','recovery','suite1','suite2','suite3') {
 ```
 
 The [offline diagnostic](../../tools/qwen4/lts_failure.py) reads a failed
-phase without starting a worker or changing the run. A truncated pipe can
-follow Job termination. Check the last running sample and exit code before
-attributing it to a reserve breach. Postflight lows alone cannot explain a
-running stop. Job cleanup and GPU recovery are separate fields. Exit 1
-reports an incomplete phase. Exit 2 indicates missing, inconsistent or
-inapplicable records. Neither permits a retry.
+phase without changing it or launching a worker. For a truncated pipe,
+check the exit code and last running sample. Postflight lows cannot
+explain a running stop. Exit 1 reports an incomplete phase. Exit 2 flags
+missing, inconsistent or inapplicable evidence. Neither permits a retry.
+
+Every new phase requires the pinned `wddm` adapter. Verify
+[worker memory release](STATUS.md#worker-memory-release) separately
+from device recovery and timing.
 
 Each phase requires the previous phase's bound evidence and an unused output
 directory. Check all three `result.json` files for exactness, valid timing and
@@ -1735,3 +1827,9 @@ AI-edited: 2026-12-20T01:18:56-05:00 | agent=Codex/root | task=resident-cuda-pub
 AI-edited: 2026-12-20T18:16:49Z | agent=Codex/root | task=manim-decision-live | change=record verified one-shot positive holdout and remaining gates
 AI-edited: 2026-12-20T18:53:25Z | agent=Codex/root | task=steel-browser-hold-live | change=retain original citation failure and verify zero tool dispatch/reset
 AI-edited: 2026-12-26T19:02:48-05:00 | agent=Codex/root | task=docs | change=distinguish diagnostic admission from clean LTS timing
+
+---
+AI-edited: 2026-12-27T00:27:13-05:00 | agent=Codex/root | task=docs | change=separate v3 diagnostic memory gate from LTS
+
+---
+AI-edited: 2026-12-27T08:00:05-05:00 | agent=Codex/root | task=docs | change=link worker and device release checks

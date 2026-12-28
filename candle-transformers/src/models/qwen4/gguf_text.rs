@@ -1,7 +1,7 @@
 //! Authenticated Qwen4-Exp GGUF text generation on CPU or hybrid CUDA.
 
 #[cfg(feature = "cuda")]
-pub use super::gguf_hybrid::{CudaStats, ResidentOptions};
+pub use super::gguf_hybrid::{CudaStats, ExpertGraphStats, ResidentOptions};
 
 #[cfg(all(test, windows))]
 use super::model::serial::generate_greedy;
@@ -170,11 +170,38 @@ impl Model {
     /// Select experimental operations without changing adaptive or CPU placement.
     #[cfg(feature = "cuda")]
     pub fn into_resident_cuda_with(
-        mut self,
+        self,
         device: &candle::Device,
         options: ResidentOptions,
     ) -> Result<Self> {
+        self.place_resident(device, options, false)
+    }
+
+    /// Opt into single-threaded CUDA graph replay for one-row joined experts.
+    /// Wider batches use ordinary launches. A failed graph is never retried.
+    #[cfg(feature = "cuda")]
+    pub fn into_resident_cuda_with_expert_graph(
+        self,
+        device: &candle::Device,
+        options: ResidentOptions,
+    ) -> Result<Self> {
+        self.place_resident(device, options, true)
+    }
+
+    #[cfg(feature = "cuda")]
+    fn place_resident(
+        mut self,
+        device: &candle::Device,
+        options: ResidentOptions,
+        graph: bool,
+    ) -> Result<Self> {
         self.check_resident_limits()?;
+        if graph
+            && (self.limits.max_tokens > 6144
+                || self.prefix.retained_parts().kv_storage != KvStorage::F32)
+        {
+            bail!("qwen4 CUDA: expert graph requires F32 KV and at most 6144 positions")
+        }
         if options.fused_residual && self.limits.max_tokens > 6144 {
             bail!("qwen4 CUDA: fused residual requires at most 6144 positions")
         }
@@ -187,7 +214,7 @@ impl Model {
                 bail!("qwen4 CUDA: full residency exceeds available VRAM at this context. Use adaptive placement or reduce the context")
             }
         }
-        self.place_with_options(device, Some(layers), 0, options)
+        self.place_with_options(device, Some(layers), 0, options, graph)
     }
 
     #[cfg(feature = "cuda")]
@@ -197,7 +224,7 @@ impl Model {
         resident: Option<usize>,
         slot: usize,
     ) -> Result<Self> {
-        self.place_with_options(device, resident, slot, ResidentOptions::default())
+        self.place_with_options(device, resident, slot, ResidentOptions::default(), false)
     }
 
     #[cfg(feature = "cuda")]
@@ -207,6 +234,7 @@ impl Model {
         resident: Option<usize>,
         slot: usize,
         options: ResidentOptions,
+        graph: bool,
     ) -> Result<Self> {
         if self.expert_cache.is_some() {
             bail!("qwen4 expert cache: only supported on CPU")
@@ -214,7 +242,10 @@ impl Model {
         if self.ternary_identity.is_some() || self.limits.max_chunk_tokens > u16::MAX as usize {
             bail!("qwen4 CUDA: requires a base GGUF profile and chunks of at most 65535 tokens")
         }
-        let gpu = super::gguf_hybrid::Hybrid::with_options(device, options)?;
+        let mut gpu = super::gguf_hybrid::Hybrid::with_options(device, options)?;
+        if graph {
+            super::gguf_hybrid::Hybrid::enable_expert_graph(&mut gpu)?;
+        }
         self.prefix.offload(&gpu)?;
         gpu.upload(&mut self.head.output, true)?;
         if let Some(layers) = resident {
@@ -467,6 +498,10 @@ impl Model {
     }
 
     pub fn start(&mut self) -> Result<Session<'_>> {
+        #[cfg(feature = "cuda")]
+        if let Projection::Cuda(_, gpu, _) = &self.head.output {
+            gpu.start_graph_session()?;
+        }
         Ok(Session {
             prompt_stats: self.reuse_prompt.then(PromptCacheStats::default),
             checkpoint: None,
@@ -663,6 +698,18 @@ impl Session<'_> {
     pub fn cuda_stats(&self) -> Option<CudaStats> {
         match &self.head.output {
             Projection::Cuda(_, gpu, _) => Some(gpu.snapshot()),
+            _ => None,
+        }
+    }
+
+    /// Present only for explicit expert graph placement.
+    #[cfg(feature = "cuda")]
+    pub fn expert_graph_stats(&self) -> Option<ExpertGraphStats> {
+        match &self.head.output {
+            Projection::Cuda(_, gpu, _) => gpu
+                .graph_stats
+                .as_ref()
+                .map(|s| *s.lock().unwrap_or_else(|e| e.into_inner())),
             _ => None,
         }
     }

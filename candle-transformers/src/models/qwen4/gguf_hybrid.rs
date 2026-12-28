@@ -35,6 +35,18 @@ pub struct ResidentOptions {
     pub batched_iq: bool,
 }
 
+/// Cumulative one-row work. The first launch of each executable counts as a
+/// launch, subsequent submissions also count as replays. Setup includes
+/// capture and instantiation and is never subtracted from step time.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct ExpertGraphStats {
+    pub primers: u64,
+    pub captures: u64,
+    pub launches: u64,
+    pub replays: u64,
+    pub setup_us: u64,
+}
+
 /// Completed GPU work, including any discarded chunk and reset replay.
 /// Transfer counters cover payloads, excluding driver bookkeeping.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, serde::Serialize)]
@@ -115,7 +127,9 @@ pub(super) struct Hybrid {
     pub(super) attention_scores: Mutex<Option<CudaSlice<f32>>>,
     pairs: Mutex<q8::Buffers>,
     dense: Mutex<dense::Buffers>,
-    routed: Mutex<routed::Buffers>,
+    routed: Mutex<routed::Workspace>,
+    pub(super) graph_stats: Option<Mutex<ExpertGraphStats>>,
+    graph_session: std::sync::atomic::AtomicU64,
     stats: Mutex<CudaStats>,
 }
 
@@ -188,8 +202,37 @@ impl Hybrid {
             pairs: Mutex::default(),
             dense: Mutex::default(),
             routed: Mutex::default(),
+            graph_stats: None,
+            graph_session: Default::default(),
             stats: Mutex::default(),
         }))
+    }
+
+    pub(super) fn enable_expert_graph(gpu: &mut Arc<Self>) -> Result<()> {
+        let gpu = Arc::get_mut(gpu).ok_or_else(|| {
+            Error::msg("qwen4 CUDA: graph selection requires exclusive placement")
+        })?;
+        if !gpu.options.batched_iq {
+            bail!("qwen4 CUDA: expert graph requires joined experts")
+        }
+        gpu.graph_stats = Some(Mutex::default());
+        Ok(())
+    }
+
+    // Model::start is exclusive. A reset within the same session keeps the
+    // scratch and executable, a new session invalidates them before reuse.
+    pub(super) fn start_graph_session(&self) -> Result<()> {
+        if let Some(stats) = &self.graph_stats {
+            use std::sync::atomic::Ordering;
+            let mut stats = stats
+                .lock()
+                .map_err(|_| Error::msg("qwen4 CUDA: poisoned graph counters"))?;
+            self.graph_session
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
+                .map_err(|_| Error::msg("qwen4 CUDA: graph session overflow"))?;
+            *stats = ExpertGraphStats::default();
+        }
+        Ok(())
     }
 
     pub(super) fn update(&self, apply: impl FnOnce(&mut CudaStats)) {

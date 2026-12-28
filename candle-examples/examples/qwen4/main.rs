@@ -60,6 +60,9 @@ struct Args {
     /// Share packed weights among prefill rows selecting the same expert.
     #[arg(long, requires = "gguf_gpu_routing")]
     gguf_batched_iq: bool,
+    /// Replay one-row resident experts as a CUDA graph (F32 KV, up to 6144 positions).
+    #[arg(long, requires = "gguf_batched_iq", conflicts_with_all = ["gguf_kv_f16", "gguf_kv_q8", "gguf_reuse_prefix"])]
+    gguf_expert_graph: bool,
     /// Resident GSQ-RCO prefill rows per step. KV pages retain their 64-row layout.
     #[arg(long, requires_all = ["gguf_resident_experts", "gguf_long"], conflicts_with = "gguf_reuse_prefix")]
     gguf_prefill_chunk: Option<usize>,
@@ -475,14 +478,16 @@ fn place_gguf(
             return Ok((model, device, Some(json!(plan))));
         }
         let model = if args.gguf_resident_experts {
-            model.into_resident_cuda_with(
-                &device,
-                gguf_text::ResidentOptions {
-                    fused_residual: args.gguf_fused_residual,
-                    gpu_routing: args.gguf_gpu_routing,
-                    batched_iq: args.gguf_batched_iq,
-                },
-            )?
+            let options = gguf_text::ResidentOptions {
+                fused_residual: args.gguf_fused_residual,
+                gpu_routing: args.gguf_gpu_routing,
+                batched_iq: args.gguf_batched_iq,
+            };
+            if args.gguf_expert_graph {
+                model.into_resident_cuda_with_expert_graph(&device, options)?
+            } else {
+                model.into_resident_cuda_with(&device, options)?
+            }
         } else {
             model.into_hybrid_cuda(&device)?
         };
@@ -499,6 +504,10 @@ fn place_gguf(
 }
 
 fn gguf_limits(args: &Args, context: usize) -> anyhow::Result<gguf_text::Limits> {
+    anyhow::ensure!(
+        !args.gguf_expert_graph || (args.device == "cuda" && context <= 6144),
+        "expert graph requires explicit CUDA and at most 6144 positions"
+    );
     anyhow::ensure!(
         !args.gguf_fused_residual || (args.gguf_resident_experts && context <= 6144),
         "--gguf-fused-residual requires resident experts and at most 6144 positions"
@@ -748,9 +757,9 @@ fn main() -> anyhow::Result<()> {
     let mut index = 0u64;
     loop {
         #[cfg(feature = "cuda")]
-        let cuda_before = match &session {
-            Session::Gguf(inner) => inner.cuda_stats(),
-            _ => None,
+        let (cuda_before, graph_before) = match &session {
+            Session::Gguf(inner) => (inner.cuda_stats(), inner.expert_graph_stats()),
+            _ => (None, None),
         };
         let position_before = session.position();
         let first = if args.trace_request_context {
@@ -792,9 +801,9 @@ fn main() -> anyhow::Result<()> {
             )?
         };
         #[cfg(feature = "cuda")]
-        let cuda_first = match &session {
-            Session::Gguf(inner) => inner.cuda_stats(),
-            _ => None,
+        let (cuda_first, graph_first) = match &session {
+            Session::Gguf(inner) => (inner.cuda_stats(), inner.expert_graph_stats()),
+            _ => (None, None),
         };
         let prefix = match &session {
             Session::Gguf(inner) => inner.prompt_cache_stats(),
@@ -898,6 +907,9 @@ fn main() -> anyhow::Result<()> {
         }
         #[cfg(feature = "cuda")]
         if let (Some(stats), Session::Gguf(inner)) = (cuda_first, &session) {
+            if let Some(first) = graph_first {
+                report["expert_graph"] = json!({"before":graph_before, "first":first,"total":inner.expert_graph_stats()});
+            }
             report["cuda"] = json!({"first":stats, "total":inner.cuda_stats()});
             if stream.is_some() {
                 report["cuda"]["before"] = json!(cuda_before);
@@ -1292,6 +1304,25 @@ mod tests {
         assert!(!gpu.gguf_fused_residual);
         assert!(!gpu.gguf_gpu_routing);
         assert!(!gpu.gguf_batched_iq);
+        assert!(!gpu.gguf_expert_graph);
+        assert!(parse(&["--gguf-expert-graph"]).is_err());
+        let graph = [
+            resident.as_slice(),
+            &[
+                "--device",
+                "cuda",
+                "--gguf-gpu-routing",
+                "--gguf-batched-iq",
+                "--gguf-expert-graph",
+            ],
+        ]
+        .concat();
+        let opt = parse(&graph).unwrap();
+        assert!(opt.gguf_expert_graph && gguf_limits(&opt, 6144).is_ok());
+        assert!(gguf_limits(&opt, 6145).is_err());
+        for other in ["--gguf-kv-f16", "--gguf-kv-q8", "--gguf-reuse-prefix"] {
+            assert!(parse(&[graph.as_slice(), &[other]].concat()).is_err());
+        }
         assert!(parse(&["--gguf-batched-iq"]).is_err());
         assert!(parse(&["--gguf-gpu-routing"]).is_err());
         let routed = parse(

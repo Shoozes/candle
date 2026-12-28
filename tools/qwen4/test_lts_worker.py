@@ -11,7 +11,8 @@ import uuid
 
 from intake import sha256
 from lts_worker import NativeWorker, check_event, check_events_against_result
-from qualify_lts import score
+from qualify_lts import check_expert_graph, command, score
+from wddm_timing import SHARED
 from resident_experts import gpu_timing_errors
 from single_worker import Busy, Ticket, check_isolation, job_runner
 from test_single_worker import RUNNER
@@ -26,6 +27,35 @@ TOKEN = dict(event="decision", decision_index=0, token_id=19, elapsed_us=110, pi
 
 
 class Protocol(unittest.TestCase):
+    def test_graph_only_in_explicit_shared_diagnostic(self):
+        plan = dict(exe="app", config="config", vocab="v", weights="w")
+        flag = "--gguf-expert-graph"
+        self.assertNotIn(flag, command(plan))
+        plan["expert_graph"] = True
+        with self.assertRaises(ValueError):
+            command(plan)
+        plan["diagnostic"] = SHARED
+        self.assertEqual(command(plan).count(flag), 1)
+        for override in (dict(expert_graph=1), dict(cupti_copy={}), dict(diagnostic="suite1")):
+            with self.assertRaises(ValueError):
+                command(plan | override)
+
+    def test_exact_graph_counts_across_reset_and_warm_request(self):
+        def counts(n):
+            return dict(primers=40, captures=40, launches=n, replays=n - 40, setup_us=200)
+        cold = dict(before=dict.fromkeys(counts(0), 0), first=counts(200), total=counts(440))
+        prior = check_expert_graph(dict(generated_token_ids=[1]*6, expert_graph=cold), None)
+        warm = dict(before=prior, first=counts(1040), total=counts(1640))
+        row = dict(generated_token_ids=[1]*15, expert_graph=warm)
+        self.assertEqual(check_expert_graph(row, prior), warm["total"])
+        for stage, delta in (("before", {"replays": 0}), ("first", {"primers": 41}),
+                             ("first", {"launches": True}), ("total", {"setup_us": 201}),
+                             ("total", {"captures": 80}), ("total", {"replays": 1599})):
+            with self.assertRaises(ValueError):
+                check_expert_graph(row | {"expert_graph": warm | {stage: warm[stage] | delta}}, prior)
+        with self.assertRaises(ValueError):
+            check_expert_graph({}, None)
+
     def test_exact_identity_and_order(self):
         def check(event, seen):
             check_event(event, TICKET, 35, 0, "a"*64, seen)
