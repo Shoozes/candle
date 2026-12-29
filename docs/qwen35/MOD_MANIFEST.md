@@ -95,6 +95,7 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 - `candle-transformers/src/models/qwen4/gguf_scan_cuda.rs`
 - `docs/qwen4/RESIDENT_CUDA.md`
 - `tools/qwen4/resident_experts.py`
+- `tools/qwen4/build_dma_observer.py`
 - `tools/qwen4/cuda_copy.py`
 - `tools/qwen4/cuda_copy_probe.cpp`
 - `tools/qwen4/cupti_control.cpp`
@@ -102,7 +103,13 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 - `tools/qwen4/cupti_worker.cpp`
 - `tools/qwen4/cupti_worker.py`
 - `tools/qwen4/dma_copy.py`
+- `tools/qwen4/dma_observer.h`
 - `tools/qwen4/dma_packet.h`
+- `tools/qwen4/hags_compare.py`
+- `tools/qwen4/hags_controller.py`
+- `tools/qwen4/hags_plan.py`
+- `tools/qwen4/hags_supervisor.py`
+- `tools/qwen4/hags_windows.py`
 - `tools/qwen4/lts_failure.py`
 - `tools/qwen4/lts_worker.py`
 - `tools/qwen4/paired_copy.py`
@@ -111,7 +118,12 @@ and [the CUDA status](STATUS.md#bonsai-2-2b-ptq1_0-cuda).
 - `tools/qwen4/test_cuda_copy.py`
 - `tools/qwen4/test_cupti_worker.py`
 - `tools/qwen4/test_dma_copy.py`
+- `tools/qwen4/test_dma_observer.cpp`
+- `tools/qwen4/test_dma_observer.py`
 - `tools/qwen4/test_dma_packet.cpp`
+- `tools/qwen4/test_hags_compare.py`
+- `tools/qwen4/test_hags_controller.py`
+- `tools/qwen4/test_hags_supervisor.py`
 - `tools/qwen4/test_lts_failure.py`
 - `tools/qwen4/test_lts_worker.py`
 - `tools/qwen4/test_paired_copy.py`

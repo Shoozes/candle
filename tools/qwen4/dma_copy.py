@@ -68,7 +68,10 @@ def _events(rows, trace, supplement):
             and rows[-1] == [*supplement[-1][:4], len(rows)-2, 0, 0], "wrong DMA session or drain")
     # Both projections must come from the same callbacks, including traffic
     # outside the isolation interval. Do not pair by nearest timestamps.
-    dma = ((i, row) for i, row in enumerate(trace[1:-1]) if row[0] in (175, 176))
+    # execution() validates the inner rows of a scheduling log. They count
+    # towards the record total but have no callback ordinal of their own.
+    primary = (row for row in trace[1:-1] if row[0] != 0)
+    dma = ((i, row) for i, row in enumerate(primary) if row[0] in (175, 176))
     queue = (row for row in supplement[1:-1] if row[1] in (178, 179, 180))
     previous = 0
     for row in rows[1:-1]:

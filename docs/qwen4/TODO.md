@@ -1,6 +1,9 @@
-# Qwen4 implementation queue
+# Qwen4 maintenance queue
 
-See [status](STATUS.md) for completed work. Keep F32 as the default.
+**Candle is in maintenance mode.** Resume for a reproducible regression,
+a concrete consumer need or an explicitly selected qualification task.
+Keep F32 as the default. See [status](STATUS.md) for the verified scope.
+The items below are deferred. No capture, retry or HAGS change is scheduled.
 
 ## First. Qualify worker copy timing on Windows
 
@@ -8,17 +11,23 @@ See [status](STATUS.md) for completed work. Keep F32 as the default.
 lacked worker running timestamps, a positive copy counter and a tight
 start bound. The prior capture is closed.
 
-### Next. Bind the diagnostic observer before comparing scheduling modes
+### Next. Diagnose DMA callback rejection offline
 
-Use `workflow__qwen4_cuda_copy` and `workflow__qwen4_wddm`. Wire the
-[packet adapter](../../tools/qwen4/dma_packet.h) into a separately pinned
-diagnostic build. Verify the actual callback, event filter, shared alias
-table, loss counts and final drain with inert records. Preserve the
-existing observer and prove the hardware arm still replays unchanged.
+Use `workflow__qwen4_dma_observer` and `workflow__qwen4_hags_controller`.
+Preserve the [spent HAGS-on attempt](STATUS.md#hags-on-checkpoint-refusal),
+its raw files and the frozen pair. The CUDA worker never started.
 
-Freeze both plans before requesting permission for the
-[comparison and rollback](STATUS.md#comparing-windows-scheduling-modes).
-No previous approval covers captures, setting changes or restarts.
+1. Extend the diagnostic observer's inert tests with mixed queue,
+   interrupt and DMA traffic. Distinguish wrong version, length, handle
+   and ordering failures using bounded counts by event and reason.
+   Retain no raw addresses. Test a zero secondary alias on event 175
+   as a hypothesis. Keep unknown packets and malformed input fatal.
+2. Verify a valid prefix and complete drain. Show each malformed case
+   preserves its first failure through cleanup and blocks dispatch.
+   Keep the original reader strict and prove the old refusal stands.
+3. Review any replacement observer and controller offline, then freeze
+   new identities before seeking a separate capture approval. No reuse
+   of the spent slot, settings changes, HAGS-off test or LTS launches.
 
 ### Require an independent execution witness
 
@@ -227,3 +236,6 @@ AI-edited: 2026-12-28T12:58:02-05:00 | agent=Codex/root | task=docs | change=pri
 
 ---
 AI-edited: 2026-12-28T21:34:49-05:00 | agent=Codex/root | task=work | change=require vendor CUDA queue mapping and proof of log coverage through drain
+
+---
+AI-edited: 2026-12-29T15:57:44Z | agent=Codex/root | task=closeout | change=retain the offline callback investigation as the next maintenance task

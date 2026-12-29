@@ -1335,7 +1335,7 @@
       ]
     },
     "workflow__qwen4_cuda_copy": {
-      "description": "Offline Windows CUDA copy diagnostics for Qwen4. Replay hardware-scheduled uploads with paired_copy or check software-scheduled DMA packet identity with dma_copy. See workflow__qwen4_wddm for admission and feature__qwen4 for the comparison plan and evidence.",
+      "description": "Offline Windows CUDA copy diagnostics for Qwen4. Replay hardware-scheduled uploads with paired_copy or check software-scheduled DMA packet identity with dma_copy. See workflow__qwen4_dma_observer for native callbacks, workflow__qwen4_wddm for admission and feature__qwen4 for the comparison plan.",
       "status": "active",
       "paths": [
         "tools/qwen4/cuda_copy_probe.cpp",
@@ -1352,6 +1352,42 @@
         "tools/qwen4/wddm_sensor.py",
         "tools/qwen4/wddm_trace.cpp",
         "tools/qwen4/qualify_lts.py",
+        "tools/qwen4/lts_worker.py"
+      ]
+    },
+    "workflow__qwen4_dma_observer": {
+      "description": "Qwen4 diagnostic observer and frozen HAGS comparison. Verify inert callbacks, filters, aliases, loss, drain, ten-file seals and Windows supervisor lifecycle. See workflow__qwen4_cuda_copy for packet readers and workflow__qwen4_hags_controller for live admission.",
+      "status": "active",
+      "paths": [
+        "tools/qwen4/build_dma_observer.py",
+        "tools/qwen4/wddm_trace.cpp",
+        "tools/qwen4/dma_observer.h",
+        "tools/qwen4/dma_packet.h",
+        "tools/qwen4/test_dma_observer.cpp",
+        "tools/qwen4/test_dma_observer.py",
+        "tools/qwen4/hags_plan.py",
+        "tools/qwen4/hags_compare.py",
+        "tools/qwen4/test_hags_compare.py",
+        "tools/qwen4/hags_supervisor.py",
+        "tools/qwen4/test_hags_supervisor.py",
+        "tools/qwen4/dma_copy.py",
+        "tools/qwen4/test_dma_copy.py",
+        "tools/qwen4/paired_copy.py",
+        "tools/qwen4/test_paired_copy.py"
+      ]
+    },
+    "workflow__qwen4_hags_controller": {
+      "description": "Qwen4 scheduling comparison controller. Check the approved pair, single-use claim, Windows admission, process identity and sealed replay. See workflow__qwen4_dma_observer for the inert observer, workflow__qwen4_lts for the monitor and feature__qwen4 for the queue and rollback.",
+      "status": "active",
+      "paths": [
+        "tools/qwen4/hags_controller.py",
+        "tools/qwen4/hags_windows.py",
+        "tools/qwen4/test_hags_controller.py",
+        "tools/qwen4/hags_plan.py",
+        "tools/qwen4/hags_compare.py",
+        "tools/qwen4/paired_copy.py",
+        "tools/qwen4/wddm_sensor.py",
+        "tools/qwen4/single_worker.py",
         "tools/qwen4/lts_worker.py"
       ]
     },

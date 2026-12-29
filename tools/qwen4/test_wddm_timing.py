@@ -769,6 +769,48 @@ class Timing(unittest.TestCase):
         self.assertFalse(w._covered(windows, [(110, 120), (199, 200)]))
         self.assertFalse(w._covered([(100, 210), (200, 260)], [(110, 120), (220, 230)]))
 
+    def copy_trace(self):
+        events = self.queue_trace()
+        events[-3][3] = 1
+        for row in events:
+            if row[0] in (30, 31):
+                row[-1] = 1
+        points = deepcopy(self.points)
+        for point in points:
+            for pid, _, _, values in point["values"]:
+                if pid == PID:
+                    values[1][1][2], values[0][1][2] = values[0][1][2], 0
+        return events, points
+
+    def test_delayed_copy_log_keeps_the_original_device_owner(self):
+        # Two lifetimes of device 3 on copy node 1. The scheduler log
+        # arrives after both retire, with history from the first lifetime.
+        events, points = self.copy_trace()
+        first = next(i for i, row in enumerate(events) if row[0] == 27)
+        history = [
+            [27, tick(250), 3, 20, 99], [30, tick(260), 5, 3, 1],
+            [433, tick(270), 5, 93, 94, 95],
+            [31, tick(800), 5, 3, 1], [28, tick(810), 3, 20, 99],
+        ]
+        events[first:first] = history
+        events[-3][-1] += 2
+        events[-2:-2] = [[0, tick(500)*100, 95, 1], [0, tick(600)*100, 95, 0]]
+        gate = self.marks[2]
+        gate["dxg"]["events"] += len(history)
+        gate["prefix"][1:3] = [gate["dxg"]["events"]]*2
+
+        good = self.grade(events=events, points=points)
+        self.assertTrue(good["timing_valid"], good)
+        self.assertEqual(good["dxg"]["execution"], [[PID, 1]])
+        self.assertEqual(good["dxg"]["clocks"]["before"], 2)
+        # Same stamps, packet and counters. Only the OS context changes.
+        events[-2][2] = events[-1][2] = 95
+        bad = self.grade(events=events, points=points)
+        self.assertFalse(bad["timing_valid"])
+        self.assertIn("foreign scheduler execution", bad["reasons"])
+        self.assertIn("hardware execution not time-bound", bad["reasons"])
+        self.assertEqual(bad["dxg"]["execution"], [[99, 1]])
+
     def test_queue_identity_through_retirement(self):
         for label, extra in [
             ("retired queue", [[423, tick(16610), 77, 4, 80], [422, tick(16620), 77, 4, 80]]),
@@ -802,16 +844,7 @@ class Timing(unittest.TestCase):
                 self.rejected(events=self.events + extra)
 
     def test_copy_engine_requires_both_independent_observations(self):
-        events = self.queue_trace()
-        events[-3][3] = 1
-        for row in events:
-            if row[0] in (30, 31):
-                row[-1] = 1
-        points = deepcopy(self.points)
-        for point in points:
-            for pid, _, _, values in point["values"]:
-                if pid == PID:
-                    values[1][1][2], values[0][1][2] = values[0][1][2], 0
+        events, points = self.copy_trace()
         self.assertTrue(self.grade(events=events, points=points)["timing_valid"])
         with self.subTest("scheduler copy, counter graphics"):
             self.assertIn("owner engine coverage differs", self.grade(events=events)["reasons"])

@@ -24,7 +24,7 @@ public:
     // Invoke before the primary ordinal advances. Only 175/176 also enter
     // the main trace. 178..180 continue into the queue supplement.
     template <class Payload>
-    void packet(Tick ordinal, unsigned id, unsigned version, Tick qpc, const Payload &p) noexcept {
+    bool packet(Tick ordinal, unsigned id, unsigned version, Tick qpc, const Payload &p) noexcept {
         constexpr unsigned versions[] = {1, 0, 1, 1, 0, 1};
         constexpr unsigned sizes[] = {44, 28, 52, 60, 16, 32};
         try {
@@ -65,15 +65,21 @@ public:
                 throw 1;
             next = ordinal + (id == 175 || id == 176);
             ++rows;
+            return true;
         } catch (...) {
             ++malformed;
+            return false;
         }
     }
 
     bool finish(Tick end, Tick events, Tick records, Tick lost) {
-        if (closed || events < next || records < events)
+        if (closed)
             return false;
         closed = true;
+        // A rejected primary callback can leave fewer rows than events.
+        // Retain that failed drain as evidence instead of omitting its footer.
+        if (events < next || records < events)
+            ++malformed;
         return std::fprintf(file, "[\"end\",%llu,%llu,%llu,%llu,%llu,%llu]\n",
                             end, events, records, rows, malformed, lost) >= 0 &&
                std::fflush(file) == 0 && !std::ferror(file) && !malformed && !lost;

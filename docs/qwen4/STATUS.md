@@ -2,6 +2,11 @@
 
 ## Current boundary
 
+**Maintenance mode.** The pinned CPU and CUDA paths remain available
+for local use. The [last HAGS-on attempt](#hags-on-checkpoint-refusal)
+stopped before CUDA dispatch. The [next task](TODO.md#next-diagnose-dma-callback-rejection-offline)
+uses offline fixtures only. No capture or setting change is pending.
+
 **Formal LTS on hold (0/3 eligible launches).** [Three launches](#resident-prefill-on-the-4090)
 matched 36/36 answers, citations and resets. Concurrent work excluded
 timing despite passing medians. The [shared CUPTI capture](#windows-timing-evidence)
@@ -424,6 +429,151 @@ event 177. Never reconstruct those fields from timestamps. The original
 [hardware reader](../../tools/qwen4/paired_copy.py) still rejects that
 trace. The software reader rejects its profile before matching anything.
 
+#### Diagnostic observer
+
+The [diagnostic build](../../tools/qwen4/build_dma_observer.py) checks
+the pinned [Windows observer](../../tools/qwen4/wddm_trace.cpp) before
+adding the [queue and DMA projections](../../tools/qwen4/dma_observer.h)
+in a temporary source file. The standard observer and LTS path stay
+unchanged. Both provider enable and state capture select 26 DxgKrnl
+events with mask `0x4004843`, including interrupt 177 version 1.
+
+In an x64 MSVC developer shell run
+`python -B -X utf8 tools/qwen4/test_dma_observer.py --native -v`.
+Add `--keep-build DIR` with a new private directory to retain both
+executables and `build.json`. The build links one observer object twice.
+Only the [inert link](../../tools/qwen4/test_dma_observer.cpp) runs.
+The [offline tests](../../tools/qwen4/test_dma_observer.py) feed synthetic
+records through the registered callback and use a real control pipe.
+
+* The three streams share one lock and one table of 64-bit handle aliases.
+  Count a scheduling log (432) once for the callback ordinal even when
+  it emits several records.
+* A `P` checkpoint flushes all three streams without sealing them. An
+  `X` requests shutdown. Drain callbacks through STOP and reader join
+  before writing footers. Preserve each cumulative loss counter across
+  flush and STOP. Malformed input, loss or incomplete shutdown fails.
+* The synthetic hardware replay matched its prior result. The software
+  fixture identified one packet. Neither check tested live ETW delivery
+  or GPU execution.
+
+#### Frozen scheduling comparison
+
+The [plan verifier](../../tools/qwen4/hags_plan.py) reconstructs both
+pending plans from the pinned upload and diagnostic build. Each has
+54 pins. Both use the same observer, copy node and isolated transfer.
+The session LUID stays unset until a fresh check of the adapter, driver,
+all 15 engines and effective mode. Both plans are inert. The previous
+nine-file launcher cannot execute this protocol.
+
+On the pinned Windows installation, use the private plan directory and
+the pair digest from the independent receipt. Run the frozen-pair
+tests below before spending either approval. They require unused output
+paths. After a refusal, keep the original files and spent marker intact.
+Use `hags_plan.py check` to recheck plan identity without a new capture.
+
+```powershell
+python -B tools/qwen4/hags_plan.py check DIR --pair-sha256 PAIR_HASH
+python -B tools/qwen4/test_hags_compare.py --frozen DIR --pair-sha256 PAIR_HASH -v
+```
+
+The [offline checks](../../tools/qwen4/test_hags_compare.py) ran the
+inert executable linked from the same observer object. Both fixtures
+acknowledged 16 records before dispatch. The [comparison reader](../../tools/qwen4/hags_compare.py)
+binds the three stream prefixes, exit and memory recovery to a separate
+`comparison-seal.json`. It rehashes all ten files before and after the
+original reader runs. This preserves the nine-file hardware result and
+checks `dma.jsonl` on **both** arms.
+
+Missing or altered files, a swapped sidecar, stale identity, low memory,
+loss, late drain and incomplete shutdown failed closed. Only the
+software packet identity was established on the off fixture. Neither
+arm earned execution timing or LTS credit.
+
+#### Offline comparison supervisor
+
+The [supervisor](../../tools/qwen4/hags_supervisor.py) runs only the
+pinned inert observer and a Python echo. A named Windows Job excludes a
+second arm for the same adapter. A separate Job contains the observer.
+Each test ticket binds one output, pair, arm, supervisor digest and
+simulated session. A spent ticket cannot be reused. The off fixture
+assumes a separate hypothetical on control with missing execution
+evidence. The successful on fixture cannot authorize that transition.
+
+On Windows, exercise the [process tests](../../tools/qwen4/test_hags_supervisor.py)
+with the retained inert build and independent pair hash.
+
+```powershell
+python -B tools/qwen4/test_hags_supervisor.py --frozen DIR --pair-sha256 PAIR_HASH -v
+```
+
+Use `--keep NEW_DIR` to retain the two successes and a prefix-loss
+refusal. Keep the resulting hashes separately. The supervisor verifies
+the flushed `P` reply before sending a request. It binds the reply to
+the checkpoint, observer identity and acknowledged worker lifetime.
+After closing the worker, it sends `X`, waits for observer exit and
+empty Jobs, then checks the ten hashes and both seals. A valid late
+reply, incomplete evidence or final loss cannot pass. Failed attempts
+keep the evidence available at refusal.
+
+Only the process identities, pipes, deadlines and cleanup are real.
+The adapter samples, device clocks, GPU memory and packet records are
+synthetic. Both replays retain `timing_valid=false`.
+
+#### Comparison controller qualified offline
+
+The [controller](../../tools/qwen4/hags_controller.py) command prints
+the review packet and its digest. The [tests](../../tools/qwen4/test_hags_controller.py)
+use disposable output paths and expired grants with a simulated clock.
+
+```powershell
+python -B -X utf8 tools/qwen4/hags_controller.py DIR --pair-sha256 PAIR_HASH
+python -B -X utf8 tools/qwen4/test_hags_controller.py --frozen DIR --pair-sha256 PAIR_HASH --supervisor-receipt PRIOR/receipt.json --supervisor-sha256 PRIOR_HASH -v
+```
+
+Only a trusted owner may call `capture` with an independently approved
+digest. A file cannot grant its own authority. The canonical approval
+binds one pair, controller, arm, output and UUID. Its UTC FILETIME window
+covers admission and dispatch for at most 45 seconds. The controller
+exclusively creates a sibling `.spent.json` before hardware admission.
+Even a busy slot or failed preflight spends the attempt. Keep that
+marker and any refusal. A fresh challenge binds the boot, PID, creation
+time and approval to the observer nonce.
+
+The [Windows endpoints](../../tools/qwen4/hags_windows.py) check effective
+mode, adapter and capacity before observation and again after `P`.
+The controller verifies both Jobs, the pre-dispatch counter sample,
+the monitor, process departure and all ten sealed files. Replay needs
+the trusted approval and terminal hashes. The 20 offline checks rejected
+both inert captures, a resealed imitation and substitutions of the real
+observer and worker. No live observation or LTS timing was earned.
+
+Only `HOLD_MISSING_WORKER_EXECUTION` permits review of a separate off
+attempt. It requires intact Windows bookends and clocks with no competing
+worker interval. For a plan folder named `plans`, preserve the separately
+approved `plans-hags-off-change.json` and `plans-rollback.md` beside it.
+The off grant pins these files, the on approval and receipt, and the
+new boot. The controller never changes Windows settings.
+
+#### HAGS-on checkpoint refusal
+
+The single model-free attempt on 2026-12-29 passed the initial RTX 4090
+check with HAGS enabled, all 15 engines and 23,105 MiB free. The observer
+reported ready, then exited with code 6 before acknowledging `P`.
+The CUDA probe never launched. Five of ten evidence files exist.
+
+The [packet writer](../../tools/qwen4/dma_packet.h) reported 28 malformed
+callbacks. All three Windows ETW loss counters were zero. The retained
+rows contain 28 matching DMA stops and interrupts, 14 on each video
+encode node (6 and 7), and no DMA starts. The observer did not record
+the rejected event IDs or reasons. The missing starts alone cannot
+identify which field failed. Both readers rejected the incomplete drain.
+
+The controller and observer exited. The named ETW session and both Jobs
+were absent at readback. The approval is spent. This failure gives no
+evidence about CUDA execution and cannot justify switching HAGS off.
+See the [offline follow-up](TODO.md#next-diagnose-dma-callback-rejection-offline).
+
 #### Offline input contract
 
 Keep the pinned 128 MiB upload, payload check, normal CUPTI flush, Job
@@ -441,7 +591,7 @@ The seal must cover the nine original files plus `dma.jsonl`.
   on 177. Use the supplement footer with this file's row count and zero
   malformed or lost records.
 * Replay with `python -B tools/qwen4/dma_copy.py DIR --plan PLAN --plan-sha256 PLAN_HASH --seal-sha256 SEAL_HASH`.
-  The current observer cannot produce this file. A successful replay
+  Only the diagnostic build produces the DMA file. A successful replay
   identifies one submission and its packet. Windows event times alone
   cannot establish the required GPU clock bounds.
 
@@ -452,10 +602,10 @@ Neither check starts ETW or uses a GPU.
 
 #### Controlled comparison and rollback
 
-After adapter verification and explicit permission for both captures and
-restarts, use the same extended observer, worker binary, RTX 4090 UUID,
-OS, 621.47 driver, WDDM 3.2 and CUDA 13.3 stack. Freeze the plans before
-collection. Enforce the 45-second limit, 22 GiB free host memory and
+Obtain explicit permission for each capture. Use the same extended
+observer, worker binary, RTX 4090 UUID,
+OS, 621.47 driver, WDDM 3.2 and CUDA 13.3 stack. Verify the frozen pair
+before collection. Enforce the 45-second limit, 22 GiB free host memory and
 21,504 MiB free VRAM at admission, 2 GiB reserve and 15-second release.
 Keep all raw evidence private. No inference, retries or quiet windows.
 
@@ -463,7 +613,8 @@ Keep all raw evidence private. No inference, retries or quiet windows.
    control with separate Direct3D COPY timestamps before and after the
    upload. Stop if admission, identity, clock, drain or cleanup fails,
    or if the on arm already provides the required evidence.
-2. If only the CUDA witness is missing, save work and use the supported
+2. If only the CUDA witness is missing, obtain separate approval for the
+   change, restarts and rollback. Save work and use the supported
    [Windows graphics setting](https://devblogs.microsoft.com/directx/navigating-the-redesigned-graphics-settings-page/).
    Stop if the switch is unavailable. Restart, verify HAGS off and rebind
    the adapter LUID, topology, processes and clocks. Run the same control
@@ -2400,3 +2551,6 @@ AI-edited: 2026-12-28T12:58:02-05:00 | agent=Codex/root | task=docs | change=sep
 
 ---
 AI-edited: 2026-12-28T21:34:49-05:00 | agent=Codex/root | task=work | change=isolate absent CUDA execution states and incomplete HAGS log coverage
+
+---
+AI-edited: 2026-12-29T15:57:44Z | agent=Codex/root | task=closeout | change=park the runtime and distinguish pre-capture tests from later plan checks

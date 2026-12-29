@@ -1665,6 +1665,37 @@ showed graphics activity for the compositor and no engine time for
 the reviewed driver host. Several processes were active. Recognizing
 an image never excuses competing work. No Qwen4 process started.
 
+### Checking a Windows trace offline
+
+For the RTX 4090 on driver 621.47 and WDDM 3.2 with hardware scheduling,
+keep raw Windows events, process lifetimes, engine counters, clock
+calibrations and CUPTI records from **one capture** through worker exit
+and observer drain.
+
+* Follow NVIDIA's [CUPTI samples](https://docs.nvidia.com/cupti/13.3.0/main/main.html#samples)
+  `activity_trace_async` and `cupti_correlation`. Join driver calls to
+  [device activities](https://docs.nvidia.com/cupti/13.3.0/api/structCUpti__ActivityMemcpy6.html)
+  by correlation ID. Check the channel type to identify the async copy
+  engine. The API can return before the GPU starts.
+* Use the [DxgKrnl queue mapping](https://docs.nvidia.com/nsight-systems/AnalysisGuide/#dxgkrnl-events)
+  to resolve the parent hardware queue to its context. Match the device
+  lifetime containing context creation, then check the worker PID, birth,
+  adapter and node. Never join Windows fences to CUDA correlation IDs.
+  Nsight Systems collects hardware packet events 450/451 but omits them
+  from its export. Retain the raw events.
+* Require [GPU timestamps](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_scheduling_log_entry)
+  for entry into and exit from the running state on the worker's OS
+  context. Calibrate them to the request clock before matching unique
+  packets. Require positive worker copy counters.
+
+In the retained `dev-layout` and `dev-blocks` capture, all 41,913 CUDA
+copies had device timestamps. Of these, 13,548 ran on the async copy
+engine. Windows delivered 8,192 copy state entries after launch.
+Calibration placed 4,210 before launch. The other 3,982 mapped to
+different PIDs. All six worker copy counters stayed at zero. **0 of
+13,548 copies** had independent execution coverage. Keep [LTS admission](TODO.md)
+on hold until a trace proves that link.
+
 ## Windows single-worker LTS check
 
 Use the [qualification launcher](../../tools/qwen4/qualify_lts.py) only on
@@ -1833,3 +1864,6 @@ AI-edited: 2026-12-27T00:27:13-05:00 | agent=Codex/root | task=docs | change=sep
 
 ---
 AI-edited: 2026-12-27T08:00:05-05:00 | agent=Codex/root | task=docs | change=link worker and device release checks
+
+---
+AI-edited: 2026-12-28T11:13:19-05:00 | agent=Codex/root | task=docs | change=bind CUDA copies to Windows device lifetimes
