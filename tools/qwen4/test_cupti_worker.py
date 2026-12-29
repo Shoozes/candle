@@ -154,6 +154,19 @@ class WorkerCopies(unittest.TestCase):
             return [row["windows_copy"] for row in report["requests"]]
 
         self.assertEqual(measure(), [dict(async_copies=2, independently_bound=2, complete=True)]*2)
+        with self.subTest("same queue, second packet opens during the copy"):
+            # The driver callback ends at 210. Only the first packet encloses the
+            # copy (205..213), but another packet overlaps it after return.
+            late = deepcopy(parent)
+            late["packets"].insert(1, [4, 211, 221])
+            report = self.read(copy_queues=[late], windows_evidence=(active, dxg, runs))
+            self.assertEqual(report["notifications"], dict(closed_packets=5, unique_candidates=4,
+                                                            ambiguous=0, unassigned=0))
+            self.assertEqual(report["requests"][0]["windows_copy"],
+                             dict(async_copies=2, independently_bound=1, complete=False))
+            self.assertTrue(report["requests"][1]["windows_copy"]["complete"])
+            self.assertFalse(report["timing_valid"])
+
         cases = [
             dict(queues=[]), dict(events=[]), dict(pdh=dict(active, active=[(72, 4)])),
             dict(execution=dict(dxg, execution=[[71, 3]])), dict(queues=[dict(parent, retired=None)]),

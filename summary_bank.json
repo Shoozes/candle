@@ -1295,10 +1295,9 @@
       ]
     },
     "workflow__qwen4_single_worker": {
-      "description": "Qwen4 Windows LTS inert worker admission, cancellation, stale replies and Job cleanup. See feature__qwen4 for the queue, workflow__qwen4_gguf_text for the native JSONL contract and workflow__qwen4_lts for live qualification.",
+      "description": "Qwen4 Windows LTS inert worker admission, cancellation, stale replies and Job cleanup. See feature__qwen4 for status and the queue, workflow__qwen4_gguf_text for the native JSONL contract and workflow__qwen4_lts for live qualification.",
       "status": "active",
       "paths": [
-        "docs/qwen4/STATUS.md",
         "tools/qwen4/single_worker.py",
         "tools/qwen4/test_single_worker.py",
         "tools/qwen4/intake.py",
@@ -1322,7 +1321,7 @@
       ]
     },
     "workflow__qwen4_wddm": {
-      "description": "Qwen4 Windows scheduler clocks, GPU activity, diagnostic and LTS admission. See workflow__qwen4_worker_copy for worker transfers, workflow__qwen4_cuda_copy for the SDK control and workflow__qwen4_lts for qualification. The queue, Windows procedure and evidence are in feature__qwen4.",
+      "description": "Qwen4 Windows engine activity, scheduler clocks and admission. See workflow__qwen4_worker_copy for transfer matching, workflow__qwen4_cuda_copy for the SDK control, workflow__qwen4_lts for the runbook and feature__qwen4 for the queue and evidence.",
       "status": "active",
       "paths": [
         "tools/qwen4/qualify_lts.py",
@@ -1336,12 +1335,18 @@
       ]
     },
     "workflow__qwen4_cuda_copy": {
-      "description": "Model-free Qwen4 CUDA transfer timing on Windows, offline replay and submission attribution. Formal admission stays in workflow__qwen4_wddm. The queue, Windows procedure and evidence are in feature__qwen4.",
+      "description": "Offline Windows CUDA copy diagnostics for Qwen4. Replay hardware-scheduled uploads with paired_copy or check software-scheduled DMA packet identity with dma_copy. See workflow__qwen4_wddm for admission and feature__qwen4 for the comparison plan and evidence.",
       "status": "active",
       "paths": [
         "tools/qwen4/cuda_copy_probe.cpp",
         "tools/qwen4/cuda_copy.py",
         "tools/qwen4/test_cuda_copy.py",
+        "tools/qwen4/paired_copy.py",
+        "tools/qwen4/test_paired_copy.py",
+        "tools/qwen4/dma_copy.py",
+        "tools/qwen4/dma_packet.h",
+        "tools/qwen4/test_dma_copy.py",
+        "tools/qwen4/test_dma_packet.cpp",
         "tools/qwen4/wddm_timing.py",
         "tools/qwen4/wddm_clock.py",
         "tools/qwen4/wddm_sensor.py",
@@ -1351,7 +1356,7 @@
       ]
     },
     "workflow__qwen4_worker_copy": {
-      "description": "Windows CUPTI lifecycle controls and Qwen4 dev-blocks transfer timing. See workflow__qwen4_wddm for admission, workflow__qwen4_cuda_copy for the control and feature__qwen4 for the runbook and active gate.",
+      "description": "Qwen4 CUPTI lifecycle controls and worker transfer matching. See workflow__qwen4_wddm for admission, workflow__qwen4_cuda_copy for offline replay, workflow__qwen4_lts for the runbook and feature__qwen4 for the active gate.",
       "status": "active",
       "paths": [
         "tools/qwen4/single_worker.py",

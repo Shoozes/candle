@@ -298,10 +298,186 @@ the round trip. The original refusal stands. Replay found zero independent
 Windows matches and no activity on any of the worker's six copy counters.
 Formal LTS remains at **0/3**.
 
+The first upload in that control took 314,561 ns on the CUDA clock.
+Only one Windows packet enclosed the full transfer, yet a second packet
+opened on the same queue after the driver returned and overlapped the
+copy. Windows recorded no matching run on the worker's copy node.
+The [offline regression](../../tools/qwen4/test_cupti_worker.py) isolates
+the overlap by holding synthetic counters and scheduler timestamps fixed.
+The extra packet alone invalidates the match.
+
 Admission identified the reviewed Windows clients and stopped at 26%
 GPU utilization against a 15% ceiling. The next [qualification](TODO.md)
 requires a calibrated execution source for the actual CUDA queue.
 A successful probe on another context cannot qualify it.
+
+### Isolating one upload
+
+In the retained normal-flush trace, only 17 of 8,194 transfers overlapped
+just one packet. Among the 5,719 with exactly one enclosing packet, none
+had clock samples in both margins. In a separate 128 MiB upload, the
+Windows submission landed inside the CUDA call. The hardware notification
+arrived after the call, only 6.556 µs before CUDA execution. The trailing
+event submitted two more packets before the upload began. These records
+explain ambiguity in the join. They do not explain the missing worker
+running states or the flat Windows copy counter.
+
+One model-free capture on the RTX 4090 (621.47, WDDM 3.2, hardware
+scheduling enabled) isolated the 128 MiB upload. Readback matched byte
+for byte and all 12 activity records arrived on normal flush without loss.
+
+NVIDIA records [copy timestamps on the GPU](https://docs.nvidia.com/cupti/13.3.0/api/group__CUPTI__ACTIVITY__API.html)
+and converts them to the selected CPU timebase. Join
+[Memcpy6](https://docs.nvidia.com/cupti/13.3.0/api/structCUpti__ActivityMemcpy6.html)
+to the [driver call](https://docs.nvidia.com/cupti/13.3.0/api/structCUpti__ActivityAPI.html)
+by correlation ID inside the worker lifetime. Verify device, context,
+stream, direction, bytes, copy count and asynchronous channel type.
+In the separate [Qwen4 replay](RESIDENT_CUDA.md#worker-copy-timing-on-the-4090),
+all 41,913 calls had the async flag. The [channel type](https://docs.nvidia.com/cupti/13.3.0/api/group__CUPTI__ACTIVITY__API.html)
+placed 13,548 copies on the asynchronous copy engine and 28,365 on the
+compute channel. Keep each session's clocks and queue identities separate.
+
+| Isolated upload | Elapsed time |
+|---|---:|
+| Driver call on the CPU | 4.887300 ms |
+| CUDA copy on the GPU | 5.044848 ms |
+| Windows hardware queue packet | 5.091000 ms |
+
+The submission, sequence and fence identified one packet. Its interval
+extended 317 ns before the CUDA start and 45,835 ns beyond the CUDA end.
+
+**Independent execution timing failed.** The [verifier](../../tools/qwen4/paired_copy.py)
+refused ambiguous scheduler history, including recycled queue handles
+and unclosed intervals. An offline check of the raw events found both
+surrounding Direct3D runs in the same scheduler record. Of 8,192 entries
+on copy node 4, none belonged to the CUDA copy context. All six worker
+copy counters stayed at zero across 18 samples. The worker's 3D counter
+did advance.
+
+Even before filtering by handle, no [scheduler transition](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_scheduling_log_entry)
+on node 4 could fall inside the packet under the recorded clock bounds.
+The only two changes in the 30 ms calibration burst belonged to another
+process and preceded the upload by at least 1.296 ms. Neither of the
+overlapping [DMA packets](https://docs.nvidia.com/nsight-systems/AnalysisGuide/#dma-packet)
+belonged to the worker. Both ran on video encode node 7. No queue
+timestamp or [DMA history](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_history_buffer)
+record arrived. Of 9,921 calibration calls, 16 fit entirely inside the
+end margin and none fit the start margin. The shortest took 2,400 ns.
+
+The worker exited normally and released within 52 ms. The observer
+drained without reported loss. The controller, worker, observer and
+trace session were absent after shutdown. Other GPU clients remained,
+so the board-wide timing exclusions stand. This control earns no LTS
+credit. Keep the [timing gate](TODO.md) closed.
+
+### Where Windows copy timing stops under HAGS
+
+With [hardware-accelerated GPU scheduling](https://devblogs.microsoft.com/directx/hardware-accelerated-gpu-scheduling/),
+the GPU handles context switching. [Nsight Systems](https://docs.nvidia.com/nsight-systems/AnalysisGuide/#gpu-context-switch)
+uses DxgKrnl event 432 for running periods. A context switch describes
+a state change. It need not coincide with a transfer boundary.
+
+The isolated capture enabled both hardware scheduling log events (432
+and 452). All 25 selected event definitions matched the local provider
+and passed the keyword filter. The CUDA worker produced 51 copy-queue
+packet pairs. Windows delivered the node 4 log while both queues were
+alive. The same event contained the Direct3D running intervals
+immediately before and after the upload.
+The CUDA worker's last observed 3D interval ended at least 504 ms earlier.
+
+There is also a gap at the end of the log. The first 2,526 of 4,098
+[Direct3D COPY timestamp pairs](https://learn.microsoft.com/en-us/windows/win32/direct3d12/timing)
+each fit a distinct running interval. The last observed start had no
+matching end. The remaining 1,572 pairs lacked a complete interval.
+[Flushing ETW](https://learn.microsoft.com/en-us/windows/win32/api/evntrace/nf-evntrace-controltracew)
+drains the session buffers. It gives no guarantee that the GPU delivered
+every entry in the [per-node scheduler log](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgk_scheduling_log_buffer).
+
+The separate Qwen4 trace had 126,668 worker copy-queue packet pairs,
+zero worker copy states and six flat copy counters across 353 samples.
+Of 13,548 asynchronous engine copies, 3,491 fell inside the outer time
+span of the node 4 log. Another 126 touched its uncertain boundary and
+9,931 began after it, including all 6,961 in `dev-blocks`. The outer
+bounds do not prove continuous coverage. A longer drain alone cannot
+explain the missing states between the Direct3D controls.
+
+The traces cannot distinguish a driver omission from a scheduler logging
+or export problem. There is no matched HAGS-off control.
+
+### Comparing Windows scheduling modes
+
+**Offline packet check only.** With hardware scheduling off, NVIDIA
+describes [context activity](https://docs.nvidia.com/nsight-systems/AnalysisGuide/#gpu-context-switch)
+through [DMA packets](https://docs.nvidia.com/nsight-systems/AnalysisGuide/#dma-packet).
+The [decoder](../../tools/qwen4/dma_copy.py) checks one isolated upload
+on the software scheduling path. Its [inert fixtures](../../tools/qwen4/test_dma_copy.py)
+bind a client packet to the worker on copy node 4. They reject stale
+lifetimes, foreign packets, competing work spanning the entire window,
+preemption, faults, missing counters, dropped records and late cleanup.
+The [native adapter](../../tools/qwen4/dma_packet.h) and Python emitted
+identical rows for all six x64 packet events. The MSVC fixture also
+exercised the sealed reader. Both `independent_gpu_timing` and
+`timing_valid` remain false.
+
+The retained capture lacks the DMA queue sequence, preemption state and
+event 177. Never reconstruct those fields from timestamps. The original
+[hardware reader](../../tools/qwen4/paired_copy.py) still rejects that
+trace. The software reader rejects its profile before matching anything.
+
+#### Offline input contract
+
+Keep the pinned 128 MiB upload, payload check, normal CUPTI flush, Job
+and clock records. Use paired version 2 with effective HAGS off, confirmed
+by the [adapter flags](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmdt/ns-d3dkmdt-d3dkmt_wddm_2_7_caps).
+The seal must cover the nine original files plus `dma.jsonl`.
+
+* Use the same DxgKrnl session, handle aliases, byte order and event count
+  as the primary trace. Append `"dxg-dma-x64-v1"` and the list
+  `[175,176,177,178,179,180]` to a copy of the supplement start row.
+* Emit one `decode` row per selected event. Count primary events before
+  this callback. Keep raw addresses out of the file. Match every 175/176
+  boundary to the primary trace and every 178–180 notification to the
+  supplement. Preserve [interrupt status](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmddi/ne-d3dkmddi-_dxgk_interrupt_type)
+  on 177. Use the supplement footer with this file's row count and zero
+  malformed or lost records.
+* Replay with `python -B tools/qwen4/dma_copy.py DIR --plan PLAN --plan-sha256 PLAN_HASH --seal-sha256 SEAL_HASH`.
+  The current observer cannot produce this file. A successful replay
+  identifies one submission and its packet. Windows event times alone
+  cannot establish the required GPU clock bounds.
+
+Run `python -B tools/qwen4/test_dma_copy.py` for the portable fixtures.
+In an x64 MSVC developer shell, add `--native` to compile and run only
+the [inert projection harness](../../tools/qwen4/test_dma_packet.cpp).
+Neither check starts ETW or uses a GPU.
+
+#### Controlled comparison and rollback
+
+After adapter verification and explicit permission for both captures and
+restarts, use the same extended observer, worker binary, RTX 4090 UUID,
+OS, 621.47 driver, WDDM 3.2 and CUDA 13.3 stack. Freeze the plans before
+collection. Enforce the 45-second limit, 22 GiB free host memory and
+21,504 MiB free VRAM at admission, 2 GiB reserve and 15-second release.
+Keep all raw evidence private. No inference, retries or quiet windows.
+
+1. Record the original setting and verify effective HAGS on. Run one
+   control with separate Direct3D COPY timestamps before and after the
+   upload. Stop if admission, identity, clock, drain or cleanup fails,
+   or if the on arm already provides the required evidence.
+2. If only the CUDA witness is missing, save work and use the supported
+   [Windows graphics setting](https://devblogs.microsoft.com/directx/navigating-the-redesigned-graphics-settings-page/).
+   Stop if the switch is unavailable. Restart, verify HAGS off and rebind
+   the adapter LUID, topology, processes and clocks. Run the same control
+   once if independently admitted.
+3. After any setting change, including on failure, close owned processes
+   and the observer, restore the original setting, restart and verify
+   the effective flag, adapter, driver and ordinary desktop operation.
+   Keep the gate closed if restoration cannot be verified.
+
+Require independent GPU-stamped execution around the CUDA copy under
+full clock uncertainty, a positive worker counter and coverage through
+the final control. A missing control makes the comparison inconclusive.
+Even a successful comparison needs separate worker coverage and
+[formal LTS qualification](TODO.md) on the selected profile.
 
 ### Worker and device observations
 
@@ -404,6 +580,9 @@ diagnostics. Only aggregate measurements are included here.
 | Transfer accounting | `f586f06d1f2211fcf278eec5ed79f7a06a09a3a5ddca1bd79b7a4cc2ea934b57` |
 | Direct3D and CUDA control | `22fe843a5f34485e1012c70e9f732cb297fda554ff9db4660021cb7e3b9c9123` |
 | Scheduler gap analysis | `3b5e5b25323118667e68701c29e073d8a9c8ee1b67e5a1e4990a24f25f6c41d1` |
+| Isolated upload | `591304b401ce94ca76e8a0a0db3813bfc0b99171ad9dba1ffe427c6e2f05fbcc` |
+| Offline attribution report | `ee80ff200e5f37e1b1fdc12730a1b7fde8b52f3c087206d1f65f750cf2f90f2a` |
+| HAGS coverage and lifetime replay | `4d485af1a689583a00d8047ba80cd5caa14ab58aa8d10611fac615b82a0f8d8b` |
 
 #### Earlier controls
 
@@ -2218,3 +2397,6 @@ AI-edited: 2026-12-28T00:22:22-05:00 | agent=Codex/root | task=docs | change=rec
 
 ---
 AI-edited: 2026-12-28T12:58:02-05:00 | agent=Codex/root | task=docs | change=separate saved-report replay from independent Windows copy timing
+
+---
+AI-edited: 2026-12-28T21:34:49-05:00 | agent=Codex/root | task=work | change=isolate absent CUDA execution states and incomplete HAGS log coverage

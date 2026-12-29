@@ -2,36 +2,58 @@
 
 See [status](STATUS.md) for completed work. Keep F32 as the default.
 
-## Next LTS gate. Qualify worker copy timing on Windows
+## First. Qualify worker copy timing on Windows
 
-**0/3 formal launches qualified.** Keep the [previous attempts](STATUS.md#windows-timing-evidence)
-closed. The [paired control](RESIDENT_CUDA.md#windows-copy-queue-control)
-timed Direct3D copies, but Windows supplied no execution intervals for
-the CUDA worker. The [offline analysis](STATUS.md#copy-queue-timing-on-the-4090)
-rules out a missing trace tail as the sole cause.
+**LTS remains blocked at 0/3.** The [isolated upload](STATUS.md#isolating-one-upload)
+lacked worker running timestamps, a positive copy counter and a tight
+start bound. The prior capture is closed.
 
-1. Request one existing NVIDIA or Microsoft trace sample pairing a CUDA
-   async copy with Windows execution on that worker's queue (RTX 4090,
-   driver 621.47, WDDM 3.2, hardware scheduling enabled). Check one
-   transfer offline before considering another capture.
-   Require running and exit events, positive per-process copy counters
-   and a unique match by PID, creation time, adapter, engine, queue
-   lifetime, packet and calibrated clock. Verify compute/3D and copy
-   coverage through drain. Use `workflow__qwen4_wddm` and run
-   `test_cuda_copy`, `test_cupti_worker` and `test_wddm_timing` before a
-   new model-free control. Queue submissions alone cannot pass.
-2. After independent coverage and execution approval, bind a fresh
-   eager plan to the adapter, assets, verifier, NVML image and current
-   Windows process and parent identities. Verify signatures, hashes and
-   creation times. Require 15 seconds at or below 15% GPU utilization,
-   at least 21,504 MiB free and no foreign execution. Keep the
-   [Playwright pair](STATUS.md#reproduce-the-windows-check) and lower
-   admission floor exclusive to shared v3 diagnostics.
-3. Follow `workflow__qwen4_lts` for the [single-worker checks](RESIDENT_CUDA.md#windows-single-worker-lts-check)
-   and three fresh launches. Verify acknowledged cancellation and exact
-   recovery first. Use the 40-block GSQ-RCO profile, F32 KV, resident
-   CUDA experts, 6,144 positions, 1,024-row chunks, 32 decisions and
-   prefix reuse off. Recheck input and CPU digests for every launch.
+### Next. Bind the diagnostic observer before comparing scheduling modes
+
+Use `workflow__qwen4_cuda_copy` and `workflow__qwen4_wddm`. Wire the
+[packet adapter](../../tools/qwen4/dma_packet.h) into a separately pinned
+diagnostic build. Verify the actual callback, event filter, shared alias
+table, loss counts and final drain with inert records. Preserve the
+existing observer and prove the hardware arm still replays unchanged.
+
+Freeze both plans before requesting permission for the
+[comparison and rollback](STATUS.md#comparing-windows-scheduling-modes).
+No previous approval covers captures, setting changes or restarts.
+
+### Require an independent execution witness
+
+For the RTX 4090, driver 621.47 and WDDM 3.2, require a vendor-supported
+mapping from a CUDA copy to Windows GPU timestamps through the last
+transfer. See the [hardware scheduler gap](STATUS.md#where-windows-copy-timing-stops-under-hags).
+
+1. Bind a single asynchronous copy to the worker PID and creation time,
+   GPU UUID, session LUID, node, context, queue lifetime and packet.
+   Require a positive worker copy counter and independent running
+   timestamps that enclose CUPTI under full clock uncertainty.
+2. Replay hardware scheduling through [the receiver](../../tools/qwen4/paired_copy.py).
+   A software-scheduled packet match alone earns no execution credit.
+   Reject missing switches, insufficient clock precision, ambiguous
+   handles, foreign controls and incomplete drain. Keep prior failures
+   intact. Run `test_dma_copy`, `test_paired_copy`, `test_cuda_copy`,
+   `test_cupti_worker`, `test_wddm_clock` and `test_wddm_timing` offline.
+
+One valid match opens a separate coverage review. Require complete
+worker compute/3D and copy evidence through cleanup before LTS.
+
+### Later. Run the frozen series only after approval
+
+Bind a fresh eager plan to the adapter, assets, verifier, NVML image and
+current Windows process and parent identities. Verify signatures, hashes
+and creation times. Require at least 22 GiB available physical memory,
+21,504 MiB free VRAM, 15 seconds at or below 15% GPU utilization and no
+foreign execution. Keep the [Playwright pair](STATUS.md#reproduce-the-windows-check)
+and lower admission floor exclusive to shared v3 diagnostics.
+
+Use `workflow__qwen4_lts` for the [single-worker checks](RESIDENT_CUDA.md#windows-single-worker-lts-check).
+Verify acknowledged cancellation and exact recovery before three fresh
+launches. Use 40-block GSQ-RCO, F32 KV, resident CUDA experts, 6,144
+positions, 1,024-row chunks, 32 decisions, graph replay off and prefix
+reuse off. Recheck input and CPU digests for each launch.
 
 Each launch must match all 12 answers, citations, 91 CPU decision hashes
 and exact resets. Require median warm TTFT at most 20 s, median native
@@ -79,9 +101,12 @@ defaults. Preserve failed timing screens at their original proof limits.
 
 ## 2. Qualify Q8_0 KV answer quality
 
-Use `workflow__qwen4_long_context` and the
-[pinned replay](C:/Compact_Evidence/candle/runs/qwen4-cuda-bf2e00b0-20261216-01/kv-inputs.json).
-Extend the [Q8_0 comparison](RESIDENT_CUDA.md#experimental-q8_0-kv)
+**Blocked on replay inputs.** Recover `kv-inputs.json` from
+`qwen4-cuda-bf2e00b0-20261216-01` and verify its original pins. The
+recorded path is unavailable. Keep this separate from F32 LTS.
+
+Use `workflow__qwen4_long_context` to extend the
+[Q8_0 comparison](RESIDENT_CUDA.md#experimental-q8_0-kv)
 to 32K, 64K and both 128K questions in order. Compare answers, citations,
 abstentions and EOS against F32. Stop on any loss. Require exact reset
 within each precision, verified release and peak memory separately from the
@@ -199,3 +224,6 @@ AI-edited: 2026-12-28T00:22:22-05:00 | agent=Codex/root | task=docs | change=req
 
 ---
 AI-edited: 2026-12-28T12:58:02-05:00 | agent=Codex/root | task=docs | change=prioritize a vendor sample with worker-specific copy execution
+
+---
+AI-edited: 2026-12-28T21:34:49-05:00 | agent=Codex/root | task=work | change=require vendor CUDA queue mapping and proof of log coverage through drain
